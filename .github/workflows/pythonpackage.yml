@@ -31,9 +31,9 @@ jobs:
         submodules: recursive
         fetch-depth: 0
     - name: Set up Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@v7
       with:
-        python-version: "3.9"
+        python-version: "3.13"
     - name: Build sdist
       run: |
         python -m pip install --upgrade pip
@@ -53,13 +53,13 @@ jobs:
       matrix:
         include:
         - os: ubuntu-latest
-          cibw_build: "cp314-manylinux_x86_64"
+          cibw_build: "cp315-manylinux_x86_64"
           cibw_archs: "x86_64"
         - os: macos-latest
-          cibw_build: "cp314-macosx_universal2"
+          cibw_build: "cp315-macosx_universal2"
           cibw_archs: "universal2"
         - os: windows-latest
-          cibw_build: "cp314-win_amd64"
+          cibw_build: "cp315-win_amd64"
           cibw_archs: "AMD64"
     steps:
     - uses: actions/checkout@v6
@@ -92,31 +92,32 @@ jobs:
       matrix:
         include:
           # Linux x86_64
-          - { os: ubuntu-latest, python: "cp39-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp310-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp311-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp312-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp313-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp314-*", arch: "x86_64" }
+          - { os: ubuntu-latest, python: "cp315-*", arch: "x86_64" }
           # Linux aarch64
           - { os: ubuntu-latest, python: "cp311-*", arch: "aarch64" }
           - { os: ubuntu-latest, python: "cp312-*", arch: "aarch64" }
           - { os: ubuntu-latest, python: "cp313-*", arch: "aarch64" }
           - { os: ubuntu-latest, python: "cp314-*", arch: "aarch64" }
+          - { os: ubuntu-latest, python: "cp315-*", arch: "aarch64" }
           # MacOS (universal2 builds both x86_64 and arm64)
-          - { os: macos-latest, python: "cp39-*", arch: "universal2" }
           - { os: macos-latest, python: "cp310-*", arch: "universal2" }
           - { os: macos-latest, python: "cp311-*", arch: "universal2" }
           - { os: macos-latest, python: "cp312-*", arch: "universal2" }
           - { os: macos-latest, python: "cp313-*", arch: "universal2" }
           - { os: macos-latest, python: "cp314-*", arch: "universal2" }
+          - { os: macos-latest, python: "cp315-*", arch: "universal2" }
           # Windows
-          - { os: windows-latest, python: "cp39-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp310-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp311-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp312-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp313-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp314-*", arch: "AMD64" }
+          - { os: windows-latest, python: "cp315-*", arch: "AMD64" }
     steps:
     - uses: actions/checkout@v6
       with:
