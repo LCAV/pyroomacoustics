@@ -53,13 +53,13 @@ jobs:
       matrix:
         include:
         - os: ubuntu-latest
-          cibw_build: "cp315-manylinux_x86_64"
+          cibw_build: "cp314-manylinux_x86_64"
           cibw_archs: "x86_64"
         - os: macos-latest
-          cibw_build: "cp315-macosx_universal2"
+          cibw_build: "cp314-macosx_universal2"
           cibw_archs: "universal2"
         - os: windows-latest
-          cibw_build: "cp315-win_amd64"
+          cibw_build: "cp314-win_amd64"
           cibw_archs: "AMD64"
     steps:
     - uses: actions/checkout@v6
