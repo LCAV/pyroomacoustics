@@ -1,0 +1,41 @@
+{
+  "_comment": "5420 실측을 대신한 비교 실험용 가정 강의실 3종. 실측값이 아니다(measured=false). experiment_rooms.py가 읽는다. rooms.json(MCP 서버용)과 분리해 두었다.",
+  "rooms": {
+    "small": {
+      "description": "소형 강의실 (가정)",
+      "measured": false,
+      "note": "가정값. 실측 아님",
+      "dimensions_m": [8.0, 6.0, 3.0],
+      "wall_absorption": 0.3,
+      "forbidden_zones": [[3.0, 0.0, 5.0, 2.0]],
+      "speaker_height_m": 2.5,
+      "min_wall_distance_m": 0.5,
+      "seating": {"first_seat_xy_m": [1.0, 2.0], "cols": 3, "rows": 3,
+                  "col_spacing_m": 3.0, "row_spacing_m": 1.5, "ear_height_m": 1.2}
+    },
+    "medium": {
+      "description": "중형 강의실 (가정, 기존 5420 임시 설정과 같은 값)",
+      "measured": false,
+      "note": "가정값. 실측 아님",
+      "dimensions_m": [10.0, 8.0, 3.0],
+      "wall_absorption": 0.3,
+      "forbidden_zones": [[4.0, 0.0, 6.0, 2.0]],
+      "speaker_height_m": 2.5,
+      "min_wall_distance_m": 0.5,
+      "seating": {"first_seat_xy_m": [1.0, 2.0], "cols": 3, "rows": 4,
+                  "col_spacing_m": 4.0, "row_spacing_m": 1.6666666666666667, "ear_height_m": 1.2}
+    },
+    "large": {
+      "description": "대형 강의실 (가정)",
+      "measured": false,
+      "note": "가정값. 실측 아님",
+      "dimensions_m": [14.0, 10.0, 3.5],
+      "wall_absorption": 0.3,
+      "forbidden_zones": [[6.0, 0.0, 8.0, 2.0]],
+      "speaker_height_m": 3.0,
+      "min_wall_distance_m": 0.5,
+      "seating": {"first_seat_xy_m": [1.0, 2.0], "cols": 4, "rows": 5,
+                  "col_spacing_m": 4.0, "row_spacing_m": 1.75, "ear_height_m": 1.2}
+    }
+  }
+}

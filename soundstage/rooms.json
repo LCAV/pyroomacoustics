@@ -4,7 +4,7 @@
     "5420": {
       "description": "5공학관 5420 강의실",
       "measured": false,
-      "note": "임시값, 실측 후 교체 (demo_basic.py의 예제 방 설정을 그대로 옮겨 둠)",
+      "note": "치수 미확정(실측 미수행). 중형 강의실 규모를 가정한 값 10×8×3 m를 사용함",
       "dimensions_m": [10.0, 8.0, 3.0],
       "wall_absorption": 0.3,
       "forbidden_zones": [[4.0, 0.0, 6.0, 2.0]],
