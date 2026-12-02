@@ -21,8 +21,13 @@ Fixed
 
 - Fix a ``NameError`` in ``examples/doa_algorithms.py`` by printing the
   configured ``use_anechoic_class`` flag (`#454 <https://github.com/LCAV/pyroomacoustics/issues/454>`_).
+- Use the selected resampling backend when microphones record at a different sampling rate.
 - `spiral_2D_array` now correctly uses the ``center`` parameter. Previously, it always returned the array at the origin. (`#413 <https://github.com/LCAV/pyroomacoustics/issues/413>`_).
 - ``to_float32`` no longer produces ``nan``/``inf`` for unsigned-integer input (e.g. 8-bit WAV read as ``uint8``). Unsigned PCM is now centered and scaled correctly instead of dividing by zero.
+- ``MicrophoneArray.to_wav`` now converts float signals to integer PCM properly. ``bitdepth=np.int8`` no longer raises (it writes unsigned 8-bit PCM), ``norm=False`` with an integer bitdepth no longer writes an all-zero file, and samples are rounded instead of truncated (removing a sign-dependent bias). ``to_16b`` rounds as well.
+- Fixes the double counting of the specular paths at order ``max_order`` in
+  hybrid image source / ray tracing simulations. These paths were produced by
+  the image source model and logged again by the ray tracer.
 
 
 `0.10.1`_ - 2026-05-01
