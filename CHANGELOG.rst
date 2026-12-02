@@ -19,6 +19,7 @@ Added
 Fixed
 ~~~~~
 
+- Preserve NLMS and normalized BlockLMS coefficients when input vectors have zero energy.
 - Fix a ``NameError`` in ``examples/doa_algorithms.py`` by printing the
   configured ``use_anechoic_class`` flag (`#454 <https://github.com/LCAV/pyroomacoustics/issues/454>`_).
 - Use the selected resampling backend when microphones record at a different sampling rate.
