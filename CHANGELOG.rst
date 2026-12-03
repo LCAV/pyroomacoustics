@@ -28,6 +28,9 @@ Fixed
 - ``rt60_eyring`` now adds the air absorption term instead of subtracting it, so the RT60 decreases with air attenuation (`#453 <https://github.com/LCAV/pyroomacoustics/issues/453>`_).
 - ``open_sofa_file`` (used by ``MeasuredDirectivityFile``) now closes the SOFA file once it has been read, including when reading fails. Previously the netCDF4 handle was left open, which could crash scripts loading many SOFA files (`#410 <https://github.com/LCAV/pyroomacoustics/issues/410>`_).
 - ``MicrophoneArray.to_wav`` now converts float signals to integer PCM properly. ``bitdepth=np.int8`` no longer raises (it writes unsigned 8-bit PCM), ``norm=False`` with an integer bitdepth no longer writes an all-zero file, and samples are rounded instead of truncated (removing a sign-dependent bias). ``to_16b`` rounds as well.
+- The default ``num_threads`` constant now respects the ``OMP_NUM_THREADS`` and
+  ``MKL_NUM_THREADS`` environment variables, as documented. Previously they were
+  ignored and the number of CPU cores was always used.
 - Fixes the double counting of the specular paths at order ``max_order`` in
   hybrid image source / ray tracing simulations. These paths were produced by
   the image source model and logged again by the ray tracer.
