@@ -19,9 +19,21 @@ Added
 Fixed
 ~~~~~
 
+- Preserve NLMS and normalized BlockLMS coefficients when input vectors have zero energy.
+- Fix a ``NameError`` in ``examples/doa_algorithms.py`` by printing the
+  configured ``use_anechoic_class`` flag (`#454 <https://github.com/LCAV/pyroomacoustics/issues/454>`_).
+- Use the selected resampling backend when microphones record at a different sampling rate.
 - `spiral_2D_array` now correctly uses the ``center`` parameter. Previously, it always returned the array at the origin. (`#413 <https://github.com/LCAV/pyroomacoustics/issues/413>`_).
 - ``to_float32`` no longer produces ``nan``/``inf`` for unsigned-integer input (e.g. 8-bit WAV read as ``uint8``). Unsigned PCM is now centered and scaled correctly instead of dividing by zero.
-- ``Room.air_absorption`` is now a read-only property. Assigning to it (e.g. ``room.air_absorption = True``) raises an ``AttributeError`` pointing to ``set_air_absorption()`` and ``unset_air_absorption()``, instead of silently breaking the simulation later. Code that assigned the attribute directly (e.g. in a ``Room`` subclass) must switch to these two methods. (`#379 <https://github.com/LCAV/pyroomacoustics/issues/379>`_).
+- ``Room.compute_rir`` no longer raises ``ValueError: zero-size array to reduction operation maximum`` when a microphone sees no image source of a source (e.g. in a non-convex room with a low ``max_order``). ``compute_ism_rir`` now returns a silent impulse response for such a dead channel. (`#441 <https://github.com/LCAV/pyroomacoustics/issues/441>`_).
+- ``rt60_eyring`` now adds the air absorption term instead of subtracting it, so the RT60 decreases with air attenuation (`#453 <https://github.com/LCAV/pyroomacoustics/issues/453>`_).
+- ``open_sofa_file`` (used by ``MeasuredDirectivityFile``) now closes the SOFA file once it has been read, including when reading fails. Previously the netCDF4 handle was left open, which could crash scripts loading many SOFA files (`#410 <https://github.com/LCAV/pyroomacoustics/issues/410>`_).
+- ``MicrophoneArray.to_wav`` now converts float signals to integer PCM properly. ``bitdepth=np.int8`` no longer raises (it writes unsigned 8-bit PCM), ``norm=False`` with an integer bitdepth no longer writes an all-zero file, and samples are rounded instead of truncated (removing a sign-dependent bias). ``to_16b`` rounds as well.
+- Fixes the double counting of the specular paths at order ``max_order`` in
+  hybrid image source / ray tracing simulations. These paths were produced by
+  the image source model and logged again by the ray tracer.
+- Assigning ``room.air_absorption`` no longer breaks the simulation later with ``TypeError: 'bool' object is not subscriptable``. ``True`` now calls ``set_air_absorption()``, ``False`` or ``None`` calls ``unset_air_absorption()``, and an array of coefficients calls ``set_air_absorption(coefficients=...)`` (`#379 <https://github.com/LCAV/pyroomacoustics/issues/379>`_).
+- ``unset_air_absorption()`` now actually removes air absorption from ``compute_rir()`` and ``rt60_theory()``. Previously it only cleared a flag that the simulation never read, and ``room.air_absorption`` now reads ``None`` after it (`#456 <https://github.com/LCAV/pyroomacoustics/issues/456>`_).
 
 
 `0.10.1`_ - 2026-05-01
