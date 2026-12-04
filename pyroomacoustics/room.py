@@ -1195,34 +1195,29 @@ class Room(object):
     def unset_air_absorption(self):
         """Deactivates air absorption in the simulation"""
         self.simulator_state["air_abs_needed"] = False
+        self._air_absorption = None
 
     @property
     def air_absorption(self):
         """
         The air absorption coefficients used in the simulation, one per
-        octave band, or ``None`` if air absorption was never set.
+        octave band, or ``None`` when air absorption is off.
 
-        This property is read-only. Use :py:meth:`set_air_absorption` to
-        turn air absorption on (optionally with custom coefficients) and
-        :py:meth:`unset_air_absorption` to turn it off.
+        Assigning ``True`` calls :py:meth:`set_air_absorption`, ``False`` or
+        ``None`` calls :py:meth:`unset_air_absorption`, and an array of
+        coefficients calls ``set_air_absorption(coefficients=value)``.
         """
         return getattr(self, "_air_absorption", None)
 
     @air_absorption.setter
     def air_absorption(self, value):
-        raise self._air_absorption_read_only_error("assigned")
-
-    @air_absorption.deleter
-    def air_absorption(self):
-        raise self._air_absorption_read_only_error("deleted")
-
-    def _air_absorption_read_only_error(self, action):
-        return AttributeError(
-            f"{type(self).__name__}.air_absorption is read-only and cannot be "
-            f"{action}. Use room.set_air_absorption() to turn air absorption on "
-            "(optionally with coefficients), and room.unset_air_absorption() "
-            "to turn it off."
-        )
+        if value is None or isinstance(value, (bool, np.bool_)):
+            if value:
+                self.set_air_absorption()
+            else:
+                self.unset_air_absorption()
+        else:
+            self.set_air_absorption(coefficients=value)
 
     def set_sound_speed(self, c):
         """Sets the speed of sound unconditionnaly"""
