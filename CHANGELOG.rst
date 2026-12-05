@@ -12,8 +12,15 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 -------------
 
 Added
-~~~~~~~
+~~~~~
 
+- Integration of `tinybvh <https://github.com/jbikker/tinybvh>`_ 4-wide SIMD
+  flat-array BVH to accelerate 3D ray tracing, scattered shadow rays, image
+  source obstruction checks, and point-in-room queries in the C++ engine.
+- Multi-threaded ray tracing in the C++ engine respecting
+  ``constants.get("num_threads")``.
+- Added ``Room.from_mesh`` class method to construct 3D rooms directly from
+  triangular meshes (``vertices``, ``faces``, ``materials``).
 - Added ``orientation`` parameter to ``RealSphericalHarmonicsDirectivity`` object.
 
 Fixed
