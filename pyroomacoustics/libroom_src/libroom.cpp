@@ -33,8 +33,11 @@
 #include <string>
 #include <vector>
 
+#define TINYBVH_IMPLEMENTATION
+
 #include "common.hpp"
 #include "geometry.hpp"
+#include "geometry_utils.hpp"
 #include "microphone.hpp"
 #include "random.hpp"
 #include "rir_builder.hpp"
@@ -330,4 +333,7 @@ PYBIND11_MODULE(libroom, m) {
   m.def("rir_builder", &rir_builder, "RIR builder");
   m.def("delay_sum", &delay_sum, "Delay and sum");
   m.def("fractional_delay", &fractional_delay, "Fractional delays");
+
+  m.def("triangulate_walls", &triangulate_walls,
+        "Triangulates a set of walls into a mesh");
 }
