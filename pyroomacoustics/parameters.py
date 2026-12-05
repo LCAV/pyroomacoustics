@@ -168,7 +168,13 @@ def get_num_threads():
         "MKL_NUM_THREADS",
     ]
 
-    all_limits = [int(getattr(os.environ, var, num_cores)) for var in env_var]
+    all_limits = [num_cores]
+    for var in env_var:
+        try:
+            all_limits.append(int(os.environ[var]))
+        except (KeyError, ValueError):
+            # unset, or not a single integer (e.g. OpenMP's nested "4,2" form)
+            pass
 
     return min(all_limits)
 
