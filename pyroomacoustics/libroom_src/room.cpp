@@ -24,11 +24,113 @@
  * If not, see <https://opensource.org/licenses/MIT>.
  */
 
-
-#include <cmath>
-#include <algorithm>
-#include "constants.hpp"
 #include "room.hpp"
+#include "constants.hpp"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+void MeshBVH::build_from_walls(const std::vector<Wall<3>> &walls) {
+  built = false;
+
+  Eigen::Index max_faces = 0;
+  for (const auto &wall : walls) {
+    const Eigen::Index n = wall.corners.cols();
+    if (n >= 3) max_faces += n - 2;
+  }
+  if (max_faces == 0) {
+    face_to_wall.resize(0);
+    return;
+  }
+
+  std::vector<tinybvh::bvhvec4> triangles;
+  triangles.reserve(static_cast<size_t>(max_faces) * 3);
+  face_to_wall.resize(max_faces);
+
+  Eigen::Index f_offset = 0;
+  std::vector<Eigen::Vector3i> wall_tris;
+
+  auto push_corner = [&](const Wall<3> &wall, int idx) {
+    const auto c = wall.corners.col(idx);
+    triangles.push_back(tinybvh::bvhvec4(c[0], c[1], c[2], 0.f));
+  };
+
+  for (size_t w = 0; w < walls.size(); ++w) {
+    const auto &wall = walls[w];
+    const Eigen::Index n = wall.corners.cols();
+    if (n < 3) continue;
+
+    const int wall_idx = static_cast<int>(w);
+    if (n == 3) {
+      push_corner(wall, 0);
+      push_corner(wall, 1);
+      push_corner(wall, 2);
+      face_to_wall(f_offset++) = wall_idx;
+    } else {
+      triangulate_polygon_2d(wall.flat_corners, wall_tris);
+      for (const auto &tri : wall_tris) {
+        push_corner(wall, tri[0]);
+        push_corner(wall, tri[1]);
+        push_corner(wall, tri[2]);
+        face_to_wall(f_offset++) = wall_idx;
+      }
+    }
+  }
+
+  if (f_offset == 0) {
+    face_to_wall.resize(0);
+    return;
+  }
+  if (f_offset < max_faces) {
+    face_to_wall.conservativeResize(f_offset);
+  }
+
+  bvh.settings.discardIntermediates = true;
+  bvh.Build(triangles.data(), static_cast<uint32_t>(f_offset));
+  built = true;
+}
+
+void MeshBVH::build_from_mesh(const MeshVertices &vertices,
+                              const MeshFaces &faces,
+                              const Eigen::VectorXi &face_to_wall_in,
+                              size_t n_walls) {
+  built = false;
+
+  const Eigen::Index n_verts = vertices.rows();
+  const Eigen::Index n_faces = faces.rows();
+
+  if (n_faces == 0) {
+    face_to_wall.resize(0);
+    return;
+  }
+  if (face_to_wall_in.size() != n_faces) {
+    throw std::invalid_argument(
+        "Error: face_to_wall length must match the number of mesh faces");
+  }
+
+  std::vector<tinybvh::bvhvec4> triangles(static_cast<size_t>(n_faces) * 3);
+  for (Eigen::Index f = 0; f < n_faces; ++f) {
+    const int w = face_to_wall_in(f);
+    if (w < 0 || static_cast<size_t>(w) >= n_walls) {
+      throw std::invalid_argument(
+          "Error: face_to_wall contains an out-of-range wall index");
+    }
+    for (int k = 0; k < 3; ++k) {
+      const int v = faces(f, k);
+      if (v < 0 || v >= n_verts) {
+        throw std::invalid_argument(
+            "Error: faces contains an out-of-range vertex index");
+      }
+      triangles[static_cast<size_t>(f) * 3 + k] =
+          tinybvh::bvhvec4(vertices(v, 0), vertices(v, 1), vertices(v, 2), 0.f);
+    }
+  }
+
+  face_to_wall = face_to_wall_in;
+  bvh.settings.discardIntermediates = true;
+  bvh.Build(triangles.data(), static_cast<uint32_t>(n_faces));
+  built = true;
+}
 
 size_t number_image_sources_2(size_t max_order) {
   /*
@@ -67,6 +169,9 @@ Room<D>::Room(const std::vector<Wall<D>> &_walls,
       mic_hist_res(_mic_hist_res),
       is_hybrid_sim(_is_hybrid_sim),
       is_shoebox(false) {
+  if constexpr (D == 3) {
+    mesh_bvh.build_from_walls(walls);
+  }
   init();
 }
 
@@ -101,6 +206,37 @@ Room<D>::Room(const Vectorf<D> &_room_size,
   }
 
   make_shoebox_walls(shoebox_size, _absorption, _scattering);
+  init();
+}
+
+template <size_t D>
+Room<D>::Room(const std::vector<Wall<D>> &_walls,
+              const std::vector<int> &_obstructing_walls,
+              const MeshVertices &_vertices, const MeshFaces &_faces,
+              const Eigen::VectorXi &_face_to_wall,
+              const std::vector<Microphone<D>> &_microphones,
+              float _sound_speed, int _ism_order, float _energy_thres,
+              float _time_thres, float _mic_radius, float _mic_hist_res,
+              bool _is_hybrid_sim)
+    : walls(_walls),
+      obstructing_walls(_obstructing_walls),
+      microphones(_microphones),
+      sound_speed(_sound_speed),
+      ism_order(_ism_order),
+      energy_thres(_energy_thres),
+      time_thres(_time_thres),
+      mic_radius(_mic_radius),
+      mic_radius_sq(_mic_radius * _mic_radius),
+      mic_hist_res(_mic_hist_res),
+      is_hybrid_sim(_is_hybrid_sim),
+      is_shoebox(false) {
+  if constexpr (D == 3) {
+    if (_faces.rows() > 0) {
+      mesh_bvh.build_from_mesh(_vertices, _faces, _face_to_wall, walls.size());
+    } else {
+      mesh_bvh.build_from_walls(walls);
+    }
+  }
   init();
 }
 
@@ -306,25 +442,25 @@ bool Room<D>::is_visible_dfs(const Vectorf<D> &p, ImageSource<D> &is,
      True (1) :  visible
      */
 
-  if (is_obstructed_dfs(p, is)) return false;
-
   if (is.parent != NULL) {
     Vectorf<D> intersection;
 
     // get generating wall id
     int wall_id = is.gen_wall;
 
-    // check if the generating wall is intersected
+    // Check if the generating wall is intersected first (O(1) rejection)
     int ret = walls[wall_id].intersection(p, is.loc, intersection);
+    if (ret < 0) return false;
 
-    // The source is not visible if the ray does not intersect
-    // the generating wall
-    if (ret >= 0)
-      // Check visibility of intersection point from parent source
-      return is_visible_dfs(intersection, *(is.parent), source_direction);
-    else
-      return false;
+    // Check if an obstructing wall blocks the physical segment (p -> intersection)
+    if (is_obstructed_segment(p, intersection, wall_id)) return false;
+
+    // Check visibility of intersection point from parent source
+    return is_visible_dfs(intersection, *(is.parent), source_direction);
   }
+
+  // Original (real) source: check line of sight from p to is.loc
+  if (is_obstructed_segment(p, is.loc, -1)) return false;
 
   // the source direction is the line between the original source and p
   // p is the intersection of the ray with the first reflection wall
@@ -335,45 +471,25 @@ bool Room<D>::is_visible_dfs(const Vectorf<D> &p, ImageSource<D> &is,
 }
 
 template <size_t D>
-bool Room<D>::is_obstructed_dfs(const Vectorf<D> &p, ImageSource<D> &is) {
-  /*
-     Checks if there is a wall obstructing the line of sight going from a source
-     to a point.
+bool Room<D>::is_obstructed_segment(const Vectorf<D> &start,
+                                    const Vectorf<D> &end,
+                                    int ignore_wall) const {
+  if (obstructing_walls.empty()) return false;
 
-     room - the structure that contains all the sources and stuff
-     p (np.array size 2 or 3) coordinates of the point where we check
-     obstruction imageId (int) id of the image within the SoundSource object
+  if constexpr (D == 3) {
+    if (!mesh_bvh.empty()) {
+      return is_segment_obstructed_bvh(start, end);
+    }
+  }
 
-     Returns (bool)
-     False (0) : not obstructed
-     True (1) :  obstructed
-     */
-  int gen_wall_id = is.gen_wall;
+  for (size_t ow = 0; ow < obstructing_walls.size(); ++ow) {
+    const int wall_id = obstructing_walls[ow];
+    if (wall_id == ignore_wall) continue;
 
-  // Check candidate walls for obstructions
-  for (size_t ow = 0; ow < obstructing_walls.size(); ow++) {
-    int wall_id = obstructing_walls[ow];
-
-    // generating wall can't be obstructive
-    if (wall_id != gen_wall_id) {
-      Vectorf<D> intersection;
-      int ret = walls[wall_id].intersection(is.loc, p, intersection);
-
-      // There is an intersection and it is distinct from segment endpoints
-      if (ret == Wall<D>::Isect::VALID || ret == Wall<D>::Isect::BNDRY) {
-        if (is.parent != NULL) {
-          // Test if the intersection point and the image are on
-          // opposite sides of the generating wall
-          // We ignore the obstruction if it is inside the
-          // generating wall (it is what happens in a corner)
-          int img_side = walls[is.gen_wall].side(is.loc);
-          int intersection_side = walls[is.gen_wall].side(intersection);
-
-          if (img_side != intersection_side && intersection_side != 0)
-            return true;
-        } else
-          return true;
-      }
+    Vectorf<D> intersection;
+    const int ret = walls[wall_id].intersection(start, end, intersection);
+    if (ret == Wall<D>::Isect::VALID || ret == Wall<D>::Isect::BNDRY) {
+      return true;
     }
   }
 
@@ -516,6 +632,16 @@ float Room<D>::get_max_distance() {
    with the segment starting at H and of length L
   */
 
+  if constexpr (D == 3) {
+    if (!mesh_bvh.empty()) {
+      const tinybvh::bvhvec3 bmin = mesh_bvh.bvh.aabbMin;
+      const tinybvh::bvhvec3 bmax = mesh_bvh.bvh.aabbMax;
+      const Eigen::Vector3f diag(bmax.x - bmin.x, bmax.y - bmin.y,
+                                 bmax.z - bmin.z);
+      return diag.norm() + 1.f;
+    }
+  }
+
   float maxX(0), maxY(0), maxZ(0);
   float minX(0), minY(0), minZ(0);
   size_t n_walls = walls.size();
@@ -524,7 +650,7 @@ float Room<D>::get_max_distance() {
   // the min x, y and z and the max x,y and z.
 
   for (size_t i(0); i < n_walls; ++i) {
-    Wall<D> wi = this->get_wall(i);
+    const Wall<D> &wi = walls[i];
 
     Eigen::Vector3f max_coord(0, 0, 0);
     Eigen::Vector3f min_coord(0, 0, 0);
@@ -568,6 +694,68 @@ float Room<D>::get_max_distance() {
 
   // Return the length of the diagonal of the bounding box,  + 1
   return (min_point - max_point).norm() + 1;
+}
+
+template <size_t D>
+std::tuple<Vectorf<3>, int, float> Room<D>::intersect_ray_bvh(
+    const Vectorf<3> &origin, const Vectorf<3> &unit_dir, float max_t) const {
+  Vectorf<3> hit_pos = Vectorf<3>::Zero();
+  const float eps = libroom_eps;
+  if (max_t <= eps) {
+    return std::make_tuple(hit_pos, -1, max_t);
+  }
+
+  const float t_span = max_t - eps;
+  tinybvh::Ray ray(
+      tinybvh::bvhvec3(origin[0] + eps * unit_dir[0],
+                       origin[1] + eps * unit_dir[1],
+                       origin[2] + eps * unit_dir[2]),
+      tinybvh::bvhvec3(unit_dir[0], unit_dir[1], unit_dir[2]), t_span);
+
+  if constexpr (D == 3) {
+    mesh_bvh.bvh.Intersect(ray);
+    if (ray.hit.t < t_span) {
+      const int wall_idx = mesh_bvh.face_to_wall(ray.hit.prim);
+      float actual_t = ray.hit.t + eps;
+      // Refine distance against the wall plane to avoid eps-offset rounding drift.
+      const Wall<3> &w = walls[wall_idx];
+      const float denom = unit_dir.dot(w.normal);
+      if (std::abs(denom) > 1e-12f) {
+        const float plane_t = (w.origin - origin).dot(w.normal) / denom;
+        if (plane_t > eps && plane_t <= max_t) {
+          actual_t = plane_t;
+        }
+      }
+      hit_pos = origin + actual_t * unit_dir;
+      return std::make_tuple(hit_pos, wall_idx, (hit_pos - origin).norm());
+    }
+  }
+
+  return std::make_tuple(hit_pos, -1, max_t);
+}
+
+template <size_t D>
+bool Room<D>::is_segment_obstructed_bvh(const Vectorf<3> &start,
+                                        const Vectorf<3> &end) const {
+  if (obstructing_walls.empty()) return false;
+
+  const float eps = libroom_eps;
+  const Vectorf<3> delta = end - start;
+  const float seg_len = delta.norm();
+  if (seg_len <= 2.f * eps) return false;
+
+  const Vectorf<3> unit_dir = delta / seg_len;
+  const tinybvh::Ray ray(
+      tinybvh::bvhvec3(start[0] + eps * unit_dir[0],
+                       start[1] + eps * unit_dir[1],
+                       start[2] + eps * unit_dir[2]),
+      tinybvh::bvhvec3(unit_dir[0], unit_dir[1], unit_dir[2]),
+      seg_len - 2.f * eps);
+
+  if constexpr (D == 3) {
+    return mesh_bvh.bvh.IsOccluded(ray);
+  }
+  return false;
 }
 
 template <size_t D>
@@ -669,6 +857,26 @@ std::tuple<Vectorf<D>, int, float> Room<D>::next_wall_hit(
       (void)0;  // no op
     }
   } else {
+    if constexpr (D == 3) {
+      if (!mesh_bvh.empty()) {
+        if (scattered_ray && obstructing_walls.empty()) {
+          return std::make_tuple(result, -1, 0.f);
+        }
+
+        const Vectorf<3> delta = end - start;
+        const float seg_len = delta.norm();
+        if (seg_len <= libroom_eps) {
+          return std::make_tuple(result, -1, hit_dist);
+        }
+
+        const Vectorf<3> unit_dir = delta / seg_len;
+        const float max_t = scattered_ray
+                                ? std::min(hit_dist, seg_len - libroom_eps)
+                                : std::min(hit_dist, seg_len + libroom_eps);
+        return intersect_ray_bvh(start, unit_dir, max_t);
+      }
+    }
+
     // For case 1) in non-convex rooms, the segment might intersect several
     // walls. In this case, we are only interested on the closest wall to
     // 'start'. That's why we need a min_dist variable
@@ -696,7 +904,7 @@ std::tuple<Vectorf<D>, int, float> Room<D>::next_wall_hit(
         if (temp_dist > libroom_eps && temp_dist < hit_dist) {
           hit_dist = temp_dist;
           result = temp_hit;
-          next_wall_index = i;
+          next_wall_index = scattered_ray ? obstructing_walls[i] : i;
         }
       }
     }
@@ -713,20 +921,8 @@ bool Room<D>::scat_ray(const Eigen::ArrayXf &transmitted, const Wall<D> &wall,
     Traces a one-hop scattered ray from the last wall hit to each microphone.
     In case the scattering ray can indeed reach the microphone (no wall in
     between), we log the hit in a histogram
-
-    float energy: The energy of the ray right after last_wall has absorbed
-      a part of it
-    wall: The wall object where last_hit is located
-    prev_last_hit: (array size 2 or 3) the previous last wall hit_point position
-  (needed to check that the wall normal is correctly oriented) hit_point: (array
-  size 2 or 3) defines the last wall hit position travel_dist: The total
-  distance travelled by the ray from source to hit_point
-
-  :return : true if the scattered ray reached ALL the microphones, false otw
   */
 
-  // Convert the energy threshold to transmission threshold (make this more
-  // efficient at some point)
   float distance_thres = time_thres * sound_speed;
 
   bool ret = true;
@@ -742,17 +938,31 @@ bool Room<D>::scat_ray(const Eigen::ArrayXf &transmitted, const Wall<D> &wall,
       continue;
     }
 
-    // Prepare the output tupple of next_wall_hit()
-    Vectorf<D> dont_care;
-    int next_wall_index(-1);
-    float hit_distance(0.);
-
-    if (!is_shoebox)
-      std::tie(dont_care, next_wall_index, hit_distance) =
-          next_wall_hit(hit_point, mic_pos, true);
+    bool obstructed = false;
+    if (!is_shoebox) {
+      if constexpr (D == 3) {
+        if (!mesh_bvh.empty()) {
+          obstructed = is_segment_obstructed_bvh(hit_point, mic_pos);
+        } else {
+          Vectorf<D> dont_care;
+          int next_wall_index(-1);
+          float hit_distance(0.);
+          std::tie(dont_care, next_wall_index, hit_distance) =
+              next_wall_hit(hit_point, mic_pos, true);
+          obstructed = (next_wall_index != -1);
+        }
+      } else {
+        Vectorf<D> dont_care;
+        int next_wall_index(-1);
+        float hit_distance(0.);
+        std::tie(dont_care, next_wall_index, hit_distance) =
+            next_wall_hit(hit_point, mic_pos, true);
+        obstructed = (next_wall_index != -1);
+      }
+    }
 
     // If no wall obstructs the scattered ray
-    if (next_wall_index == -1) {
+    if (!obstructed) {
       // As the ray is shot towards the microphone center,
       // the hop dist can be easily computed
       Vectorf<D> hit_point_to_mic = mic_pos - hit_point;
@@ -806,26 +1016,15 @@ void Room<D>::simul_ray(float phi, float theta, const Vectorf<D> &source_pos,
 
 template <size_t D>
 void Room<D>::simul_ray(const Vectorf<D> &ray_direction,
-                        const Vectorf<D> &source_pos, const Eigen::ArrayXf &energy_0) {
+                        const Vectorf<D> &source_pos,
+                        const Eigen::ArrayXf &energy_0) {
   /*This function simulates one ray and fills the output vectors of
    every microphone with all the entries produced by this ray
-   (any specular or scattered ray reaching a microphone)
-
-   phi (azimuth) and theta (colatitude) : give the orientation of the ray (2D or
-  3D) source_pos: (array size 2 or 3) is the location of the sound source (NOT
-  AN IMAGE SOURCE) energy_0: (float) the initial energy of one ray output: is
-  the std::vector that contains the entries for all the simulated rays */
+   (any specular or scattered ray reaching a microphone) */
 
   // ------------------ INIT --------------------
-  // What we need to trace the ray
-  // the origin of the ray
   Vectorf<D> start = source_pos;
-
-  // the direction of the ray (unit vector)
   Vectorf<D> dir = ray_direction;
-
-  // The following initializations are arbitrary and does not count since we set
-  // the boolean to false
   int next_wall_index(0);
 
   // The ray's characteristics
@@ -842,8 +1041,6 @@ void Room<D>::simul_ray(const Vectorf<D> &ray_direction,
   float e_thres = energy_0.maxCoeff() * energy_thres;
   float distance_thres = time_thres * sound_speed;
 
-  //---------------------------------------------
-
   //------------------ RAY TRACING --------------------
 
   Vectorf<D> hit_point;
@@ -851,14 +1048,24 @@ void Room<D>::simul_ray(const Vectorf<D> &ray_direction,
   while (true) {
     // Find the next hit point
     float hit_distance(0);
-    std::tie(hit_point, next_wall_index, hit_distance) =
-        next_wall_hit(start, start + dir * max_dist, false);
+    if constexpr (D == 3) {
+      if (!is_shoebox && !mesh_bvh.empty()) {
+        std::tie(hit_point, next_wall_index, hit_distance) =
+            intersect_ray_bvh(start, dir, max_dist);
+      } else {
+        std::tie(hit_point, next_wall_index, hit_distance) =
+            next_wall_hit(start, start + dir * max_dist, false);
+      }
+    } else {
+      std::tie(hit_point, next_wall_index, hit_distance) =
+          next_wall_hit(start, start + dir * max_dist, false);
+    }
 
     // If no wall is hit (rounding errors), stop the ray
     if (next_wall_index == -1) break;
 
     // Intersected wall
-    Wall<D> &wall = walls[next_wall_index];
+    const Wall<D> &wall = walls[next_wall_index];
 
     // Check if the specular ray hits any of the microphone
     // In hybrid simulations, the specular paths with up to ism_order
@@ -877,13 +1084,7 @@ void Room<D>::simul_ray(const Vectorf<D> &ray_direction,
         // and we continue the ray
         if (impacts && (to_mic - dir * impact_distance).norm() <
                            mic_radius + libroom_eps) {
-          // The length of this last hop
           float distance = fabsf(impact_distance);
-
-          // Updating travel_time and transmitted amplitude for this ray
-          // We DON'T want to modify the variables transmitted amplitude and
-          // travel_dist
-          //   because the ray will continue its way
           float travel_dist_at_mic = travel_dist + distance;
 
           // The (r_sq * p_hit) normalization factor is necessary to equalize the energy
@@ -906,14 +1107,7 @@ void Room<D>::simul_ray(const Vectorf<D> &ray_direction,
 
     // Let's shoot the scattered ray induced by the rebound on the wall
     if (wall.does_scatter) {
-      // Shoot the scattered ray
-      scat_ray(
-          transmitted,
-          wall,
-          start,
-          hit_point,
-          travel_dist
-          );
+      scat_ray(transmitted, wall, start, hit_point, travel_dist);
     }
 
     // Check if we reach the thresholds for this ray
@@ -924,8 +1118,7 @@ void Room<D>::simul_ray(const Vectorf<D> &ray_direction,
 
     dir = wall.normal_reflect(dir);  // conserves length
 
-    if (wall.does_scatter)
-    {
+    if (wall.does_scatter) {
       // Compute the scattered direction.
       // We inverse the direction because the wall normal is pointing outward.
       Vectorf<D> scat_dir = -wall.sample_lambertian_reflection();
@@ -972,45 +1165,21 @@ void Room<D>::ray_tracing(
 template <size_t D>
 void Room<D>::ray_tracing(size_t nb_phis, size_t nb_thetas,
                           const Vectorf<D> &source_pos) {
-  /*This method produced all the time/energy entries needed to compute
-   the RIR using ray-tracing with the following parameters
-
-   nb_phis: the number of different planar directions that will be used
-   nb_thetas: the number of different elevation angles that will be used
-     (NOTE: nb_phis*nb_thetas is the number of simulated rays
-   source_pos: (array size 2 or 3) represents the position of the sound source
-
-   :returns:
-   a std::vector where each entry is a tuple (time, energy)
-   reprensenting a ray (scattered or not) reaching the microphone
-   */
-
-  // ------------------ INIT --------------------
-  // initial energy of one ray
   float energy_value = constants::ENERGY_0 / (nb_phis * nb_thetas);
   Eigen::ArrayXf energy_0 = Eigen::ArrayXf::Ones(n_bands) * energy_value;
 
-  // ------------------ RAY TRACING --------------------
-
-  for (size_t i(0); i < nb_phis; ++i)
-  {
-    float phi = constants::TWO_PI * (float) i / nb_phis;
+  for (size_t i(0); i < nb_phis; ++i) {
+    float phi = constants::TWO_PI * (float)i / nb_phis;
 
     for (size_t j(0); j < nb_thetas; ++j) {
-      // Having a 3D uniform sampling of the sphere surrounding the room
       float theta = std::acos(2 * ((float)j / nb_thetas) - 1);
 
-      // For 2D, this parameter means nothing, but we set it to
-      // PI/2 to be consistent
       if (D == 2) {
         theta = constants::HALF_PI;
       }
 
-      // Trace this ray
       simul_ray(phi, theta, source_pos, energy_0);
 
-      // if we work in 2D rooms, only 1 elevation angle is needed
-      // => get out of the theta loop
       if (D == 2) {
         break;
       }
@@ -1020,20 +1189,9 @@ void Room<D>::ray_tracing(size_t nb_phis, size_t nb_thetas,
 
 template <size_t D>
 void Room<D>::ray_tracing(size_t n_rays, const Vectorf<D> &source_pos) {
-  /*This method produced all the time/energy entries needed to compute
-   the RIR using ray-tracing with the following parameters
-
-   n_rays: the number of rays to use, rays are sampled pseudo-uniformly from
-      the sphere using the Fibonacci algorithm
-   source_pos: (array size 2 or 3) represents the position of the sound source
-   */
-
-  // ------------------ INIT --------------------
-  // initial energy of one ray
   float energy_value = constants::ENERGY_0 / n_rays;
   Eigen::ArrayXf energy_0 = Eigen::ArrayXf::Ones(n_bands) * energy_value;
 
-  // ------------------ RAY TRACING --------------------
   if (D == 3) {
     auto offset = 2.f / n_rays;
     auto increment = constants::PI * (3.f - sqrt(5.f));  // phi increment
@@ -1052,11 +1210,9 @@ void Room<D>::ray_tracing(size_t n_rays, const Vectorf<D> &source_pos) {
 
       simul_ray(azimuth, colatitude, source_pos, energy_0);
     }
-  }
-  else if (D == 2)
-  {
+  } else if (D == 2) {
     float offset = constants::TWO_PI / n_rays;
-    for (size_t i(0) ; i < n_rays ; ++i)
+    for (size_t i(0); i < n_rays; ++i)
       simul_ray(i * offset, 0.f, source_pos, energy_0);
   }
 }
@@ -1068,6 +1224,58 @@ bool Room<D>::contains(const Vectorf<D> point) {
    point: (array size 2 or 3) representing a point in the room
 
    :returs: true if the point is inside the room, false otherwise*/
+
+  if constexpr (D == 3) {
+    if (!mesh_bvh.empty()) {
+      const float eps = libroom_eps;
+      const tinybvh::bvhvec3 bmin = mesh_bvh.bvh.aabbMin;
+      const tinybvh::bvhvec3 bmax = mesh_bvh.bvh.aabbMax;
+      if (point[0] < bmin.x - eps || point[0] > bmax.x + eps ||
+          point[1] < bmin.y - eps || point[1] > bmax.y + eps ||
+          point[2] < bmin.z - eps || point[2] > bmax.z + eps) {
+        return false;
+      }
+
+      // Cast random unit rays outward from point and count mesh crossings.
+      constexpr int max_attempts = 64;
+      constexpr float edge_tol = 1e-4f;
+      for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        const float z = rng::uniform(-1.f, 1.f);
+        const float phi = rng::uniform(0.f, constants::TWO_PI);
+        const float rho = std::sqrt(std::max(0.f, 1.f - z * z));
+        const Vectorf<3> dir(rho * std::cos(phi), rho * std::sin(phi), z);
+
+        size_t n_intersections = 0;
+        bool ambiguous = false;
+        float t_offset = 0.f;
+
+        while (t_offset < max_dist) {
+          const float t_span = max_dist - t_offset;
+          tinybvh::Ray ray(
+              tinybvh::bvhvec3(point[0] + t_offset * dir[0],
+                               point[1] + t_offset * dir[1],
+                               point[2] + t_offset * dir[2]),
+              tinybvh::bvhvec3(dir[0], dir[1], dir[2]), t_span);
+          mesh_bvh.bvh.Intersect(ray);
+          if (ray.hit.t >= t_span) break;
+
+          // Retry if ray hits right at origin or grazes a triangle edge.
+          if (ray.hit.t < eps || ray.hit.u < edge_tol || ray.hit.v < edge_tol ||
+              (1.f - ray.hit.u - ray.hit.v) < edge_tol) {
+            ambiguous = true;
+            break;
+          }
+
+          n_intersections++;
+          t_offset += ray.hit.t + eps;
+        }
+
+        if (!ambiguous) {
+          return (n_intersections % 2) == 1;
+        }
+      }
+    }
+  }
 
   // ------- USING RAY CASTING ALGO -------
   // First we need to build a point outside the room
@@ -1133,4 +1341,3 @@ bool Room<D>::contains(const Vectorf<D> point) {
   // then the point is in the room  => return true
   return ((n_intersections % 2) == 1);
 }
-

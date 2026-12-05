@@ -753,44 +753,27 @@ def find_non_convex_walls(walls):
     Returns
     -------
     list of int
-        The indices of the walls no in the convex hull
+        The indices of the walls not in the convex hull
     """
+    X = np.concatenate([wall.corners.T for wall in walls], axis=0)
+    convex_hull = spatial.ConvexHull(X)
 
-    all_corners = []
-    for wall in walls[1:]:
-        all_corners.append(wall.corners.T)
-    X = np.concatenate(all_corners, axis=0)
-    convex_hull = spatial.ConvexHull(X, incremental=True)
+    # Hull facet equations: each row is [normal..., offset] with ||normal|| == 1.
+    normals = convex_hull.equations[:, :-1]
+    offsets = convex_hull.equations[:, -1]
 
-    # Now we need to check which walls are on the surface
-    # of the hull
-    in_convex_hull = [False] * len(walls)
-    for i, wall in enumerate(walls):
-        # We check if the center of the wall is co-linear or co-planar
-        # with a face of the convex hull
-        point = np.mean(wall.corners, axis=1)
+    centers = np.array([np.mean(wall.corners, axis=1) for wall in walls])
+    n_walls = centers.shape[0]
+    in_convex_hull = np.zeros(n_walls, dtype=bool)
 
-        for simplex in convex_hull.simplices:
-            if point.shape[0] == 2:
-                # check if co-linear
-                p0 = convex_hull.points[simplex[0]]
-                p1 = convex_hull.points[simplex[1]]
-                if libroom.ccw3p(p0, p1, point) == 0:
-                    # co-linear point add to hull
-                    in_convex_hull[i] = True
+    # Check co-linearity / co-planarity in chunks to bound peak memory on large meshes.
+    chunk_size = 2048
+    for start in range(0, n_walls, chunk_size):
+        end = min(start + chunk_size, n_walls)
+        distances = np.abs(centers[start:end] @ normals.T + offsets)
+        in_convex_hull[start:end] = np.any(distances < eps, axis=1)
 
-            elif point.shape[0] == 3:
-                # Check if co-planar
-                p0 = convex_hull.points[simplex[0]]
-                p1 = convex_hull.points[simplex[1]]
-                p2 = convex_hull.points[simplex[2]]
-
-                normal = np.cross(p1 - p0, p2 - p0)
-                if np.abs(np.inner(normal, point - p0)) < eps:
-                    # co-planar point found!
-                    in_convex_hull[i] = True
-
-    return [i for i in range(len(walls)) if not in_convex_hull[i]]
+    return np.flatnonzero(~in_convex_hull).tolist()
 
 
 class Room(object):
@@ -886,7 +869,7 @@ class Room(object):
         self.walls = walls
 
         # Get the room dimension from that of the walls
-        self.dim = walls[0].dim
+        self.dim = self.walls[0].dim
 
         # Create a mapping with friendly names for walls
         self._wall_mapping()
@@ -1326,6 +1309,135 @@ class Room(object):
                     "wall_" + str(i),
                 )
             )
+
+        return cls(
+            walls,
+            fs=fs,
+            t0=t0,
+            max_order=max_order,
+            sigma2_awgn=sigma2_awgn,
+            sources=sources,
+            mics=mics,
+            **kwargs,
+        )
+
+    @classmethod
+    def from_mesh(
+        cls,
+        vertices,
+        faces,
+        materials=None,
+        fs=8000,
+        t0=0.0,
+        max_order=1,
+        sigma2_awgn=None,
+        sources=None,
+        mics=None,
+        wall_names=None,
+        **kwargs,
+    ):
+        """
+        Creates a 3D room from a triangular surface mesh.
+
+        Parameters
+        ----------
+        vertices: array_like, shape (n_vertices, 3)
+            3D coordinates of the mesh vertices.
+        faces: array_like, shape (n_faces, 3)
+            Integer indices into ``vertices`` defining each triangular face.
+            Vertices of each triangle should be ordered counter-clockwise when
+            viewed from outside the room so wall normals point outward.
+        materials: Material or list of Material, optional
+            Acoustic material applied to all faces, or a sequence with one
+            :py:class:`~pyroomacoustics.parameters.Material` per face.
+            Defaults to totally reflective, non-scattering surfaces.
+        fs: int, optional
+            The sampling frequency in Hz. Default is 8000.
+        t0: float, optional
+            The global starting time of the simulation in seconds. Default is 0.
+        max_order: int, optional
+            The maximum reflection order in the image source model. Default is 1.
+        sigma2_awgn: float, optional
+            The variance of the additive white Gaussian noise added during
+            simulation. By default, none is added.
+        sources: list of SoundSource objects, optional
+            Sources to place in the room.
+        mics: MicrophoneArray object, optional
+            The microphone array to place in the room.
+        wall_names: list of str, optional
+            Optional per-face names of length ``n_faces``. Defaults to
+            ``"wall_0"``, ``"wall_1"``, etc.
+        kwargs: key, value mappings
+            Other keyword arguments accepted by the
+            :py:class:`~pyroomacoustics.room.Room` class.
+
+        Returns
+        -------
+        Room
+            Instance of a 3D room built from the provided triangular mesh.
+        """
+        vertices = np.ascontiguousarray(vertices, dtype=np.float32)
+        if vertices.ndim != 2 or vertices.shape[1] != 3 or vertices.shape[0] < 3:
+            raise ValueError(
+                "Arg vertices must be an array of shape (n_vertices, 3) with n_vertices >= 3."
+            )
+
+        faces = np.asarray(faces)
+        if not np.issubdtype(faces.dtype, np.integer):
+            raise ValueError("Arg faces must contain integer vertex indices.")
+        faces = np.ascontiguousarray(faces, dtype=np.int32)
+        if faces.ndim != 2 or faces.shape[1] != 3 or faces.shape[0] < 4:
+            raise ValueError(
+                "Arg faces must be an array of shape (n_faces, 3) with n_faces >= 4."
+            )
+
+        if faces.min() < 0 or faces.max() >= vertices.shape[0]:
+            raise ValueError("Arg faces contains out-of-range vertex indices.")
+
+        n_faces = faces.shape[0]
+
+        if materials is None:
+            materials = [Material(0.0, 0.0)] * n_faces
+        elif isinstance(materials, Material):
+            materials = [materials] * n_faces
+        else:
+            materials = list(materials)
+            if len(materials) != n_faces:
+                raise ValueError(
+                    "One material per face is necessary when passing a sequence of materials."
+                )
+            for mat in materials:
+                if not isinstance(mat, Material):
+                    raise TypeError(f"Expected Material instances (got {type(mat)}).")
+
+        # Resample multi-band materials once per unique Material instance.
+        unique_materials = list({id(m): m for m in materials}.values())
+        if not Material.all_flat(unique_materials):
+            octave_bands = AntoniOctaveFilterBank(
+                fs=fs,
+                n_fft=constants.get("octave_bands_n_fft"),
+                base_frequency=constants.get("octave_bands_base_freq"),
+            )
+            for mat in unique_materials:
+                mat.resample(octave_bands)
+
+        if wall_names is None:
+            wall_names = [f"wall_{i}" for i in range(n_faces)]
+        else:
+            wall_names = list(wall_names)
+            if len(wall_names) != n_faces:
+                raise ValueError("Arg wall_names must have one entry per face.")
+
+        tri_corners = vertices[faces]  # shape (n_faces, 3, 3)
+        walls = [
+            wall_factory(
+                tri_corners[i].T,
+                materials[i].absorption_coeffs,
+                materials[i].scattering_coeffs,
+                wall_names[i],
+            )
+            for i in range(n_faces)
+        ]
 
         return cls(
             walls,
