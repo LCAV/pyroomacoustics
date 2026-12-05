@@ -139,8 +139,8 @@ Wall<3>::Wall(
     flat_corners.colwise().reverseInPlace();
   }
 
-  // Now the normal is computed as the cross product of the two basis vectors
-  normal = cross(basis.col(0), basis.col(1));
+  // Now the normal is computed as the normalized cross product of the two basis vectors
+  normal = cross(basis.col(0), basis.col(1)).normalized();
 }
 
 template<>

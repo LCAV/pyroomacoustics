@@ -1,4 +1,4 @@
-/* 
+/*
  * Definition of the Room class
  * Copyright (C) 2019  Robin Scheibler, Cyril Cadoux
  *
@@ -26,15 +26,54 @@
 #ifndef __ROOM_H__
 #define __ROOM_H__
 
-#include <vector>
-#include <stack>
-#include <tuple>
+#include <Eigen/Core>
 #include <Eigen/Dense>
 #include <algorithm>
 #include <ctime>
+#include <stack>
+#include <tuple>
+#include <type_traits>
+#include <vector>
+
+// Configure tinybvh for fast single-precision 4-wide SIMD flat-array BVH.
+#ifndef NO_DOUBLE_PRECISION_SUPPORT
+#define NO_DOUBLE_PRECISION_SUPPORT
+#endif
+#ifndef NO_INDEXED_GEOMETRY
+#define NO_INDEXED_GEOMETRY
+#endif
+#ifndef NO_CUSTOM_GEOMETRY
+#define NO_CUSTOM_GEOMETRY
+#endif
+#ifndef NO_VOXEL_SUPPORT
+#define NO_VOXEL_SUPPORT
+#endif
+#ifndef NO_THREADED_BUILDS
+#define NO_THREADED_BUILDS
+#endif
+#include "tiny_bvh.h"
 
 #include "common.hpp"
+#include "geometry_utils.hpp"
+#include "microphone.hpp"
 #include "wall.hpp"
+
+// Self-contained 4-wide SIMD flat-array BVH for 3D triangulated room meshes.
+// Uses NEON on ARM64, SSE on x86_64 (when enabled), and portable scalar
+// traversal elsewhere.
+struct MeshBVH {
+  Eigen::VectorXi face_to_wall;  // maps triangle index -> wall index
+  tinybvh::BVH4_CPU bvh;
+  bool built = false;
+
+  bool empty() const { return !built || face_to_wall.size() == 0; }
+
+  void build_from_walls(const std::vector<Wall<3>> &walls);
+};
+
+struct EmptyMeshBVH {
+  bool empty() const { return true; }
+};
 
 template<size_t D>
 struct ImageSource
@@ -92,6 +131,9 @@ class Room
     std::vector<int> obstructing_walls;  // List of obstructing walls
     std::vector<Microphone<D>> microphones;  // The microphones are in the room
     float sound_speed = 343.;  // the speed of sound in the room
+
+    // Flat-array BVH for 3D ray tracing and obstruction queries (empty in 2D)
+    std::conditional_t<D == 3, MeshBVH, EmptyMeshBVH> mesh_bvh;
 
     // Simulation parameters
     int ism_order = 0.;
@@ -286,9 +328,14 @@ class Room
     // Image source model internal methods
     void image_sources_dfs(ImageSource<D> &is, int max_order);
     bool is_visible_dfs(const Vectorf<D> &p, ImageSource<D> &is, Vectorf<D> &source_direction);
-    bool is_obstructed_dfs(const Vectorf<D> &p, ImageSource<D> &is);
+    bool is_obstructed_segment(const Vectorf<D> &start, const Vectorf<D> &end, int ignore_wall) const;
     int fill_sources();
 
+    // 3D BVH ray query helpers
+    std::tuple<Vectorf<3>, int, float> intersect_ray_bvh(
+        const Vectorf<3> &origin, const Vectorf<3> &unit_dir, float max_t) const;
+    bool is_segment_obstructed_bvh(
+        const Vectorf<3> &start, const Vectorf<3> &end) const;
 };
 
 #include "room.cpp"
