@@ -292,3 +292,99 @@ def test_from_mesh_minimal_tetrahedron():
     assert len(room.room_engine.obstructing_walls) == 0
     assert room.room_engine.contains([0.5, 0.5, 0.5])
     assert not room.room_engine.contains([3.0, 3.0, 3.0])
+
+
+def test_multithreaded_ray_tracing_equivalence_and_determinism():
+    """Multi-threaded ray tracing must match single-threaded specular results and be deterministic."""
+    # 1. Specular-only (no scattering): 1 thread vs 4 threads must match to float precision.
+    room = _make_u_room_3d(
+        height=3.0, absorption=0.25, scattering=0.0, max_order=1, ray_tracing=True
+    )
+    room.add_source([1.0, 4.0, 1.5])
+    room.add_microphone_array(np.array([[4.0, 2.5], [4.0, 1.0], [1.5, 1.5]]))
+    room.set_ray_tracing(n_rays=2000, receiver_radius=0.5, time_thres=1.0)
+
+    old_threads = pra.constants.get("num_threads")
+    try:
+        pra.constants.set("num_threads", 1)
+        room.ray_tracing()
+        hist_1t = [h[0][0].copy() for h in room.rt_histograms]
+
+        pra.constants.set("num_threads", 4)
+        room.ray_tracing()
+        hist_4t = [h[0][0].copy() for h in room.rt_histograms]
+
+        for h1, h4 in zip(hist_1t, hist_4t):
+            assert np.allclose(h1, h4, rtol=1e-5, atol=1e-5)
+
+        # 2. Directional mic specular equivalence (exercises lazy per-worker histograms).
+        room_dir = _make_u_room_3d(
+            height=3.0, absorption=0.25, scattering=0.0, max_order=1, ray_tracing=True
+        )
+        dir_obj = pra.directivities.Cardioid(
+            orientation=pra.directivities.DirectionVector(
+                azimuth=0, colatitude=90, degrees=True
+            ),
+        )
+        room_dir.add_source([1.0, 4.0, 1.5])
+        room_dir.add_microphone([2.5, 1.0, 1.5], directivity=dir_obj)
+        room_dir.set_ray_tracing(n_rays=2000, receiver_radius=0.5, time_thres=1.0)
+
+        pra.constants.set("num_threads", 1)
+        room_dir.ray_tracing()
+        dir_1t = [h.copy() for h in room_dir.rt_histograms[0][0]]
+
+        pra.constants.set("num_threads", 4)
+        room_dir.ray_tracing()
+        dir_4t = [h.copy() for h in room_dir.rt_histograms[0][0]]
+
+        for h1, h4 in zip(dir_1t, dir_4t):
+            assert np.allclose(h1, h4, rtol=1e-5, atol=1e-5)
+
+        # 3. With scattering + directional mic: deterministic for fixed seed & thread count.
+        room_scat = _make_u_room_3d(
+            height=3.0, absorption=0.25, scattering=0.25, max_order=1, ray_tracing=True
+        )
+        room_scat.add_source([1.0, 4.0, 1.5])
+        room_scat.add_microphone([2.5, 1.0, 1.5], directivity=dir_obj)
+        room_scat.set_ray_tracing(n_rays=2000, receiver_radius=0.5, time_thres=1.0)
+
+        pra.constants.set("num_threads", 4)
+        pra.random.seed(123)
+        room_scat.ray_tracing()
+        h_run1 = [h.copy() for h in room_scat.rt_histograms[0][0]]
+
+        pra.random.seed(123)
+        room_scat.ray_tracing()
+        h_run2 = [h.copy() for h in room_scat.rt_histograms[0][0]]
+
+        for a, b in zip(h_run1, h_run2):
+            assert np.array_equal(a, b)
+
+        # 4. 2D non-convex room specular equivalence (Room<2> parallel path).
+        corners_2d = np.array(
+            [[0, 5, 5, 3, 3, 2, 2, 0], [0, 0, 5, 5, 2, 2, 5, 5]], dtype=float
+        )
+        room_2d = pra.Room.from_corners(
+            corners_2d,
+            fs=16000,
+            materials=pra.Material(0.25, 0.0),
+            max_order=1,
+            ray_tracing=True,
+        )
+        room_2d.add_source([1.0, 4.0])
+        room_2d.add_microphone_array(np.array([[4.0, 2.5], [4.0, 1.0]]))
+        room_2d.set_ray_tracing(n_rays=2000, receiver_radius=0.5, time_thres=1.0)
+
+        pra.constants.set("num_threads", 1)
+        room_2d.ray_tracing()
+        h2d_1t = [h[0][0].copy() for h in room_2d.rt_histograms]
+
+        pra.constants.set("num_threads", 4)
+        room_2d.ray_tracing()
+        h2d_4t = [h[0][0].copy() for h in room_2d.rt_histograms]
+
+        for h1, h4 in zip(h2d_1t, h2d_4t):
+            assert np.allclose(h1, h4, rtol=1e-5, atol=1e-5)
+    finally:
+        pra.constants.set("num_threads", old_threads)

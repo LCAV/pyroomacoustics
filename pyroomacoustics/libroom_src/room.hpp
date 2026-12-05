@@ -30,7 +30,11 @@
 #include <Eigen/Dense>
 #include <algorithm>
 #include <ctime>
+#include <exception>
+#include <mutex>
+#include <random>
 #include <stack>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -296,24 +300,28 @@ class Room
 
     void ray_tracing(
         const Eigen::Matrix<float,D-1,Eigen::Dynamic> &angles,
-        const Vectorf<D> &source_pos
+        const Vectorf<D> &source_pos,
+        size_t num_threads = 1
         );
 
     void ray_tracing(
         const Eigen::Matrix<float,Eigen::Dynamic,D> &unit_vectors,
         const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic> &energies,
-        const Vectorf<D> &source_pos
+        const Vectorf<D> &source_pos,
+        size_t num_threads = 1
         );
 
     void ray_tracing(
         size_t nb_phis,
         size_t nb_thetas,
-        const Vectorf<D> &source_pos
+        const Vectorf<D> &source_pos,
+        size_t num_threads = 1
         );
 
     void ray_tracing(
         size_t n_rays,
-        const Vectorf<D> &source_pos
+        const Vectorf<D> &source_pos,
+        size_t num_threads = 1
         );
 
     bool contains(const Vectorf<D> point);
@@ -336,6 +344,32 @@ class Room
         const Vectorf<3> &origin, const Vectorf<3> &unit_dir, float max_t) const;
     bool is_segment_obstructed_bvh(
         const Vectorf<3> &start, const Vectorf<3> &end) const;
+
+    // Thread-safe ray tracing internals
+    using MicHistograms = std::vector<std::vector<Histogram2D>>;
+    bool scat_ray_impl(
+        const Eigen::ArrayXf &transmitted,
+        const Wall<D> &wall,
+        const Vectorf<D> &prev_last_hit,
+        const Vectorf<D> &hit_point,
+        float travel_dist,
+        MicHistograms *local_hists);
+    void simul_ray_impl(
+        const Vectorf<D> &ray_direction,
+        const Vectorf<D> &source_pos,
+        const Eigen::ArrayXf &energy_0,
+        std::mt19937_64 &rng_engine,
+        MicHistograms *local_hists);
+    void simul_ray_angles_impl(
+        float phi,
+        float theta,
+        const Vectorf<D> &source_pos,
+        const Eigen::ArrayXf &energy_0,
+        std::mt19937_64 &rng_engine,
+        MicHistograms *local_hists);
+    template <typename TraceRayFn>
+    void run_parallel_rays(size_t n_rays, size_t num_threads,
+                           TraceRayFn &&trace_ray);
 };
 
 #include "room.cpp"
