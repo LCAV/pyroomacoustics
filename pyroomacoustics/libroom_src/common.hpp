@@ -176,6 +176,25 @@ class Histogram2D
     {
       return counts;
     }
+
+    size_t num_rows() const { return static_cast<size_t>(array.rows()); }
+    size_t num_cols() const { return static_cast<size_t>(array.cols()); }
+
+    void merge(const Histogram2D &other)
+    {
+      if (other.array.rows() == 0 || other.array.cols() == 0)
+        return;
+
+      if (other.array.rows() > array.rows())
+        resize_rows(static_cast<int>(other.array.rows()));
+      if (other.array.cols() > array.cols())
+        resize_cols(static_cast<int>(other.array.cols()));
+
+      const Eigen::Index r = other.array.rows();
+      const Eigen::Index c = other.array.cols();
+      array.topLeftCorner(r, c) += other.array;
+      counts.topLeftCorner(r, c) += other.counts;
+    }
 };
 
 #endif // __COMMON_HPP__

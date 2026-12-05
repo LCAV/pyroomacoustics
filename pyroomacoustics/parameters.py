@@ -112,8 +112,8 @@ Resampling Backend
 Number of Threads
 ~~~~~~~~~~~~~~~~~
 
-``num_threads`` Number of threads available to use. This is only used for
-building the fractional delays in the simulation at the moment. Various
+``num_threads`` Number of threads available to use. This is used for
+ray tracing and building the fractional delays in the simulation. Various
 packages (numpy, scipy, etc.) may have their own limits on this.
 
 The number of threads can be set by one of the following.
