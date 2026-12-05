@@ -340,8 +340,12 @@ float Wall<D>::cosine_angle(
 
 template<size_t D>
 Vectorf<D> Wall<D>::sample_lambertian_reflection() const {
-    auto& engine = rng::get_engine();
-    std::uniform_real_distribution<float> dist(0.0, 1.0);
+    return sample_lambertian_reflection(rng::get_engine());
+}
+
+template<size_t D>
+Vectorf<D> Wall<D>::sample_lambertian_reflection(std::mt19937_64 &engine) const {
+    std::uniform_real_distribution<float> dist(0.0f, 1.0f);
 
     // Malley's Method
     float u1 = dist(engine);
@@ -352,7 +356,7 @@ Vectorf<D> Wall<D>::sample_lambertian_reflection() const {
 
     float x_l = r * std::cos(phi);
     float y_l = r * std::sin(phi);
-    float z_l = std::sqrt(std::max(0.0, 1.0 - u1));
+    float z_l = std::sqrt(std::max(0.0f, 1.0f - u1));
 
     // Transform to world space using the basis and normal
     return (basis * Eigen::Vector2f(x_l, y_l)) + (z_l * normal);

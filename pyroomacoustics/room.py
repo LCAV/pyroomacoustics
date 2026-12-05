@@ -2378,14 +2378,19 @@ class Room(object):
                 source_directions, source_energies = src.directivity.sample_rays(n_rays)
                 source_energies = np.broadcast_to(source_energies, (n_rays, n_bands))
 
+            num_threads = constants.get("num_threads")
+
             # Run the ray tracing.
             if self.dim == 3:
                 self.room_engine.ray_tracing(
-                    source_directions, source_energies, src.position
+                    source_directions,
+                    source_energies,
+                    src.position,
+                    num_threads,
                 )
             elif self.dim == 2:
                 if is_all_omni:
-                    self.room_engine.ray_tracing(n_rays, src.position)
+                    self.room_engine.ray_tracing(n_rays, src.position, num_threads)
                 else:
                     raise NotImplementedError(
                         "Only omnidirectional sources are supported in 2D."
