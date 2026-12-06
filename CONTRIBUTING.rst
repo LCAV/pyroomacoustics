@@ -64,8 +64,8 @@ using the package, you will then also need to compile the C++ extension for
 that.
 
 Requirements:
-- C++ compiler: GCC or Clang on Mac/Linux, Visual C++ 14.0+ on Windows.
-- **CMake** (version 3.10 or higher).
+- C++17 compiler: GCC or Clang on macOS/Linux, Visual C++ 14.1+ (Visual Studio 2017 or newer) on Windows.
+- **CMake** (version 3.15 or higher).
 - **pre-commit**
 
 1. Get the source code.
@@ -74,8 +74,8 @@ Requirements:
 
        git clone git@github.com:LCAV/pyroomacoustics.git
 
-   External dependencies (`Eigen`, `nanoflann`, `pybind11`) are automatically
-   downloaded during the build process using CMake's `FetchContent`.
+   External dependencies (`Eigen`, `nanoflann`, `pybind11`, `tinybvh`) are
+   automatically downloaded during the build process by CMake.
 
 2. Install in editable mode.
 
