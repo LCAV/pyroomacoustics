@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <ctime>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <random>
 #include <stack>
@@ -339,34 +340,50 @@ class Room
     bool is_obstructed_segment(const Vectorf<D> &start, const Vectorf<D> &end, int ignore_wall) const;
     int fill_sources();
 
-    // 3D BVH ray query helpers
+    // 3D BVH and ShoeBox ray query helpers
     std::tuple<Vectorf<3>, int, float> intersect_ray_bvh(
         const Vectorf<3> &origin, const Vectorf<3> &unit_dir, float max_t) const;
     bool is_segment_obstructed_bvh(
         const Vectorf<3> &start, const Vectorf<3> &end) const;
+    std::tuple<Vectorf<D>, int, float> intersect_ray_shoebox(
+        const Vectorf<D> &start, const Vectorf<D> &unit_dir) const;
 
     // Thread-safe ray tracing internals
     using MicHistograms = std::vector<std::vector<Histogram2D>>;
+    struct RayScratch {
+      Eigen::ArrayXf ray_energy;
+      Eigen::ArrayXf transmitted;
+      Eigen::ArrayXf energy;
+      Eigen::ArrayXf scat_trans;
+      explicit RayScratch(size_t n_bands)
+          : ray_energy(n_bands),
+            transmitted(n_bands),
+            energy(n_bands),
+            scat_trans(n_bands) {}
+    };
     bool scat_ray_impl(
         const Eigen::ArrayXf &transmitted,
         const Wall<D> &wall,
         const Vectorf<D> &prev_last_hit,
         const Vectorf<D> &hit_point,
         float travel_dist,
-        MicHistograms *local_hists);
+        MicHistograms *local_hists,
+        RayScratch &scratch);
     void simul_ray_impl(
         const Vectorf<D> &ray_direction,
         const Vectorf<D> &source_pos,
         const Eigen::ArrayXf &energy_0,
         std::mt19937_64 &rng_engine,
-        MicHistograms *local_hists);
+        MicHistograms *local_hists,
+        RayScratch &scratch);
     void simul_ray_angles_impl(
         float phi,
         float theta,
         const Vectorf<D> &source_pos,
         const Eigen::ArrayXf &energy_0,
         std::mt19937_64 &rng_engine,
-        MicHistograms *local_hists);
+        MicHistograms *local_hists,
+        RayScratch &scratch);
     template <typename TraceRayFn>
     void run_parallel_rays(size_t n_rays, size_t num_threads,
                            TraceRayFn &&trace_ray);

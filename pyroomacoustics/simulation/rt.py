@@ -30,10 +30,10 @@ simulation engine into impulse responses.
 import math
 
 import numpy as np
-from scipy.interpolate import interp1d
 from scipy.signal import fftconvolve
 
-from .. import random
+from .. import libroom, random
+from ..parameters import constants
 
 
 def poisson_sequence(volume, duration, c, max_rate=10000, t0=None):
@@ -79,7 +79,6 @@ def poisson_sequence(volume, duration, c, max_rate=10000, t0=None):
     if t0 is None:
         # initial time
         t0 = ((2.0 * math.log(2.0)) / fpcv) ** (1.0 / 3.0)
-
     t0 = float(t0)
     t_end = t0 + float(duration)
     if t_end <= t0:
@@ -130,7 +129,6 @@ def poisson_sequence(volume, duration, c, max_rate=10000, t0=None):
 
         chunks.append(accepted)
         t_last_accepted = float(accepted[-1])
-
     return t0, np.concatenate(chunks)
 
 
@@ -183,35 +181,55 @@ def directional_sequence(t0, times, response, hist, hist_bin_size, fs):
 
     # Rounded times of the deltas.
     indices = (times * fs).astype(np.int64)
-    # Attribute each delta to a histogram bin.
-    bins = np.floor((times - t0) / hist_bin_size).astype(np.int64)
-    bins = np.minimum(bins, hist.shape[-1] - 1)
+    n_dirs = hist.shape[0]
+    n_taps = response.shape[1]
 
-    # Compute the CDF over directions.
-    # When all the bins are zero, we use a uniform distribution.
-    cumul_hist = np.cumsum(hist, axis=0)
-    cumul_uniform = np.cumsum(np.ones((cumul_hist.shape[0], 1)), axis=0)
-    mask = cumul_hist[[-1], :] > 1e-10
-    denom = np.where(mask, cumul_hist[[-1], :], cumul_uniform[[-1], :])
-    cdf = np.where(mask, cumul_hist, cumul_uniform) / denom
+    if n_dirs == 1:
+        r_ind = None
+    else:
+        # Attribute each delta to a histogram bin.
+        bins = np.floor((times - t0) / hist_bin_size).astype(np.int64)
+        bins = np.clip(bins, 0, hist.shape[-1] - 1)
 
-    # CDF of directions for each delta.
-    cdf_per_delta = cdf[:, bins]
+        # Compute the CDF over directions.
+        # When all the bins are zero, we use a uniform distribution.
+        cumul_hist = np.cumsum(hist, axis=0)
+        cumul_uniform = np.cumsum(np.ones((n_dirs, 1)), axis=0)
+        mask = cumul_hist[[-1], :] > 1e-10
+        denom = np.where(mask, cumul_hist[[-1], :], cumul_uniform[[-1], :])
+        cdf = np.where(mask, cumul_hist, cumul_uniform) / denom
 
-    # Draw a response at random for each delta.
-    z = rng.uniform(size=bins.shape[0])
-    r_ind = np.sum(z[None, :] > cdf_per_delta, axis=0)
+        # CDF of directions for each delta.
+        cdf_per_delta = cdf[:, bins]
 
-    # (n_times, n_taps)
-    chosen_response = response[r_ind, :]
+        # Draw a response at random for each delta.
+        z = rng.uniform(size=bins.shape[0])
+        r_ind = np.minimum(np.sum(z[None, :] > cdf_per_delta, axis=0), n_dirs - 1)
 
-    signs = rng.choice([1, -1], size=len(indices))
+    signs = 2.0 * rng.integers(0, 2, size=len(indices)) - 1.0
+    scale = signs * np.sqrt(seq_power_norm[indices])
 
     # Construct the sequence.
-    # TODO: vectorize or port to C++.
-    seq = np.zeros(indices[-1] + response.shape[1] + 1)
-    for i, sign, taps in zip(indices, signs, chosen_response):
-        seq[i : i + taps.shape[0]] += sign * taps * np.sqrt(seq_power_norm[i])
+    if n_taps == 1:
+        gains = response[0, 0] if r_ind is None else response[r_ind, 0]
+        seq = np.zeros(indices[-1] + 2, dtype=np.float64)
+        np.add.at(seq, indices, scale * gains)
+    else:
+        chosen_response = (
+            np.broadcast_to(response[0], (len(indices), n_taps))
+            if r_ind is None
+            else response[r_ind, :]
+        )
+        weighted_irs = np.ascontiguousarray(
+            chosen_response * scale[:, None], dtype=np.float64
+        )
+        seq = np.zeros(indices[-1] + n_taps + 1, dtype=np.float64)
+        libroom.delay_sum(
+            weighted_irs,
+            indices.astype(np.int32),
+            seq,
+            constants.get("num_threads"),
+        )
 
     return seq
 
@@ -226,20 +244,38 @@ def interp_hist(hist, N):
 
     Parameters
     ----------
-    hist: ndarray, (directions, bins)
+    hist: ndarray, (..., bins)
         The histogram to interpolate.
     N: int
         The number samples.
     """
+    if N == 0:
+        return np.empty((*hist.shape[:-1], 0), dtype=np.float64)
+
     n_input = hist.shape[-1]
+    if n_input == 1:
+        return np.broadcast_to(
+            np.asarray(hist, dtype=np.float64), (*hist.shape[:-1], N)
+        ).copy()
+
     hbss = N // n_input
     pad = hbss // 2
-    t = np.linspace(pad, N - 1 - pad, n_input)
-    f = interp1d(t, hist, axis=-1)
-    out = np.zeros((*hist.shape[:-1], N))
-    out[..., pad:-pad] = f(np.arange(pad, N - pad))
-    out[..., :pad] = out[..., [pad]]
-    out[..., -pad:] = out[..., [-pad]]
+    end = N - pad
+    span = N - 1 - 2 * pad
+    out = np.empty((*hist.shape[:-1], N), dtype=np.float64)
+
+    if span <= 0:
+        out[...] = hist[..., [0]]
+        return out
+
+    x = np.arange(pad, end, dtype=np.float64)
+    pos = (x - pad) * ((n_input - 1) / span)
+    idx = np.minimum(pos.astype(np.intp), n_input - 2)
+    w = pos - idx
+    out[..., pad:end] = (1.0 - w) * hist[..., idx] + w * hist[..., idx + 1]
+    if pad > 0:
+        out[..., :pad] = out[..., [pad]]
+        out[..., end:] = out[..., [end - 1]]
     return out
 
 
@@ -335,38 +371,22 @@ def compute_rt_rir(
     # Limit the length of the sequence to what is covered by the histogram.
     seq = seq[:N]
 
-    rir_bands = np.zeros((n_bands, N))
-    for b in range(n_bands):
-        if n_bands > 1:
-            seq_bp = octave_bands.analysis(seq, band=b)
-        else:
-            seq_bp = seq.copy()
+    if n_bands > 1:
+        seq_bands = octave_bands.analysis(seq).T
+    else:
+        seq_bands = seq[None, :]
 
-        # The sequence local energy normalization is handled during the sequence
-        # generation.
-        # The weighting by the bandwidth is done implicitely when filtering the
-        # sequence. Since the sequence has a flat spectrum, it will be divided
-        # correctly by the octave band filter.
-
-        # We linarly interpolate the histogram to smoothly cover all the samples.
-        hist = interp_hist(hist_bands[b, :], N)
-
-        # Impulse response for every octave band for each microphone.
-        # Clamp to non-negative: interp_hist can produce tiny negatives
-        # from floating-point noise in linear interpolation.  sqrt of a
-        # negative yields NaN which downstream IIR filters (e.g. the
-        # high-pass in compute_rir) then propagate to the entire RIR.
-        rir_bands[b, :] = seq_bp * np.sqrt(np.maximum(hist, 0.0))
+    # Linearly interpolate all band histograms in one vectorized pass.
+    # Clamp to non-negative: linear interpolation can produce tiny negatives
+    # from floating-point noise; sqrt of a negative yields NaN which downstream
+    # IIR filters (e.g. the high-pass in compute_rir) propagate to the entire RIR.
+    hist_interp = interp_hist(hist_bands, N)
+    rir_bands = seq_bands * np.sqrt(np.maximum(hist_interp, 0.0))
 
     if air_abs_coeffs is not None:
         if rir_bands.shape[0] == 1:
             # Do the octave band analysis if it was not done in the first step.
-            rir_bands = np.array(
-                [
-                    octave_bands.analysis(rir_bands[0, :], band=b)
-                    for b in range(octave_bands.n_bands)
-                ]
-            )
+            rir_bands = np.atleast_2d(octave_bands.analysis(rir_bands[0, :]).T)
 
         air_abs = np.exp(
             -0.5 * air_abs_coeffs[:, None] * np.arange(N)[None, :] / fs * c
