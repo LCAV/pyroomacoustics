@@ -402,6 +402,11 @@ The simulator has the following features.
 - Air absorption: The frequency dependent absorption of the air can be turned
   by providing the keyword argument ``air_absorption=True`` to the room
   constructor.
+- 3D mesh acceleration & multi-threading: 3D polyhedral and mesh rooms (such as
+  those built with :py:func:`~pyroomacoustics.room.Room.from_mesh`) use a
+  4-wide SIMD flat-array BVH (``tinybvh``) for fast ray tracing and occlusion
+  queries. Ray tracing also runs across multiple CPU threads respecting
+  ``constants.get("num_threads")`` (see :py:mod:`pyroomacoustics.parameters`).
 
 Here is a simple example using the hybrid simulator.
 We suggest to use ``max_order=3`` with the hybrid simulator.
@@ -444,6 +449,10 @@ follows.
 
     # Globally seed pyroomacoustics.
     pra.random.seed(42)
+
+Note that when wall scattering is enabled in ray tracing, determinism holds for
+a fixed seed and a fixed ``num_threads`` setting (changing ``num_threads``
+changes the per-worker RNG streams).
 
 
 Wall Materials
@@ -791,6 +800,9 @@ class Room(object):
     common plane. Creating rooms in 3D is more tedious and for convenience a method
     :py:func:`pyroomacoustics.room.Room.extrude` is provided to lift a 2D room
     into 3D space by adding vertical walls and parallel floor and ceiling.
+    Arbitrary 3D triangular meshes (defined by vertex coordinates and face
+    indices) can also be loaded directly with the factory method
+    :py:func:`pyroomacoustics.room.Room.from_mesh`.
 
     The Room is sub-classed by :py:obj:`pyroomacoustics.room.ShoeBox` which
     creates a rectangular (2D) or parallelepipedic (3D) room. Such rooms
