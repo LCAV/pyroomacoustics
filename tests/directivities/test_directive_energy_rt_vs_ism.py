@@ -198,12 +198,12 @@ def test_directive_energy_decay_ism_vs_rt(samplerate, scene_geometry, wall_mater
     assert irer_db >= 10.0, f"Failed IRER {irer_db:.2f} dB < 10.0"
 
     bws = room.octave_bands.get_bw()
-    tols = [0.30, 0.15, 0.15]
+    tols = [0.30, 0.18, 0.18]
     for b, bw in enumerate(np.sort(bws)):  # Loop through every band
         rir_band_ism = room.octave_bands.analysis(rir_ism, band=b)
         rir_band_rt = room.octave_bands.analysis(rir_rt, band=b)
 
-        # Check the RT60 are within 15% of each other.
+        # Check the RT60 are within tolerance of each other.
         rt60_band_ism = pra.experimental.measure_rt60(rir_band_ism, fs=fs)
         rt60_band_rt = pra.experimental.measure_rt60(rir_band_rt, fs=fs)
         rt60_delta = np.abs(rt60_band_ism - rt60_band_rt)

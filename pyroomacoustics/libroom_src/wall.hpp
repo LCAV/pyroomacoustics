@@ -26,6 +26,7 @@
 #ifndef __CWALL_H__
 #define __CWALL_H__
 
+#include <random>
 #include <string>
 #include <Eigen/Dense>
 
@@ -141,6 +142,7 @@ class Wall
         ) const;
 
     Vectorf<D> sample_lambertian_reflection() const;
+    Vectorf<D> sample_lambertian_reflection(std::mt19937_64 &engine) const;
 }; 
 
 #include "wall.cpp"

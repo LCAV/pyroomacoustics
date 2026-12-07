@@ -38,23 +38,19 @@ if __name__ == "__main__":
 
     # with numpy-stl
     the_mesh = mesh.Mesh.from_file(args.file)
-    ntriang, nvec, npts = the_mesh.vectors.shape
+    ntriang = the_mesh.vectors.shape[0]
     size_reduc_factor = 500.0  # to get a realistic room size (not 3km)
 
-    # create one wall per triangle
-    walls = []
-    for w in range(ntriang):
-        walls.append(
-            pra.wall_factory(
-                the_mesh.vectors[w].T / size_reduc_factor,
-                material.energy_absorption["coeffs"],
-                material.scattering["coeffs"],
-            )
-        )
+    # numpy-stl stores one (3, 3) vertex array per triangle; flatten into
+    # (vertices, faces) for Room.from_mesh
+    vertices = the_mesh.vectors.reshape(-1, 3) / size_reduc_factor
+    faces = np.arange(ntriang * 3, dtype=np.int32).reshape(ntriang, 3)
 
     room = (
-        pra.Room(
-            walls,
+        pra.Room.from_mesh(
+            vertices=vertices,
+            faces=faces,
+            materials=material,
             fs=16000,
             max_order=3,
             ray_tracing=True,

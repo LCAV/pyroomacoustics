@@ -37,29 +37,101 @@ from .. import random
 
 
 def poisson_sequence(volume, duration, c, max_rate=10000, t0=None):
+    """
+    Generate an inhomogeneous Poisson pulse sequence with rate
+    ``lambda(t) = min(4 * pi * c**3 / volume * t**2, max_rate)`` on
+    ``[t0, t0 + duration]`` using exact Lewis-Shedler thinning [1]_.
+
+    Parameters
+    ----------
+    volume: float
+        Volume of the room in m^3.
+    duration: float
+        Duration of the sequence after ``t0`` in seconds.
+    c: float
+        Speed of sound in m/s.
+    max_rate: float, optional
+        Maximum (saturation) pulse rate in pulses per second (default: 10000).
+    t0: float, optional
+        Start time of the sequence in seconds. If ``None``, defaults to the
+        mean time of the first reflection ``(2 * ln(2) / fpcv)**(1/3)``.
+
+    Returns
+    -------
+    t0: float
+        Start time of the sequence.
+    times: numpy.ndarray
+        Arrival times starting at ``t0`` and ending at the first accepted
+        arrival ``>= t0 + duration``.
+
+    References
+    ----------
+    .. [1] P. A. W. Lewis and G. S. Shedler, *Simulation of nonhomogeneous
+           Poisson processes by thinning,* Naval Research Logistics Quarterly,
+           vol. 26, no. 3, pp. 403-413, 1979.
+    """
     # Get the random number generator.
     rng = random.get_rng()
 
-    # repeated constant
-    fpcv = 4 * np.pi * c**3 / volume
+    # repeated constant: 4 * pi * c^3 / V
+    fpcv = 4.0 * math.pi * (c**3) / volume
 
     if t0 is None:
         # initial time
-        t0 = ((2 * np.log(2)) / fpcv) ** (1.0 / 3.0)
+        t0 = ((2.0 * math.log(2.0)) / fpcv) ** (1.0 / 3.0)
 
-    times = [t0]
+    t0 = float(t0)
+    t_end = t0 + float(duration)
+    if t_end <= t0:
+        return t0, np.array([t0], dtype=np.float64)
 
-    while times[-1] < t0 + duration:
-        # uniform random variable
-        z = rng.uniform()
-        # rate of the point process at this time
-        mu = np.minimum(fpcv * (t0 + times[-1]) ** 2, max_rate)
-        # time interval to next point
-        dt = np.log(1 / z) / mu
+    # Exact Lewis-Shedler (1979) thinning:
+    # Draw candidate arrivals from a homogeneous Poisson process at `max_rate`
+    # and accept each candidate t with probability min(fpcv * t^2, max_rate) / max_rate.
+    # For t >= t_sat, the acceptance probability is identically 1.
+    t_sat = math.sqrt(max_rate / fpcv)
+    scale = 1.0 / max_rate
 
-        times.append(times[-1] + dt)
+    chunks = [np.array([t0], dtype=np.float64)]
+    t_cand = t0
+    t_last_accepted = t0
 
-    return t0, np.array(times)
+    while t_last_accepted < t_end:
+        rem = max(t_end - t_cand, 0.0)
+        batch = max(64, int(rem * max_rate * 1.15) + 64)
+        dts = rng.exponential(scale, size=batch)
+        ts = t_cand + np.cumsum(dts)
+        t_cand = float(ts[-1])
+
+        if ts[0] < t_sat:
+            sat_idx = int(np.searchsorted(ts, t_sat, side="left"))
+            if sat_idx > 0:
+                ts_inhom = ts[:sat_idx]
+                keep = rng.random(size=sat_idx) * max_rate <= fpcv * (
+                    ts_inhom * ts_inhom
+                )
+                accepted = (
+                    ts_inhom[keep]
+                    if sat_idx == batch
+                    else np.concatenate((ts_inhom[keep], ts[sat_idx:]))
+                )
+            else:
+                accepted = ts
+        else:
+            accepted = ts
+
+        if accepted.size == 0:
+            continue
+
+        if accepted[-1] >= t_end:
+            stop = int(np.searchsorted(accepted, t_end, side="left")) + 1
+            chunks.append(accepted[:stop])
+            break
+
+        chunks.append(accepted)
+        t_last_accepted = float(accepted[-1])
+
+    return t0, np.concatenate(chunks)
 
 
 def binary_sequence(times, fs):
