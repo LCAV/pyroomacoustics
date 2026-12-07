@@ -12,13 +12,45 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 -------------
 
 Added
-~~~~~~~
+~~~~~
 
+- Integration of `tinybvh <https://github.com/jbikker/tinybvh>`_ 4-wide SIMD
+  flat-array BVH to accelerate 3D ray tracing, scattered shadow rays, image
+  source obstruction checks, and point-in-room queries in the C++ engine.
+- Multi-threaded ray tracing in the C++ engine respecting
+  ``constants.get("num_threads")``.
+- Added ``Room.from_mesh`` class method to construct 3D rooms directly from
+  triangular meshes (``vertices``, ``faces``, ``materials``).
 - Added ``orientation`` parameter to ``RealSphericalHarmonicsDirectivity`` object.
+- Accelerated ``ShoeBox`` and general room simulations:
+  - Vectorized ray-tracing RIR synthesis (``directional_sequence``,
+    ``interp_hist``, and single-call octave-band analysis in ``simulation/rt.py``).
+  - Cached ``AntoniOctaveFilterBank`` spectral windows, replaced the
+    wavelet roundtrip in ``analysis()`` with direct spectral filtering, and
+    added single-IFFT ``combine_bands()`` for multi-band ISM RIRs.
+  - Cached transposed Hann-windowed SIMD sinc LUTs, added a single-threaded
+    fast path and 2D multi-band support in ``libroom.rir_builder``.
+  - Replaced ``ShoeBox`` ray intersection with zero-allocation analytical slab
+    intersection, reused per-worker scratch buffers in ray tracing, and
+    rewrote ``image_source_shoebox`` to write directly into flat matrices.
+  - Batched FFT convolution per source across microphones in ``Room.simulate()``.
 
 Fixed
 ~~~~~
 
+- Fix ``BlockRLS`` keeping every desired-signal sample in its internal buffer,
+  which made memory grow without bound with the number of processed samples.
+  ``Buffer.flush(0)`` is now a no-op instead of raising ``ValueError``.
+- Fix missing late reverberation tail in ray-traced RIRs for sources close to
+  the microphone by replacing the frozen-rate sampler in ``rt.poisson_sequence``
+  with exact vectorized Lewis-Shedler thinning
+  (`#460 <https://github.com/LCAV/pyroomacoustics/issues/460>`_).
+- Fix 2D ``ShoeBox`` ray-tracing wall-index mapping in ``libroom`` (walls were
+  indexed in ``[west, east, south, north]`` order instead of
+  ``[south, east, north, west]``).
+- Fix off-by-one trailing pad in ``rt.interp_hist`` (last ``pad`` samples were
+  zero instead of repeating the last bin value) and missing ``throw`` keywords
+  on invalid dtype checks in ``rir_builder.cpp``.
 - Preserve NLMS and normalized BlockLMS coefficients when input vectors have zero energy.
 - Fix a ``NameError`` in ``examples/doa_algorithms.py`` by printing the
   configured ``use_anechoic_class`` flag (`#454 <https://github.com/LCAV/pyroomacoustics/issues/454>`_).
@@ -26,6 +58,7 @@ Fixed
 - `spiral_2D_array` now correctly uses the ``center`` parameter. Previously, it always returned the array at the origin. (`#413 <https://github.com/LCAV/pyroomacoustics/issues/413>`_).
 - ``to_float32`` no longer produces ``nan``/``inf`` for unsigned-integer input (e.g. 8-bit WAV read as ``uint8``). Unsigned PCM is now centered and scaled correctly instead of dividing by zero.
 - The iterative Wiener filter (``denoise.iterative_wiener``) no longer scales its output down by ``sqrt(frame_len)``. The enhanced signal now keeps the same amplitude as the input. (`#420 <https://github.com/LCAV/pyroomacoustics/issues/420>`_).
+- ``CardioidFamily.get_azimuth`` and ``CardioidFamily.get_colatitude`` no longer raise ``TypeError`` (the ``degrees`` flag was passed twice to ``DirectionVector``). This also fixes the title of ``CardioidFamily.plot``.
 - ``Room.compute_rir`` no longer raises ``ValueError: zero-size array to reduction operation maximum`` when a microphone sees no image source of a source (e.g. in a non-convex room with a low ``max_order``). ``compute_ism_rir`` now returns a silent impulse response for such a dead channel. (`#441 <https://github.com/LCAV/pyroomacoustics/issues/441>`_).
 - ``rt60_eyring`` now adds the air absorption term instead of subtracting it, so the RT60 decreases with air attenuation (`#453 <https://github.com/LCAV/pyroomacoustics/issues/453>`_).
 - ``open_sofa_file`` (used by ``MeasuredDirectivityFile``) now closes the SOFA file once it has been read, including when reading fails. Previously the netCDF4 handle was left open, which could crash scripts loading many SOFA files (`#410 <https://github.com/LCAV/pyroomacoustics/issues/410>`_).

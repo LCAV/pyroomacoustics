@@ -134,12 +134,17 @@ class Microphone {
     }
   }
 
-  void log_histogram(float distance, const Eigen::ArrayXf &energy,
-                     const Vectorf<D> &origin) {
-    // first find the bin index
+  void log_histogram_to(float distance, const Eigen::ArrayXf &energy,
+                        const Vectorf<D> &origin,
+                        std::vector<Histogram2D> &target_histograms) const {
     auto dist_bin_index = size_t(distance / hist_resolution);
     auto dir_index = get_dir_bin(origin);
-    histograms[dir_index].log_col(dist_bin_index, energy);
+    target_histograms[dir_index].log_col(dist_bin_index, energy);
+  }
+
+  void log_histogram(float distance, const Eigen::ArrayXf &energy,
+                     const Vectorf<D> &origin) {
+    log_histogram_to(distance, energy, origin, histograms);
   }
 
   void log_histogram(const Hit &the_hit, const Vectorf<D> &origin) {
