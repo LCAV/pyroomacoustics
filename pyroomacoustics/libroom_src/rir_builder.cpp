@@ -139,6 +139,25 @@ std::shared_ptr<const SincLUT<T>> get_sinc_lut(size_t fdl, size_t lut_gran) {
   }
 }
 
+/*
+ * Accumulate a chunk [t_start, t_end) of single-band impulse arrivals into
+ * `out_buf` using linear interpolation over the transposed Hann-windowed sinc
+ * LUT (`table`, `slope`).
+ *
+ * Parameters
+ * ----------
+ * tim_ptr  : Arrival times in seconds (length >= t_end).
+ * alp_ptr  : Per-arrival scalar amplitudes (length >= t_end).
+ * table    : Flattened LUT base rows, shape (2 * lut_gran + 1, fdl).
+ * slope    : Flattened LUT linear-interpolation slopes, same shape as `table`.
+ * out_buf  : Destination 1D RIR buffer; arrivals are summed in-place.
+ * t_start  : Inclusive start index into `tim_ptr` / `alp_ptr`.
+ * t_end    : Exclusive end index into `tim_ptr` / `alp_ptr`.
+ * fs_f     : Sampling frequency in Hz.
+ * fdl      : Fractional delay filter length (positive, odd).
+ * fdl2     : Half filter length, (fdl - 1) / 2.
+ * lut_gran : LUT subdivisions per sample interval.
+ */
 template <class T>
 void accumulate_rir_chunk_1band(const T *tim_ptr, const T *alp_ptr,
                                 const T *table, const T *slope, T *out_buf,
@@ -170,6 +189,19 @@ void accumulate_rir_chunk_1band(const T *tim_ptr, const T *alp_ptr,
   }
 }
 
+/*
+ * Multi-band counterpart to `accumulate_rir_chunk_1band`: computes the
+ * interpolated `fdl`-tap fractional-delay kernel once per arrival and
+ * accumulates it into all `n_bands` rows of `out_buf`.
+ *
+ * Additional parameters (see `accumulate_rir_chunk_1band` for the rest)
+ * ---------------------------------------------------------------------
+ * alp_ptr : Row-major amplitudes of shape (n_bands, n_times).
+ * out_buf : Row-major destination RIR buffer of shape (n_bands, rir_len).
+ * n_bands : Number of frequency bands (rows of `alp_ptr` and `out_buf`).
+ * n_times : Total number of arrivals (row stride of `alp_ptr`).
+ * rir_len : Samples per band (row stride of `out_buf`).
+ */
 template <class T>
 void accumulate_rir_chunk_multiband(const T *tim_ptr, const T *alp_ptr,
                                     const T *table, const T *slope, T *out_buf,

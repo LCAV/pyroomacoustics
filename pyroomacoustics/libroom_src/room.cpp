@@ -737,6 +737,19 @@ bool Room<D>::is_segment_obstructed_bvh(const Vectorf<3> &start,
   return false;
 }
 
+/*
+ * Fast analytic ray-box intersection for axis-aligned ShoeBox rooms.
+ *
+ * For each axis `d` with non-zero ray direction (`|unit_dir[d]| >= libroom_eps`),
+ * computes the ray distance `t` to the exiting boundary plane (`0` or
+ * `shoebox_size[d]`) and selects the closest positive intersection. Maps the
+ * winning `(axis, direction)` pair directly to the ShoeBox wall index, snaps
+ * the hit coordinate onto the plane, and rejects degenerate corner/edge hits
+ * whose transverse coordinates lie outside `[0, shoebox_size[d]]`.
+ *
+ * Returns `(hit_pos, wall_index, hit_distance)`, or `(0, -1, max_dist)` if no
+ * valid boundary wall is hit.
+ */
 template <size_t D>
 std::tuple<Vectorf<D>, int, float> Room<D>::intersect_ray_shoebox(
     const Vectorf<D> &start, const Vectorf<D> &unit_dir) const {

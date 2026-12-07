@@ -109,3 +109,50 @@ def test_energy_preserving_filtering():
     ir_energy_bands = octave_bands.energy(ir)
 
     assert abs(ir_energy - ir_energy_bands.sum()) < 1e-3
+
+
+def test_antoni_analysis_and_combine_bands_match_wavelet():
+    """Direct G^2 spectral analysis and combine_bands match wavelet roundtrip."""
+    fb = pra.AntoniOctaveFilterBank(fs=16000, n_fft=512, base_frequency=125.0, slope=0)
+    rng = np.random.default_rng(7)
+    x = rng.standard_normal(5000)
+
+    coeffs, params = fb.wavelet_analysis(x)
+    y_wavelet = fb.wavelet_synthesis(coeffs, params)
+    y_fast = fb.analysis(x)
+    assert np.allclose(y_fast, y_wavelet, atol=1e-10, rtol=1e-10)
+
+    # Single-band, single-element list, subset-band, and 2D batched modes
+    for b in range(fb.n_bands):
+        assert np.allclose(fb.analysis(x, band=b), y_wavelet[:, b], atol=1e-10)
+    assert np.allclose(fb.analysis(x, band=[2]), y_wavelet[:, 2], atol=1e-10)
+    assert np.allclose(fb.analysis(x, band=[1, 3]), y_wavelet[:, [1, 3]], atol=1e-10)
+
+    x_batch = rng.standard_normal((3, 5000))
+    y_batch = fb.analysis(x_batch)
+    assert y_batch.shape == (3, 5000, fb.n_bands)
+    assert np.allclose(y_batch[1], fb.analysis(x_batch[1]), atol=1e-12)
+
+    # float32 preserves float32 dtype
+    x_f32 = x.astype(np.float32)
+    y_f32 = fb.analysis(x_f32)
+    assert y_f32.dtype == np.float32
+    assert np.allclose(y_f32, y_fast, atol=1e-5, rtol=1e-5)
+
+    # combine_bands on AntoniOctaveFilterBank and base OctaveBandsFactory
+    x_bands = rng.standard_normal((fb.n_bands, 5000))
+    ref = sum(fb.analysis(x_bands[b], band=b) for b in range(fb.n_bands))
+    got = fb.combine_bands(x_bands)
+    assert np.allclose(got, ref, atol=1e-10, rtol=1e-10)
+
+    obf = pra.OctaveBandsFactory(fs=16000, n_fft=512, base_frequency=125.0)
+    x_bands_obf = rng.standard_normal((obf.n_bands, 1024))
+    ref_obf = sum(obf.analysis(x_bands_obf[b], band=b) for b in range(obf.n_bands))
+    assert np.allclose(obf.combine_bands(x_bands_obf), ref_obf, atol=1e-10)
+
+    # Empty band list rejected; cached windows are read-only
+    with pytest.raises(ValueError):
+        fb.analysis(x, band=[])
+    G, *_ = fb._make_window_function(16384)
+    with pytest.raises(ValueError):
+        G[0, 0] = 0.0
