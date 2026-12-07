@@ -22,6 +22,18 @@ Added
 - Added ``Room.from_mesh`` class method to construct 3D rooms directly from
   triangular meshes (``vertices``, ``faces``, ``materials``).
 - Added ``orientation`` parameter to ``RealSphericalHarmonicsDirectivity`` object.
+- Accelerated ``ShoeBox`` and general room simulations:
+  - Vectorized ray-tracing RIR synthesis (``directional_sequence``,
+    ``interp_hist``, and single-call octave-band analysis in ``simulation/rt.py``).
+  - Cached ``AntoniOctaveFilterBank`` spectral windows, replaced the
+    wavelet roundtrip in ``analysis()`` with direct spectral filtering, and
+    added single-IFFT ``combine_bands()`` for multi-band ISM RIRs.
+  - Cached transposed Hann-windowed SIMD sinc LUTs, added a single-threaded
+    fast path and 2D multi-band support in ``libroom.rir_builder``.
+  - Replaced ``ShoeBox`` ray intersection with zero-allocation analytical slab
+    intersection, reused per-worker scratch buffers in ray tracing, and
+    rewrote ``image_source_shoebox`` to write directly into flat matrices.
+  - Batched FFT convolution per source across microphones in ``Room.simulate()``.
 
 Fixed
 ~~~~~
@@ -30,6 +42,12 @@ Fixed
   the microphone by replacing the frozen-rate sampler in ``rt.poisson_sequence``
   with exact vectorized Lewis-Shedler thinning
   (`#460 <https://github.com/LCAV/pyroomacoustics/issues/460>`_).
+- Fix 2D ``ShoeBox`` ray-tracing wall-index mapping in ``libroom`` (walls were
+  indexed in ``[west, east, south, north]`` order instead of
+  ``[south, east, north, west]``).
+- Fix off-by-one trailing pad in ``rt.interp_hist`` (last ``pad`` samples were
+  zero instead of repeating the last bin value) and missing ``throw`` keywords
+  on invalid dtype checks in ``rir_builder.cpp``.
 - Preserve NLMS and normalized BlockLMS coefficients when input vectors have zero energy.
 - Fix a ``NameError`` in ``examples/doa_algorithms.py`` by printing the
   configured ``use_anechoic_class`` flag (`#454 <https://github.com/LCAV/pyroomacoustics/issues/454>`_).

@@ -2567,8 +2567,8 @@ class Room(object):
             Depends on the value of ``return_premix`` option
         """
 
-        # import convolution routine
-        from scipy.signal import fftconvolve
+        # import batched FFT routine
+        from scipy import fft as sp_fft
 
         # Throw an error if we are missing some hardware in the room
         if len(self.sources) == 0:
@@ -2601,17 +2601,46 @@ class Room(object):
         # the array that will receive all the signals
         premix_signals = np.zeros((S, M, L))
 
-        # compute the signal at every microphone in the array
-        for m in np.arange(M):
-            for s in np.arange(S):
-                sig = self.sources[s].signal
-                if sig is None:
-                    continue
-                d = int(np.floor(self.sources[s].delay * self.fs))
-                h = self.rir[m][s]
-                premix_signals[s, m, d : d + len(sig) + len(h) - 1] += fftconvolve(
-                    h, sig
-                )
+        # compute the signal at every microphone in the array, batching all M
+        # microphones per source so rfft(sig) is computed only once per source
+        for s in range(S):
+            sig = self.sources[s].signal
+            if sig is None:
+                continue
+            sig_arr = np.asarray(sig)
+            sig_len = sig_arr.shape[0]
+            if sig_len == 0:
+                continue
+            d = int(np.floor(self.sources[s].delay * self.fs))
+            rirs_s = [self.rir[m][s] for m in range(M)]
+            max_h_len = max(len(h) for h in rirs_s)
+            if max_h_len == 0:
+                continue
+            conv_len = sig_len + max_h_len - 1
+            fshape = sp_fft.next_fast_len(conv_len, real=True)
+
+            conv_dtype = np.result_type(
+                sig_arr.dtype, *(h.dtype for h in rirs_s), np.float32
+            )
+            sig_f = sp_fft.rfft(np.asarray(sig_arr, dtype=conv_dtype), n=fshape)
+
+            # Chunk microphones to cap temporary FFT memory (~64 MB) on large arrays.
+            bytes_per_mic = fshape * np.dtype(conv_dtype).itemsize * 2
+            chunk_m = max(1, (64 * 1024 * 1024) // max(1, bytes_per_mic))
+            for m0 in range(0, M, chunk_m):
+                m1 = min(m0 + chunk_m, M)
+                h_mat = np.zeros((m1 - m0, max_h_len), dtype=conv_dtype)
+                for j, m in enumerate(range(m0, m1)):
+                    h = rirs_s[m]
+                    h_mat[j, : len(h)] = h
+
+                h_f = sp_fft.rfft(h_mat, n=fshape, axis=-1)
+                h_f *= sig_f
+                conv = sp_fft.irfft(h_f, n=fshape, axis=-1, overwrite_x=True)
+
+                for j, m in enumerate(range(m0, m1)):
+                    out_len = sig_len + len(rirs_s[m]) - 1
+                    premix_signals[s, m, d : d + out_len] += conv[j, :out_len]
 
         if callback_mix is not None:
             # Execute user provided callback

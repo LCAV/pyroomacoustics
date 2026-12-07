@@ -30,10 +30,17 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <exception>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
-#include "threadpool.hpp"
+namespace {
 
 // A constexpr function to give PI as float or double
 template <class T>
@@ -41,137 +48,364 @@ constexpr T get_pi() {
   return T(3.14159265358979323846);
 } /* pi */
 
-template <class T>
-void threaded_rir_builder_impl(
-    py::array_t<T, py::array::c_style | py::array::forcecast> rir,
-    const py::array_t<T, py::array::c_style | py::array::forcecast> &time,
-    const py::array_t<T, py::array::c_style | py::array::forcecast> &alpha,
-    int fs, size_t fdl, size_t lut_gran, size_t num_threads) {
+struct RirThreadJoinGuard {
+  std::vector<std::thread> &threads;
+  ~RirThreadJoinGuard() {
+    for (auto &th : threads) {
+      if (th.joinable()) th.join();
+    }
+  }
+};
 
-  auto pi = get_pi<T>();
-
-  // accessors for the arrays
-  auto rir_acc = rir.mutable_unchecked();
-  auto tim_acc = time.unchecked();
-  auto alp_acc = alpha.unchecked();
-
-  size_t n_times = time.size();
-  size_t fdl2 = (fdl - 1) / 2;
-  size_t rir_len = rir.size();
-
-  // error handling
-  if (n_times != size_t(alpha.size()))
-    throw std::runtime_error("time and alpha arrays should have the same size");
-  if (fdl % 2 != 1)
-    throw std::runtime_error("the fractional filter length should be odd");
-
-  // find minimum and maximum times
-  py::buffer_info tim_buf = time.request();
-  T *tim_ptr = (T *)(tim_buf.ptr);
-  auto t_max = *std::max_element(tim_ptr, tim_ptr + tim_buf.size);
-  auto t_min = *std::min_element(tim_ptr, tim_ptr + tim_buf.size);
-  int max_sample = int(std::ceil(fs * t_max)) + fdl2;
-  int min_sample = int(std::floor(fs * t_min)) - fdl2;
-
-  if (min_sample < 0)
-    throw std::runtime_error("minimum time recorded is less than 0");
-  if (max_sample >= int(rir_len))
+void require_writeable_c_contiguous(const py::array &arr, const char *name) {
+  if ((arr.flags() & py::array::c_style) == 0 || !arr.writeable()) {
     throw std::runtime_error(
-        "the rir array is too small for the maximum time recorded");
+        std::string(name) + " must be a writeable C-contiguous array");
+  }
+}
 
-  // create necessary data
-  size_t lut_size = (fdl + 2) * lut_gran;
-  auto lut_delta = T(1.0) / lut_gran;
-  auto lut_gran_f = T(lut_gran);
+// Cached, transposed, Hann-windowed sinc LUT.
+// Row `bin` holds the `fdl` filter taps contiguously for unit-stride SIMD FMA:
+//   h(bin, x_off, k) = table[bin * fdl + k] + x_off * slope[bin * fdl + k]
+template <class T>
+struct SincLUT {
+  size_t fdl;
+  size_t lut_gran;
+  std::vector<T> table;  // (2 * lut_gran + 1) * fdl
+  std::vector<T> slope;  // (2 * lut_gran + 1) * fdl
+};
 
-  // sinc values table
+template <class T>
+std::shared_ptr<const SincLUT<T>> get_sinc_lut(size_t fdl, size_t lut_gran) {
+  static std::mutex cache_mutex;
+  static std::map<std::pair<size_t, size_t>, std::shared_ptr<const SincLUT<T>>>
+      cache;
+
+  const auto key = std::make_pair(fdl, lut_gran);
+  {
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+  }
+
+  const T pi = get_pi<T>();
+  const size_t fdl2 = (fdl - 1) / 2;
+  const size_t lut_size = (fdl + 2) * lut_gran + 1;
+  const T lut_delta = T(1.0) / T(lut_gran);
+
   std::vector<T> sinc_lut(lut_size);
-  T n = -T(fdl2) - 1;
-  for (size_t idx = 0; idx < lut_size; n += lut_delta, idx++) {
-    if (n == 0.0)
-      sinc_lut[idx] = 1.0;
+  T n = -T(fdl2) - T(1.0);
+  for (size_t idx = 0; idx < lut_size; n += lut_delta, ++idx) {
+    if (n == T(0.0))
+      sinc_lut[idx] = T(1.0);
     else
       sinc_lut[idx] = std::sin(pi * n) / (pi * n);
   }
 
-  // hann window
   std::vector<T> hann(fdl);
-  for (size_t idx = 0; idx < fdl; idx++)
-    hann[idx] = T(0.5) - T(0.5) * std::cos((pi * T(2 * idx)) / T(fdl - 1));
+  if (fdl == 1) {
+    hann[0] = T(1.0);
+  } else {
+    for (size_t k = 0; k < fdl; ++k) {
+      hann[k] = T(0.5) - T(0.5) * std::cos((pi * T(2 * k)) / T(fdl - 1));
+    }
+  }
 
-  // divide into equal size blocks for thread processing
-  std::vector<T> rir_out(num_threads * rir_len);
-  size_t block_size = size_t(std::ceil(double(n_times) / double(num_threads)));
+  auto lut = std::make_shared<SincLUT<T>>();
+  lut->fdl = fdl;
+  lut->lut_gran = lut_gran;
+  // Support fractional delays in [-1, 1] (i.e. (1 - delay) in [0, 2]), matching
+  // both rir_builder ([0, 1)) and fractional_delay ([-0.5, 0.5]).
+  const size_t n_bins = 2 * lut_gran + 1;
+  lut->table.resize(n_bins * fdl);
+  lut->slope.resize(n_bins * fdl);
 
-  // relase the GIL from here on
+  for (size_t bin = 0; bin < n_bins; ++bin) {
+    T *t_row = lut->table.data() + bin * fdl;
+    T *s_row = lut->slope.data() + bin * fdl;
+    for (size_t k = 0; k < fdl; ++k) {
+      const size_t pos = bin + k * lut_gran;
+      const T h = hann[k];
+      t_row[k] = h * sinc_lut[pos];
+      s_row[k] = h * (sinc_lut[pos + 1] - sinc_lut[pos]);
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    auto &slot = cache[key];
+    if (!slot) slot = lut;
+    return slot;
+  }
+}
+
+/*
+ * Accumulate a chunk [t_start, t_end) of single-band impulse arrivals into
+ * `out_buf` using linear interpolation over the transposed Hann-windowed sinc
+ * LUT (`table`, `slope`).
+ *
+ * Parameters
+ * ----------
+ * tim_ptr  : Arrival times in seconds (length >= t_end).
+ * alp_ptr  : Per-arrival scalar amplitudes (length >= t_end).
+ * table    : Flattened LUT base rows, shape (2 * lut_gran + 1, fdl).
+ * slope    : Flattened LUT linear-interpolation slopes, same shape as `table`.
+ * out_buf  : Destination 1D RIR buffer; arrivals are summed in-place.
+ * t_start  : Inclusive start index into `tim_ptr` / `alp_ptr`.
+ * t_end    : Exclusive end index into `tim_ptr` / `alp_ptr`.
+ * fs_f     : Sampling frequency in Hz.
+ * fdl      : Fractional delay filter length (positive, odd).
+ * fdl2     : Half filter length, (fdl - 1) / 2.
+ * lut_gran : LUT subdivisions per sample interval.
+ */
+template <class T>
+void accumulate_rir_chunk_1band(const T *tim_ptr, const T *alp_ptr,
+                                const T *table, const T *slope, T *out_buf,
+                                size_t t_start, size_t t_end, T fs_f,
+                                size_t fdl, size_t fdl2, size_t lut_gran) {
+  const T lut_gran_f = T(lut_gran);
+  const T max_bin_f = T(2 * lut_gran);
+  for (size_t idx = t_start; idx < t_end; ++idx) {
+    const T sample_frac = fs_f * tim_ptr[idx];
+    const T time_ip = std::floor(sample_frac);
+    const T time_fp = sample_frac - time_ip;
+
+    const T x_off_frac =
+        std::clamp((T(1.0) - time_fp) * lut_gran_f, T(0.0), max_bin_f);
+    const T lut_gran_off = std::floor(x_off_frac);
+    const T x_off = x_off_frac - lut_gran_off;
+    const size_t bin = static_cast<size_t>(lut_gran_off);
+
+    const size_t f = static_cast<size_t>(static_cast<int64_t>(time_ip) -
+                                         static_cast<int64_t>(fdl2));
+    const T a = alp_ptr[idx];
+    const T ax = a * x_off;
+    const T *t_row = table + bin * fdl;
+    const T *s_row = slope + bin * fdl;
+    T *dst = out_buf + f;
+    for (size_t k = 0; k < fdl; ++k) {
+      dst[k] += a * t_row[k] + ax * s_row[k];
+    }
+  }
+}
+
+/*
+ * Multi-band counterpart to `accumulate_rir_chunk_1band`: computes the
+ * interpolated `fdl`-tap fractional-delay kernel once per arrival and
+ * accumulates it into all `n_bands` rows of `out_buf`.
+ *
+ * Additional parameters (see `accumulate_rir_chunk_1band` for the rest)
+ * ---------------------------------------------------------------------
+ * alp_ptr : Row-major amplitudes of shape (n_bands, n_times).
+ * out_buf : Row-major destination RIR buffer of shape (n_bands, rir_len).
+ * n_bands : Number of frequency bands (rows of `alp_ptr` and `out_buf`).
+ * n_times : Total number of arrivals (row stride of `alp_ptr`).
+ * rir_len : Samples per band (row stride of `out_buf`).
+ */
+template <class T>
+void accumulate_rir_chunk_multiband(const T *tim_ptr, const T *alp_ptr,
+                                    const T *table, const T *slope, T *out_buf,
+                                    size_t n_bands, size_t n_times,
+                                    size_t rir_len, size_t t_start,
+                                    size_t t_end, T fs_f, size_t fdl,
+                                    size_t fdl2, size_t lut_gran) {
+  const T lut_gran_f = T(lut_gran);
+  const T max_bin_f = T(2 * lut_gran);
+  constexpr size_t kStackFdl = 256;
+  T stack_kernel[kStackFdl];
+  std::vector<T> heap_kernel;
+  T *kern = stack_kernel;
+  if (fdl > kStackFdl) {
+    heap_kernel.resize(fdl);
+    kern = heap_kernel.data();
+  }
+
+  for (size_t idx = t_start; idx < t_end; ++idx) {
+    const T sample_frac = fs_f * tim_ptr[idx];
+    const T time_ip = std::floor(sample_frac);
+    const T time_fp = sample_frac - time_ip;
+
+    const T x_off_frac =
+        std::clamp((T(1.0) - time_fp) * lut_gran_f, T(0.0), max_bin_f);
+    const T lut_gran_off = std::floor(x_off_frac);
+    const T x_off = x_off_frac - lut_gran_off;
+    const size_t bin = static_cast<size_t>(lut_gran_off);
+
+    const size_t f = static_cast<size_t>(static_cast<int64_t>(time_ip) -
+                                         static_cast<int64_t>(fdl2));
+    const T *t_row = table + bin * fdl;
+    const T *s_row = slope + bin * fdl;
+    for (size_t k = 0; k < fdl; ++k) {
+      kern[k] = t_row[k] + x_off * s_row[k];
+    }
+
+    for (size_t b = 0; b < n_bands; ++b) {
+      const T a = alp_ptr[b * n_times + idx];
+      T *dst = out_buf + b * rir_len + f;
+      for (size_t k = 0; k < fdl; ++k) {
+        dst[k] += a * kern[k];
+      }
+    }
+  }
+}
+
+}  // namespace
+
+template <class T>
+void threaded_rir_builder_impl(
+    py::array_t<T> rir,
+    const py::array_t<T, py::array::c_style | py::array::forcecast> &time,
+    const py::array_t<T, py::array::c_style | py::array::forcecast> &alpha,
+    int fs, size_t fdl, size_t lut_gran, size_t num_threads) {
+  if (fdl == 0 || fdl % 2 != 1)
+    throw std::runtime_error(
+        "the fractional filter length should be positive and odd");
+  if (lut_gran == 0)
+    throw std::runtime_error("lut_gran must be at least 1");
+  if (time.ndim() != 1)
+    throw std::runtime_error("time array must be 1D");
+
+  const size_t n_times = static_cast<size_t>(time.shape(0));
+  size_t n_bands = 1;
+  size_t rir_len = 0;
+
+  if (rir.ndim() == 1 && alpha.ndim() == 1) {
+    rir_len = static_cast<size_t>(rir.shape(0));
+    if (n_times != static_cast<size_t>(alpha.shape(0)))
+      throw std::runtime_error("time and alpha arrays should have the same size");
+  } else if (rir.ndim() == 2 && alpha.ndim() == 2) {
+    n_bands = static_cast<size_t>(rir.shape(0));
+    rir_len = static_cast<size_t>(rir.shape(1));
+    if (static_cast<size_t>(alpha.shape(0)) != n_bands ||
+        static_cast<size_t>(alpha.shape(1)) != n_times) {
+      throw std::runtime_error(
+          "2D rir and alpha shapes must be (n_bands, rir_len) and (n_bands, "
+          "n_times)");
+    }
+  } else {
+    throw std::runtime_error(
+        "rir and alpha must both be 1D or both be 2D arrays");
+  }
+
+  if (n_times == 0 || n_bands == 0) return;
+
+  const size_t fdl2 = (fdl - 1) / 2;
+
+  const T *tim_ptr = time.data();
+  const T *alp_ptr = alpha.data();
+  T *rir_ptr = rir.mutable_data();
+
+  T t_min = tim_ptr[0];
+  T t_max = tim_ptr[0];
+  for (size_t i = 0; i < n_times; ++i) {
+    const T t = tim_ptr[i];
+    if (!std::isfinite(t))
+      throw std::runtime_error("time array must contain only finite values");
+    if (t < t_min) t_min = t;
+    if (t > t_max) t_max = t;
+  }
+
+  const int64_t min_sample =
+      static_cast<int64_t>(std::floor(double(fs) * double(t_min))) -
+      static_cast<int64_t>(fdl2);
+  const int64_t max_sample =
+      static_cast<int64_t>(std::ceil(double(fs) * double(t_max))) +
+      static_cast<int64_t>(fdl2);
+
+  if (min_sample < 0)
+    throw std::runtime_error("minimum time recorded is less than 0");
+  if (max_sample >= static_cast<int64_t>(rir_len))
+    throw std::runtime_error(
+        "the rir array is too small for the maximum time recorded");
+
+  auto lut = get_sinc_lut<T>(fdl, lut_gran);
+  const T *table = lut->table.data();
+  const T *slope = lut->slope.data();
+  const T fs_f = T(fs);
+
+  // Release the GIL from here on
   py::gil_scoped_release release;
 
-  // build the RIR
-  ThreadPool pool(num_threads);
-  std::vector<std::future<void>> results;
-  for (size_t t_idx = 0; t_idx < num_threads; t_idx++) {
-    size_t t_start = t_idx * block_size;
-    size_t t_end = std::min(t_start + block_size, n_times);
-    size_t offset = t_idx * rir_len;
+  constexpr size_t kMinWorkPerThread = 16384;
+  const size_t total_work = n_times * n_bands;
+  const size_t max_threads = std::max<size_t>(1, num_threads);
+  const size_t n_workers = std::min<size_t>(
+      max_threads, std::max<size_t>(1, total_work / kMinWorkPerThread));
 
-    results.emplace_back(pool.enqueue(
-        [&](size_t t_start, size_t t_end, size_t offset) {
-          for (size_t idx = t_start; idx < t_end; idx++) {
-            // decompose integral/fractional parts
-            T sample_frac = fs * tim_acc(idx);
-            T time_ip = std::floor(sample_frac);
-            T time_fp = sample_frac - time_ip;
-
-            // LUT interpolation
-            T x_off_frac = (1. - time_fp) * lut_gran_f;
-            T lut_gran_off = std::floor(x_off_frac);
-            T x_off = (x_off_frac - lut_gran_off);
-
-            int lut_pos = int(lut_gran_off);
-            int f = int(time_ip) - fdl2;
-            for (size_t k = 0; k < fdl; lut_pos += lut_gran, f++, k++)
-              rir_out[offset + f] +=
-                  alp_acc(idx) * hann[k] *
-                  (sinc_lut[lut_pos] +
-                   x_off * (sinc_lut[lut_pos + 1] - sinc_lut[lut_pos]));
-          }
-        },
-        t_start, t_end, offset));
+  if (n_workers == 1) {
+    if (n_bands == 1) {
+      accumulate_rir_chunk_1band(tim_ptr, alp_ptr, table, slope, rir_ptr, 0,
+                                 n_times, fs_f, fdl, fdl2, lut_gran);
+    } else {
+      accumulate_rir_chunk_multiband(tim_ptr, alp_ptr, table, slope, rir_ptr,
+                                     n_bands, n_times, rir_len, 0, n_times,
+                                     fs_f, fdl, fdl2, lut_gran);
+    }
+    return;
   }
 
-  for (auto &&result : results) result.get();
+  const size_t total_rir_elems = n_bands * rir_len;
+  std::vector<T> rir_out(n_workers * total_rir_elems, T(0));
+  const size_t block_size = (n_times + n_workers - 1) / n_workers;
 
-  block_size = size_t(std::ceil(double(rir_len) / double(num_threads)));
+  std::exception_ptr first_exc = nullptr;
+  std::mutex exc_mutex;
 
-  std::vector<std::future<void>> sum_results;
-  for (size_t t_idx = 0; t_idx < num_threads; t_idx++) {
-    size_t t_start = t_idx * block_size;
-    size_t t_end = std::min(t_start + block_size, rir_len);
+  auto run_worker = [&](size_t t_idx) {
+    try {
+      const size_t t_start = t_idx * block_size;
+      if (t_start >= n_times) return;
+      const size_t t_end = std::min(t_start + block_size, n_times);
+      T *buf = rir_out.data() + t_idx * total_rir_elems;
+      if (n_bands == 1) {
+        accumulate_rir_chunk_1band(tim_ptr, alp_ptr, table, slope, buf, t_start,
+                                   t_end, fs_f, fdl, fdl2, lut_gran);
+      } else {
+        accumulate_rir_chunk_multiband(tim_ptr, alp_ptr, table, slope, buf,
+                                       n_bands, n_times, rir_len, t_start,
+                                       t_end, fs_f, fdl, fdl2, lut_gran);
+      }
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(exc_mutex);
+      if (!first_exc) first_exc = std::current_exception();
+    }
+  };
 
-    sum_results.emplace_back(pool.enqueue(
-        [&](size_t t_start, size_t t_end) {
-          for (size_t idx = t_start; idx < t_end; idx++)
-            for (size_t t_idx = 0; t_idx < num_threads; t_idx++)
-              rir_acc(idx) += rir_out[t_idx * rir_len + idx];
-        },
-        t_start, t_end));
+  {
+    std::vector<std::thread> threads;
+    threads.reserve(n_workers - 1);
+    RirThreadJoinGuard guard{threads};
+    for (size_t t = 1; t < n_workers; ++t) {
+      threads.emplace_back(run_worker, t);
+    }
+    run_worker(0);
   }
 
-  for (auto &&result : sum_results) result.get();
+  if (first_exc) std::rethrow_exception(first_exc);
+
+  // Merge worker buffers (cache-friendly sequential sweep per worker)
+  for (size_t t = 0; t < n_workers; ++t) {
+    const T *src = rir_out.data() + t * total_rir_elems;
+    for (size_t idx = 0; idx < total_rir_elems; ++idx) {
+      rir_ptr[idx] += src[idx];
+    }
+  }
 }
 
 void rir_builder(py::buffer rir, const py::buffer &time, const py::buffer &alpha,
                  int fs, size_t fdl, size_t lut_gran, size_t num_threads) {
   // dispatch to correct implementation depending on input type
   auto buf = pybind11::array::ensure(rir);
+  if (!buf) throw std::runtime_error("wrong type array for rir builder");
+  require_writeable_c_contiguous(buf, "rir");
   if (py::isinstance<py::array_t<float>>(buf)) {
-    threaded_rir_builder_impl<float>(rir, time, alpha, fs, fdl,
-                                     lut_gran, num_threads);
+    threaded_rir_builder_impl<float>(buf, time, alpha, fs, fdl, lut_gran,
+                                     num_threads);
   } else if (py::isinstance<py::array_t<double>>(buf)) {
-    threaded_rir_builder_impl<double>(rir, time, alpha, fs, fdl,
-                                      lut_gran, num_threads);
+    threaded_rir_builder_impl<double>(buf, time, alpha, fs, fdl, lut_gran,
+                                      num_threads);
   } else {
-    std::runtime_error("wrong type array for rir builder");
+    throw std::runtime_error("wrong type array for rir builder");
   }
 }
 
@@ -179,180 +413,189 @@ template <class T>
 void threaded_delay_sum_impl(
     const py::array_t<T, py::array::c_style | py::array::forcecast> irs,
     const py::array_t<int, py::array::c_style | py::array::forcecast> delays,
-    py::array_t<T, py::array::c_style | py::array::forcecast> output,
-    size_t num_threads) {
-  // accessors for the arrays
-  auto irs_acc = irs.unchecked();                // short impulse responses
-  auto delays_acc = delays.unchecked();          // integer delays
-  auto output_acc = output.mutable_unchecked();  // output array
+    py::array_t<T> output, size_t num_threads) {
+  if (irs.ndim() != 2) throw std::runtime_error("irs array must be 2D");
+  if (delays.ndim() != 1) throw std::runtime_error("delays array must be 1D");
+  if (output.ndim() != 1) throw std::runtime_error("output array must be 1D");
 
-  size_t n_irs = irs.shape(0);
-  size_t n_taps = irs.shape(1);
-  size_t out_len = output.shape(0);
+  const size_t n_irs = static_cast<size_t>(irs.shape(0));
+  const size_t n_taps = static_cast<size_t>(irs.shape(1));
+  const size_t out_len = static_cast<size_t>(output.shape(0));
 
-  // error handling
-  if (n_irs != (size_t)delays.shape(0))
+  if (n_irs != static_cast<size_t>(delays.shape(0)))
     throw std::runtime_error("time and alpha arrays should have the same size");
+  if (n_irs == 0 || n_taps == 0) return;
 
-  // check that the output buffer is long enough
-  py::buffer_info del_buf = delays.request();
-  int *del_ptr = (int *)(del_buf.ptr);
-  auto d_min = *std::min_element(del_ptr, del_ptr + del_buf.size);
-  auto d_max = *std::max_element(del_ptr, del_ptr + del_buf.size);
-  if (d_min < 0) throw std::runtime_error("delays should be positive");
-  if (d_max + n_taps > out_len)
+  const T *irs_ptr = irs.data();
+  const int *del_ptr = delays.data();
+  T *out_ptr = output.mutable_data();
+
+  auto minmax = std::minmax_element(del_ptr, del_ptr + n_irs);
+  if (*minmax.first < 0) throw std::runtime_error("delays should be positive");
+  if (static_cast<int64_t>(*minmax.second) + static_cast<int64_t>(n_taps) >
+      static_cast<int64_t>(out_len))
     throw std::runtime_error("the output buffer is too small");
-
-  // divide into equal size blocks for thread processing
-  std::vector<T> out_buffers(num_threads * out_len, 0);
-  size_t block_size = size_t(std::ceil(double(n_irs) / double(num_threads)));
 
   // release the GIL from here on
   py::gil_scoped_release release;
 
-  // build the RIR
-  ThreadPool pool(num_threads);
-  std::vector<std::future<void>> results;
-  for (size_t t_idx = 0; t_idx < num_threads; t_idx++) {
-    size_t t_start = t_idx * block_size;
-    size_t t_end = std::min(t_start + block_size, (size_t)n_irs);
-    size_t offset = t_idx * out_len;
+  constexpr size_t kMinTapsPerThread = 65536;
+  const size_t max_threads = std::max<size_t>(1, num_threads);
+  const size_t n_workers = std::min<size_t>(
+      max_threads,
+      std::max<size_t>(1, (n_irs * n_taps) / kMinTapsPerThread));
 
-    results.emplace_back(pool.enqueue(
-        [&](size_t t_start, size_t t_end, size_t offset) {
-          for (size_t idx = t_start; idx < t_end; idx++) {
-            for (size_t k = 0; k < n_taps; k++) {
-              out_buffers[offset + delays_acc(idx) + k] += irs_acc(idx, k);
-            }
-          }
-        },
-        t_start, t_end, offset));
+  if (n_workers == 1) {
+    for (size_t idx = 0; idx < n_irs; ++idx) {
+      const T *src = irs_ptr + idx * n_taps;
+      T *dst = out_ptr + del_ptr[idx];
+      for (size_t k = 0; k < n_taps; ++k) {
+        dst[k] += src[k];
+      }
+    }
+    return;
   }
 
-  for (auto &&result : results) result.get();
+  std::vector<T> out_buffers(n_workers * out_len, T(0));
+  const size_t block_size = (n_irs + n_workers - 1) / n_workers;
 
-  // now sum all the parts
-  block_size = size_t(std::ceil(double(out_len) / double(num_threads)));
+  auto run_worker = [&](size_t t_idx) {
+    const size_t t_start = t_idx * block_size;
+    if (t_start >= n_irs) return;
+    const size_t t_end = std::min(t_start + block_size, n_irs);
+    T *buf = out_buffers.data() + t_idx * out_len;
+    for (size_t idx = t_start; idx < t_end; ++idx) {
+      const T *src = irs_ptr + idx * n_taps;
+      T *dst = buf + del_ptr[idx];
+      for (size_t k = 0; k < n_taps; ++k) {
+        dst[k] += src[k];
+      }
+    }
+  };
 
-  std::vector<std::future<void>> sum_results;
-  for (size_t t_idx = 0; t_idx < num_threads; t_idx++) {
-    size_t t_start = t_idx * block_size;
-    size_t t_end = std::min(t_start + block_size, (size_t)out_len);
-
-    sum_results.emplace_back(pool.enqueue(
-        [&](size_t t_start, size_t t_end) {
-          for (size_t idx = t_start; idx < t_end; idx++)
-            for (size_t t_idx = 0; t_idx < num_threads; t_idx++)
-              output_acc(idx) += out_buffers[t_idx * out_len + idx];
-        },
-        t_start, t_end));
+  {
+    std::vector<std::thread> threads;
+    threads.reserve(n_workers - 1);
+    RirThreadJoinGuard guard{threads};
+    for (size_t t = 1; t < n_workers; ++t) {
+      threads.emplace_back(run_worker, t);
+    }
+    run_worker(0);
   }
 
-  for (auto &&result : sum_results) result.get();
+  for (size_t t = 0; t < n_workers; ++t) {
+    const T *src = out_buffers.data() + t * out_len;
+    for (size_t idx = 0; idx < out_len; ++idx) {
+      out_ptr[idx] += src[idx];
+    }
+  }
 }
 
 void delay_sum(const py::buffer irs, const py::buffer delays, py::buffer output,
                size_t num_threads) {
-  // dispatch to correct implementation depending on input type
-  auto buf = pybind11::array::ensure(irs);
-  if (py::isinstance<py::array_t<float>>(buf)) {
-    threaded_delay_sum_impl<float>(irs, delays, output, num_threads);
-  } else if (py::isinstance<py::array_t<double>>(buf)) {
-    threaded_delay_sum_impl<double>(irs, delays, output, num_threads);
+  // dispatch to correct implementation depending on output array type
+  auto out_buf = pybind11::array::ensure(output);
+  if (!out_buf) throw std::runtime_error("wrong type array for delay-sum");
+  require_writeable_c_contiguous(out_buf, "output");
+  if (py::isinstance<py::array_t<float>>(out_buf)) {
+    threaded_delay_sum_impl<float>(irs, delays, out_buf, num_threads);
+  } else if (py::isinstance<py::array_t<double>>(out_buf)) {
+    threaded_delay_sum_impl<double>(irs, delays, out_buf, num_threads);
   } else {
-    std::runtime_error("wrong type array for delay-sum");
+    throw std::runtime_error("wrong type array for delay-sum");
   }
 }
 
 template <class T>
 void threaded_fractional_delay_impl(
-    py::array_t<T, py::array::c_style | py::array::forcecast> out,
+    py::array_t<T> out,
     const py::array_t<T, py::array::c_style | py::array::forcecast> time,
     size_t lut_gran, size_t num_threads) {
-  auto pi = get_pi<T>();
-
-  // accessors for the arrays
-  auto out_acc = out.mutable_unchecked();
-  auto tim_acc = time.unchecked();
-
-  // error handling
-  if (out_acc.ndim() != 2)
+  if (out.ndim() != 2)
     throw std::runtime_error("output array needs to be 2D");
-  if (tim_acc.shape(0) != out_acc.shape(0))
+  if (time.ndim() != 1)
+    throw std::runtime_error("time array needs to be 1D");
+  if (lut_gran == 0)
+    throw std::runtime_error("lut_gran must be at least 1");
+  if (time.shape(0) != out.shape(0))
     throw std::runtime_error(
         "time and output arrays should have the same size");
 
-  size_t n_times = time.size();
-  size_t fdl = out_acc.shape(1);
+  const size_t n_times = static_cast<size_t>(time.shape(0));
+  const size_t out_stride = static_cast<size_t>(out.shape(1));
+  if (n_times == 0 || out_stride == 0) return;
+
+  size_t fdl = out_stride;
   if (fdl % 2 == 0)  // force to be odd length
     fdl = fdl - 1;
-  size_t fdl2 = (fdl - 1) / 2;
 
-  // create necessary data
-  size_t lut_size = (fdl + 2) * lut_gran;
-  auto lut_delta = T(1.0) / lut_gran;
-  auto lut_gran_f = T(lut_gran);
-
-  // sinc values table
-  std::vector<T> sinc_lut(lut_size);
-  T n = -T(fdl2) - 1;
-  for (size_t idx = 0; idx < lut_size; n += lut_delta, idx++) {
-    if (n == 0.0)
-      sinc_lut[idx] = 1.0;
-    else
-      sinc_lut[idx] = std::sin(pi * n) / (pi * n);
+  const T *tim_ptr = time.data();
+  for (size_t i = 0; i < n_times; ++i) {
+    if (!std::isfinite(tim_ptr[i]))
+      throw std::runtime_error("time array must contain only finite values");
   }
 
-  // hann window
-  std::vector<T> hann(fdl);
-  for (size_t idx = 0; idx < fdl; idx++)
-    hann[idx] = T(0.5) - T(0.5) * std::cos((T(2 * idx) * pi) / T(fdl - 1));
+  auto lut = get_sinc_lut<T>(fdl, lut_gran);
+  const T *table = lut->table.data();
+  const T *slope = lut->slope.data();
+  T *out_ptr = out.mutable_data();
+  const T lut_gran_f = T(lut_gran);
+  const T max_bin_f = T(2 * lut_gran);
 
-  // divide into equal size blocks for thread processing
-  size_t block_size = size_t(std::ceil(double(n_times) / double(num_threads)));
-
-  // relase the GIL from here on
+  // release the GIL from here on
   py::gil_scoped_release release;
 
-  // build the RIR
-  ThreadPool pool(num_threads);
-  std::vector<std::future<void>> results;
-  for (size_t t_idx = 0; t_idx < num_threads; t_idx++) {
-    size_t t_start = t_idx * block_size;
-    size_t t_end = std::min(t_start + block_size, n_times);
+  auto run_chunk = [&](size_t t_start, size_t t_end) {
+    for (size_t idx = t_start; idx < t_end; ++idx) {
+      const T x_off_frac =
+          std::clamp((T(1.0) - tim_ptr[idx]) * lut_gran_f, T(0.0), max_bin_f);
+      const T lut_gran_off = std::floor(x_off_frac);
+      const T x_off = x_off_frac - lut_gran_off;
+      const size_t bin = static_cast<size_t>(lut_gran_off);
 
-    results.emplace_back(pool.enqueue(
-        [&](size_t t_start, size_t t_end) {
-          for (size_t idx = t_start; idx < t_end; idx++) {
-            // LUT interpolation
-            T x_off_frac = (1. - tim_acc(idx)) * lut_gran_f;
-            T lut_gran_off = std::floor(x_off_frac);
-            T x_off = (x_off_frac - lut_gran_off);
+      const T *t_row = table + bin * fdl;
+      const T *s_row = slope + bin * fdl;
+      T *dst = out_ptr + idx * out_stride;
+      for (size_t k = 0; k < fdl; ++k) {
+        dst[k] = t_row[k] + x_off * s_row[k];
+      }
+    }
+  };
 
-            int lut_pos = int(lut_gran_off);
-            for (size_t k = 0; k < fdl; lut_pos += lut_gran, k++)
-              out_acc(idx, k) =
-                  hann[k] *
-                  (sinc_lut[lut_pos] +
-                   x_off * (sinc_lut[lut_pos + 1] - sinc_lut[lut_pos]));
-          }
-        },
-        t_start, t_end));
+  constexpr size_t kMinTimesPerThread = 4096;
+  const size_t max_threads = std::max<size_t>(1, num_threads);
+  const size_t n_workers = std::min<size_t>(
+      max_threads, std::max<size_t>(1, n_times / kMinTimesPerThread));
+
+  if (n_workers == 1) {
+    run_chunk(0, n_times);
+    return;
   }
 
-  for (auto &&result : results) result.get();
+  const size_t block_size = (n_times + n_workers - 1) / n_workers;
+  std::vector<std::thread> threads;
+  threads.reserve(n_workers - 1);
+  RirThreadJoinGuard guard{threads};
+  for (size_t t = 1; t < n_workers; ++t) {
+    const size_t t_start = t * block_size;
+    if (t_start >= n_times) break;
+    const size_t t_end = std::min(t_start + block_size, n_times);
+    threads.emplace_back(run_chunk, t_start, t_end);
+  }
+  run_chunk(0, std::min(block_size, n_times));
 }
 
 void fractional_delay(py::buffer out, const py::buffer time, size_t lut_gran,
                       size_t num_threads) {
   // dispatch to correct implementation depending on input type
   auto buf = pybind11::array::ensure(out);
+  if (!buf) throw std::runtime_error("wrong type array for fractional delays");
+  require_writeable_c_contiguous(buf, "out");
   if (py::isinstance<py::array_t<float>>(buf)) {
-    threaded_fractional_delay_impl<float>(out, time, lut_gran, num_threads);
+    threaded_fractional_delay_impl<float>(buf, time, lut_gran, num_threads);
   } else if (py::isinstance<py::array_t<double>>(buf)) {
-    threaded_fractional_delay_impl<double>(out, time, lut_gran, num_threads);
+    threaded_fractional_delay_impl<double>(buf, time, lut_gran, num_threads);
   } else {
-    std::runtime_error("wrong type array for fractional delays");
+    throw std::runtime_error("wrong type array for fractional delays");
   }
 }
-
