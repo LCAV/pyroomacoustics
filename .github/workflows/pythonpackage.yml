@@ -77,8 +77,7 @@ jobs:
         CIBW_ARCHS: ${{ matrix.cibw_archs }}
         CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
         CIBW_TEST_REQUIRES: "pytest pytest-xdist numpy scipy matplotlib python-sofa soxr"
-        CIBW_BEFORE_TEST: 'python -c "from pyroomacoustics.datasets import download_sofa_files; download_sofa_files(overwrite=False)"'
-        CIBW_TEST_COMMAND: "pytest -n auto {project}/tests"
+        CIBW_TEST_COMMAND: 'python -c "from pyroomacoustics.datasets import download_sofa_files; download_sofa_files(overwrite=False)" && pytest -n auto {project}/tests'
         CIBW_TEST_SKIP: "*-macosx_universal2:x86_64"
         CIBW_ENVIRONMENT: PYROOMACOUSTICS_DATA_PATH={project}/pyroomacoustics/data/sofa OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 
@@ -138,8 +137,7 @@ jobs:
         CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
         CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
         CIBW_TEST_REQUIRES: "pytest pytest-xdist numpy scipy matplotlib python-sofa soxr"
-        CIBW_BEFORE_TEST: 'python -c "from pyroomacoustics.datasets import download_sofa_files; download_sofa_files(overwrite=False)"'
-        CIBW_TEST_COMMAND: "pytest -n auto {project}/tests"
+        CIBW_TEST_COMMAND: 'python -c "from pyroomacoustics.datasets import download_sofa_files; download_sofa_files(overwrite=False)" && pytest -n auto {project}/tests'
         CIBW_ENVIRONMENT: PYROOMACOUSTICS_DATA_PATH={project}/pyroomacoustics/data/sofa OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
     - uses: actions/upload-artifact@v6
       with:
