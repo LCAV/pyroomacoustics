@@ -162,6 +162,7 @@ def ism_to_rt_energy_ratio_db(t0, rir_rt, rir_ism, fs, hist_bin_size=0.004):
 
 def test_energy_decay_ism_vs_rt(samplerate, scene_geometry, wall_material):
     np.random.seed(42)
+    pra.random.seed(42)
 
     room_dim, source_loc, mic_loc = scene_geometry
     fs = samplerate
