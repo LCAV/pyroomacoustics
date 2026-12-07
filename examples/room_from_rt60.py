@@ -34,7 +34,7 @@ if __name__ == "__main__":
 
     # import a mono wavfile as the source signal
     # the sampling frequency should match that of the room
-    fs, audio = wavfile.read("examples/samples/guitar_16k.wav")
+    fs, audio = wavfile.read("examples/samples/guitar_44k.wav")
 
     # We invert Sabine's formula to obtain the parameters for the ISM simulator
     e_absorption, max_order = pra.inverse_sabine(rt60_tgt, room_dim)
@@ -54,25 +54,39 @@ if __name__ == "__main__":
             use_third_octave_filterbank=True,
         )
     elif args.method == "hybrid":
+        map_absorption = {
+            125: e_absorption,
+            250: e_absorption**1.1,
+            500: e_absorption**1.05,
+            1_000: e_absorption,
+            2_000: e_absorption,
+            4_000: e_absorption**0.9,
+            5_039: e_absorption**0.8,
+            6_349: e_absorption**0.7,
+            8_000: e_absorption**0.6,
+            10_000: e_absorption**0.5,
+            16_000: e_absorption**0.4,
+        }
+
+        map_scattering = {
+            125: 0.1,
+            250: 0.3,
+            500: 0.2,
+            1_000: 0.1,
+            2_000: 0.2,
+            4_000: 0.5,
+            8_000: 0.3,
+            16_000: 0.6,
+        }
+
         test_material = pra.Material(
             energy_absorption={
-                "coeffs": [0.20, 0.20, 0.24, 0.25, 0.1, 0.9, 0.1, 0.9, 0.1, 0.9],
-                "center_freqs": [
-                    125,
-                    250,
-                    500,
-                    1000,
-                    2000,
-                    4000,
-                    5039,
-                    6349,
-                    8000,
-                    16000,
-                ],
+                "coeffs": list(map_absorption.values()),
+                "center_freqs": list(map_absorption.keys()),
             },
             scattering={
-                "coeffs": [0.3, 0.5, 0.6, 0.6, 0.7, 0.7, 0.7],
-                "center_freqs": [125, 250, 500, 1000, 2000, 4000, 8000],
+                "coeffs": list(map_scattering.values()),
+                "center_freqs": list(map_scattering.keys()),
             },
         )
 
@@ -130,7 +144,7 @@ if __name__ == "__main__":
     wavfile.write(f"examples/samples/ir_{args.method}.wav", fs, the_rir)
 
     room.mic_array.to_wav(
-        f"examples/samples/guitar_16k_reverb_{args.method}.wav",
+        f"examples/samples/guitar_{fs}_reverb_{args.method}.wav",
         norm=True,
         bitdepth=np.int16,
     )
