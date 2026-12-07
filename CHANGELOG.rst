@@ -38,6 +38,9 @@ Added
 Fixed
 ~~~~~
 
+- Fix ``BlockRLS`` keeping every desired-signal sample in its internal buffer,
+  which made memory grow without bound with the number of processed samples.
+  ``Buffer.flush(0)`` is now a no-op instead of raising ``ValueError``.
 - Fix missing late reverberation tail in ray-traced RIRs for sources close to
   the microphone by replacing the frozen-rate sampler in ``rt.poisson_sequence``
   with exact vectorized Lewis-Shedler thinning
