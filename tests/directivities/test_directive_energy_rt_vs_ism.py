@@ -1,3 +1,5 @@
+import functools
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -5,7 +7,13 @@ from scipy.optimize import curve_fit
 
 import pyroomacoustics as pra
 
-pra.constants.set("octave_bands_keep_dc", True)
+
+@pytest.fixture(autouse=True)
+def _keep_dc():
+    prev = pra.constants.get("octave_bands_keep_dc")
+    pra.constants.set("octave_bands_keep_dc", True)
+    yield
+    pra.constants.set("octave_bands_keep_dc", prev)
 
 
 @pytest.fixture
@@ -104,6 +112,16 @@ def energy_hist_2_rt60(hist, hist_bin_size, decay_db):
     return rt60_1, rt60_2
 
 
+@functools.lru_cache(maxsize=None)
+def _get_kemar_hrtf(fs):
+    return pra.MeasuredDirectivityFile(
+        path="mit_kemar_normal_pinna.sofa",
+        fs=fs,
+        interp_order=12,
+        interp_n_points=360,
+    )
+
+
 def simulate(room_dim, source_loc, mic_loc, material, use_rt, fs):
     hist_bin_size = 0.004
 
@@ -120,12 +138,7 @@ def simulate(room_dim, source_loc, mic_loc, material, use_rt, fs):
             n_rays=250_000, receiver_radius=0.5, hist_bin_size=hist_bin_size
         )
 
-    hrtf = pra.MeasuredDirectivityFile(
-        path="mit_kemar_normal_pinna.sofa",
-        fs=fs,
-        interp_order=12,
-        interp_n_points=360,
-    )
+    hrtf = _get_kemar_hrtf(fs)
     orientation = pra.Rotation3D([30.0, 45.0], "yz", degrees=True)
     dir_mic = pra.FigureEight(orientation=[0.0, 1.0, 0.0])
     dir_mic = hrtf.get_mic_directivity("left", orientation=orientation)

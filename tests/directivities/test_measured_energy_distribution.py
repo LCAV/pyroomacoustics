@@ -1,7 +1,14 @@
+import functools
+
 import numpy as np
 import pytest
 
 import pyroomacoustics as pra
+
+
+@functools.lru_cache(maxsize=None)
+def _get_eigenmike():
+    return pra.MeasuredDirectivityFile("EM32_Directivity", fs=16000)
 
 
 def test_robust_spherical_voronoi_areas_1point():
@@ -61,7 +68,7 @@ def test_robust_spherical_voronoi_areas_4points_2d():
 def test_pdf_integral():
 
     # Measured eigenmike response
-    eigenmike = pra.MeasuredDirectivityFile("EM32_Directivity", fs=16000)
+    eigenmike = _get_eigenmike()
     rot_54_73 = pra.Rotation3D([73, 54], "yz", degrees=True)
     dir_obj_eigenmic = eigenmike.get_mic_directivity("EM_32_9", orientation=rot_54_73)
 
@@ -82,7 +89,7 @@ def test_pdf_integral():
 def test_rejection_sampler_measured():
 
     # Measured eigenmike response
-    eigenmike = pra.MeasuredDirectivityFile("EM32_Directivity", fs=16000)
+    eigenmike = _get_eigenmike()
     rot_54_73 = pra.Rotation3D([73, 54], "yz", degrees=True)
     dir_obj_eigenmic = eigenmike.get_mic_directivity("EM_32_9", orientation=rot_54_73)
 
@@ -108,7 +115,7 @@ def test_rejection_sampler_measured():
 def test_rejection_sampler_measured_repeatability():
 
     # Measured eigenmike response
-    eigenmike = pra.MeasuredDirectivityFile("EM32_Directivity", fs=16000)
+    eigenmike = _get_eigenmike()
     rot_54_73 = pra.Rotation3D([73, 54], "yz", degrees=True)
     dir_obj_eigenmic = eigenmike.get_mic_directivity("EM_32_9", orientation=rot_54_73)
 
@@ -132,7 +139,7 @@ def test_rejection_sampler_measured_repeatability():
 )
 def test_sample_rays(rng, rtol):
     # Measured eigenmike response
-    eigenmike = pra.MeasuredDirectivityFile("EM32_Directivity", fs=16000)
+    eigenmike = _get_eigenmike()
     rot_54_73 = pra.Rotation3D([73, 54], "yz", degrees=True)
     dir_obj = eigenmike.get_mic_directivity("EM_32_9", orientation=rot_54_73)
 

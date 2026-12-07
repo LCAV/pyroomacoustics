@@ -11,7 +11,13 @@ from pyroomacoustics.simulation.rt import (
     poisson_sequence,
 )
 
-pra.constants.set("octave_bands_keep_dc", True)
+
+@pytest.fixture(autouse=True)
+def _keep_dc():
+    prev = pra.constants.get("octave_bands_keep_dc")
+    pra.constants.set("octave_bands_keep_dc", True)
+    yield
+    pra.constants.set("octave_bands_keep_dc", prev)
 
 
 @pytest.fixture

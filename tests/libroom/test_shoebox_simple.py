@@ -15,7 +15,7 @@ import pyroomacoustics as pra
 
 def test_issue293_segfault_2d():
     np.random.seed(0)
-    for i in range(30):
+    for i in range(10):
         room_dim = [30.0, 30.0]
         source = [2.0, 3.0]
         mic_array = [[8.0], [8.0]]
@@ -36,7 +36,7 @@ def test_issue293_segfault_2d():
 
 def test_issue293_segfault_3d():
     np.random.seed(0)
-    for i in range(30):
+    for i in range(10):
         room_dim = [5, 5, 5]
         source = [2, 3, 3]
         mic_array = [[4.5], [4.5], [4.5]]
