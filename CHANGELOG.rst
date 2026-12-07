@@ -57,6 +57,7 @@ Fixed
 - Use the selected resampling backend when microphones record at a different sampling rate.
 - `spiral_2D_array` now correctly uses the ``center`` parameter. Previously, it always returned the array at the origin. (`#413 <https://github.com/LCAV/pyroomacoustics/issues/413>`_).
 - ``to_float32`` no longer produces ``nan``/``inf`` for unsigned-integer input (e.g. 8-bit WAV read as ``uint8``). Unsigned PCM is now centered and scaled correctly instead of dividing by zero.
+- The iterative Wiener filter (``denoise.iterative_wiener``) no longer scales its output down by ``sqrt(frame_len)``. The enhanced signal now keeps the same amplitude as the input. (`#420 <https://github.com/LCAV/pyroomacoustics/issues/420>`_).
 - ``CardioidFamily.get_azimuth`` and ``CardioidFamily.get_colatitude`` no longer raise ``TypeError`` (the ``degrees`` flag was passed twice to ``DirectionVector``). This also fixes the title of ``CardioidFamily.plot``.
 - ``Room.compute_rir`` no longer raises ``ValueError: zero-size array to reduction operation maximum`` when a microphone sees no image source of a source (e.g. in a non-convex room with a low ``max_order``). ``compute_ism_rir`` now returns a silent impulse response for such a dead channel. (`#441 <https://github.com/LCAV/pyroomacoustics/issues/441>`_).
 - ``rt60_eyring`` now adds the air absorption term instead of subtracting it, so the RT60 decreases with air attenuation (`#453 <https://github.com/LCAV/pyroomacoustics/issues/453>`_).
