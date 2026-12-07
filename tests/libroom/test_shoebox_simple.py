@@ -202,6 +202,118 @@ def test_image_source_shoebox_parity_2d_and_3d():
     assert np.allclose(sb2.rir[0][0][:n_min], gen2.rir[0][0][:n_min], atol=1e-4)
 
 
+def test_intersect_ray_shoebox_2d_and_3d():
+    """Direct unit tests for Room::intersect_ray_shoebox via next_wall_hit in 2D and 3D."""
+    lx, ly, lz = 4.0, 5.0, 3.0
+
+    # --- 3D ShoeBox: wall order is 0=west, 1=east, 2=south, 3=north, 4=floor, 5=ceiling ---
+    sb3 = pra.ShoeBox([lx, ly, lz], fs=16000, materials=pra.Material(0.2))
+    eng3 = sb3.room_engine
+    p3 = np.array([1.2, 2.3, 1.4])
+
+    expected_3d = [
+        (np.array([-1.0, 0.0, 0.0]), 0, np.array([0.0, 2.3, 1.4]), 1.2),
+        (np.array([1.0, 0.0, 0.0]), 1, np.array([lx, 2.3, 1.4]), lx - 1.2),
+        (np.array([0.0, -1.0, 0.0]), 2, np.array([1.2, 0.0, 1.4]), 2.3),
+        (np.array([0.0, 1.0, 0.0]), 3, np.array([1.2, ly, 1.4]), ly - 2.3),
+        (np.array([0.0, 0.0, -1.0]), 4, np.array([1.2, 2.3, 0.0]), 1.4),
+        (np.array([0.0, 0.0, 1.0]), 5, np.array([1.2, 2.3, lz]), lz - 1.4),
+    ]
+    for d, exp_wall, exp_pos, exp_dist in expected_3d:
+        hit_pos, wall_idx, hit_dist = eng3.next_wall_hit(p3, p3 + 10.0 * d, False)
+        assert wall_idx == exp_wall
+        assert np.allclose(hit_pos, exp_pos, atol=1e-5)
+        assert np.isclose(hit_dist, exp_dist, atol=1e-5)
+
+    # Diagonal 3D ray: hits ceiling (t = (3 - 1.4) / 0.8 = 2.0) before east/north
+    diag3 = np.array([0.6, 0.0, 0.8])
+    hit_pos, wall_idx, hit_dist = eng3.next_wall_hit(p3, p3 + 10.0 * diag3, False)
+    assert wall_idx == 5
+    assert np.allclose(hit_pos, p3 + 2.0 * diag3, atol=1e-5)
+    assert np.isclose(hit_dist, 2.0, atol=1e-5)
+
+    # Ray starting ON west wall (x=0): pointing inward hits east; pointing outward terminates
+    on_west = np.array([0.0, 2.0, 1.5])
+    hit_pos, wall_idx, hit_dist = eng3.next_wall_hit(
+        on_west, on_west + np.array([10.0, 0.0, 0.0]), False
+    )
+    assert wall_idx == 1
+    assert np.allclose(hit_pos, [lx, 2.0, 1.5], atol=1e-5)
+    assert np.isclose(hit_dist, lx, atol=1e-5)
+
+    hit_pos, wall_idx, _ = eng3.next_wall_hit(
+        on_west, on_west + np.array([-10.0, 0.0, 0.0]), False
+    )
+    assert wall_idx == -1
+    assert np.all(np.isfinite(hit_pos))
+
+    # 3D corner-grazing ray whose transverse coordinate escapes outside the box
+    hit_pos, wall_idx, _ = eng3.next_wall_hit(
+        [lx, ly - 5e-6, 1.5], [lx - 0.6, ly - 5e-6 + 0.8, 1.5], False
+    )
+    assert wall_idx == -1
+    assert np.all(np.isfinite(hit_pos))
+
+    # Degenerate zero-length segment and scattered_ray=True on ShoeBox
+    hit_pos, wall_idx, _ = eng3.next_wall_hit(p3, p3, False)
+    assert wall_idx == -1
+    assert np.all(np.isfinite(hit_pos))
+
+    hit_pos, wall_idx, hit_dist = eng3.next_wall_hit(p3, [3.0, 4.0, 2.0], True)
+    assert wall_idx == -1
+    assert hit_dist == 0.0
+    assert np.all(np.isfinite(hit_pos))
+
+    # --- 2D ShoeBox: wall order is 0=south(y=0), 1=east(x=Lx), 2=north(y=Ly), 3=west(x=0) ---
+    sb2 = pra.ShoeBox([lx, ly], fs=16000, materials=pra.Material(0.2))
+    eng2 = sb2.room_engine
+    p2 = np.array([1.2, 2.3])
+
+    expected_2d = [
+        (np.array([0.0, -1.0]), 0, np.array([1.2, 0.0]), 2.3),
+        (np.array([1.0, 0.0]), 1, np.array([lx, 2.3]), lx - 1.2),
+        (np.array([0.0, 1.0]), 2, np.array([1.2, ly]), ly - 2.3),
+        (np.array([-1.0, 0.0]), 3, np.array([0.0, 2.3]), 1.2),
+    ]
+    for d, exp_wall, exp_pos, exp_dist in expected_2d:
+        hit_pos, wall_idx, hit_dist = eng2.next_wall_hit(p2, p2 + 10.0 * d, False)
+        assert wall_idx == exp_wall
+        assert np.allclose(hit_pos, exp_pos, atol=1e-5)
+        assert np.isclose(hit_dist, exp_dist, atol=1e-5)
+
+    # Diagonal 2D ray: hits east (t = (4 - 1.2) / 0.8 = 3.5) before north (t = 2.7 / 0.6 = 4.5)
+    diag2 = np.array([0.8, 0.6])
+    hit_pos, wall_idx, hit_dist = eng2.next_wall_hit(p2, p2 + 10.0 * diag2, False)
+    assert wall_idx == 1
+    assert np.allclose(hit_pos, p2 + 3.5 * diag2, atol=1e-5)
+    assert np.isclose(hit_dist, 3.5, atol=1e-5)
+
+    # Ray starting ON south wall (y=0): inward hits north; outward terminates
+    on_south = np.array([2.0, 0.0])
+    hit_pos, wall_idx, hit_dist = eng2.next_wall_hit(
+        on_south, on_south + np.array([0.0, 10.0]), False
+    )
+    assert wall_idx == 2
+    assert np.allclose(hit_pos, [2.0, ly], atol=1e-5)
+    assert np.isclose(hit_dist, ly, atol=1e-5)
+
+    hit_pos, wall_idx, _ = eng2.next_wall_hit(
+        on_south, on_south + np.array([0.0, -10.0]), False
+    )
+    assert wall_idx == -1
+    assert np.all(np.isfinite(hit_pos))
+
+    # Degenerate zero-length segment and scattered_ray=True in 2D
+    hit_pos, wall_idx, _ = eng2.next_wall_hit(p2, p2, False)
+    assert wall_idx == -1
+    assert np.all(np.isfinite(hit_pos))
+
+    hit_pos, wall_idx, hit_dist = eng2.next_wall_hit(p2, [3.0, 4.0], True)
+    assert wall_idx == -1
+    assert hit_dist == 0.0
+    assert np.all(np.isfinite(hit_pos))
+
+
 if __name__ == "__main__":
     test_issue293_segfault_2d()
     test_issue293_segfault_3d()
