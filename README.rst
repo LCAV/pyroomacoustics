@@ -5,7 +5,7 @@
 ------------------------------------------------------------------------------
 
 .. image:: https://readthedocs.org/projects/pyroomacoustics/badge/?version=pypi-release
-    :target: http://pyroomacoustics.readthedocs.io/en/pypi-release/
+    :target: https://pyroomacoustics.readthedocs.io/en/pypi-release/
     :alt: Documentation Status
 .. image:: https://mybinder.org/badge_logo.svg
     :target: https://mybinder.org/v2/gh/LCAV/pyroomacoustics/master?filepath=notebooks%2Fpyroomacoustics_demo.ipynb
@@ -50,47 +50,47 @@ Consider the following scenario.
 Faced with this difficult situation, **pyroomacoustics** can save the day by simulating
 the environment of the Christ Church cathedral!
 
-At the core of the package is a room impulse response (RIR) generator based on the
-image source model that can handle
+At the core of the package is a hybrid room impulse response (RIR) generator combining
+the image source model (ISM) and ray tracing, supporting
 
 * Convex and non-convex rooms
-* 2D/3D rooms
+* 2D and 3D rooms
+* Frequency-dependent wall absorption, scattering, and air absorption
+* Analytical and measured (SOFA) source and microphone directivities
 
 The core image source model and ray tracing modules are written in C++ for
-better performance.
+high performance.
 
 The philosophy of the package is to abstract all necessary elements of
 an experiment using an object-oriented programming approach. Each of these elements
 is represented using a class and an experiment can be designed by combining
 these elements just as one would do in a real experiment.
 
-Let's imagine we want to simulate a delay-and-sum beamformer that uses a linear
-array with four microphones in a shoe box shaped room that contains only one
-source of sound. First, we create a room object, to which we add a microphone
-array object, and a sound source object. Then, the room object has methods
-to compute the RIR between source and receiver. The beamformer object then extends
-the microphone array class and has different methods to compute the weights, for
-example delay-and-sum weights. See the example below to get an idea of what the
-code looks like.
+For example, to simulate a 3D shoebox room with a desired reverberation time,
+we first create a ``ShoeBox`` room with wall absorption computed from Sabine's
+formula, then add a sound source and a microphone, and finally call
+``compute_rir()`` to generate the room impulse response and visualize both the
+room geometry and impulse response. See the example below to get an idea of what
+the code looks like.
 
-The `Room` class also allows one to process sound samples emitted by sources,
+The ``Room`` class also allows one to process sound samples emitted by sources,
 effectively simulating the propagation of sound between sources and microphones.
-At the input of the microphones composing the beamformer, an STFT (short time
-Fourier transform) engine allows to quickly process the signals through the
-beamformer and evaluate the output.
+At the input of the microphones, an STFT (short time Fourier transform) engine
+allows to quickly process the signals through array processing algorithms such
+as beamforming, DOA estimation, or blind source separation.
 
 Reference Implementations
 `````````````````````````
 
-In addition to its core image source model simulation, **pyroomacoustics**
+In addition to its core room acoustics simulator, **pyroomacoustics**
 also contains a number of reference implementations of popular audio processing
 algorithms for
 
-* `Short time Fourier transform <http://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.transform.stft.html>`_ (block + online)
-* `beamforming <http://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.beamforming.html>`_
-* `direction of arrival <http://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.doa.html>`_ (DOA) finding
-* `adaptive filtering <http://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.adaptive.html>`_ (NLMS, RLS)
-* `blind source separation <http://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.bss.html>`_ (AuxIVA, Trinicon, ILRMA, SparseAuxIVA, FastMNMF, FastMNMF2)
+* `Short time Fourier transform <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.transform.stft.html>`_ (block + online)
+* `beamforming <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.beamforming.html>`_
+* `direction of arrival <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.doa.html>`_ (DOA) finding
+* `adaptive filtering <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.adaptive.html>`_ (NLMS, RLS)
+* `blind source separation <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.bss.html>`_ (AuxIVA, Trinicon, ILRMA, SparseAuxIVA, FastMNMF, FastMNMF2)
 * `single channel denoising <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.denoise.html>`_ (Spectral Subtraction, Subspace, Iterative Wiener)
 
 We use an object-oriented approach to abstract the details of
@@ -101,19 +101,20 @@ will in general produce reasonable results.
 Datasets
 ````````
 In an effort to simplify the use of datasets, we provide a few wrappers that
-allow to quickly load and sort through some popular speech corpora. At the
+allow to quickly load and sort through some popular speech corpora and directivity databases. At the
 moment we support the following.
 
 * `CMU ARCTIC <http://www.festvox.org/cmu_arctic/>`_
 * `TIMIT <https://catalog.ldc.upenn.edu/ldc93s1>`_
 * `Google Speech Commands Dataset <https://research.googleblog.com/2017/08/launching-speech-commands-dataset.html>`_
+* `SOFA directivity database <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.datasets.sofa.html>`_
 
-For more details, see the `doc <http://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.datasets.html>`_.
+For more details, see the `doc <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.datasets.html>`_.
 
 Quick Install
 -------------
 
-Install the package with pip::
+Install the package with pip (pre-built wheels are provided on PyPI for Linux, macOS, and Windows)::
 
     pip install pyroomacoustics
 
@@ -146,65 +147,82 @@ And enter the container with::
 Dependencies
 ------------
 
-The minimal dependencies are::
+**pyroomacoustics** requires Python >= 3.9 (the last version supporting Python 2.7
+is ``0.4.3``). Pre-built wheels are published on PyPI for Linux (``x86_64`` and
+``aarch64``), macOS (``universal2``), and Windows (``AMD64``).
 
-    numpy 
+The core runtime dependencies are::
+
+    numpy>=1.13.0
     scipy>=0.18.0
     Cython
-    pybind11
 
-where ``Cython`` is only needed to benefit from the compiled accelerated simulator.
-The simulator itself has a pure Python counterpart, so that this requirement could
-be ignored, but is much slower.
+Optional dependencies enable additional features and examples::
 
-On top of that, some functionalities of the package depend on extra packages::
-
-    samplerate   # for resampling signals
-    matplotlib   # to create graphs and plots
-    sounddevice  # to play sound samples
+    matplotlib   # to plot rooms, impulse responses, and spectra
+    python-sofa  # to load measured directivities and HRTFs in SOFA format
+    soxr         # for fast, high-quality signal resampling
+    samplerate   # alternative resampling backend
+    sounddevice  # to play audio samples
     mir_eval     # to evaluate performance of source separation in examples
 
-The ``requirements.txt`` file lists all packages necessary to run all of the
-scripts in the ``examples`` folder.
+The ``requirements.txt`` file lists the packages needed to run the scripts in
+the ``examples`` folder.
 
-This package is mainly developed under Python 3.6. The last supported version for Python 2.7 is
-``0.4.3``.
+When building from source, a C/C++ compiler (GCC, Clang, or MSVC) and ``cmake``
+are required to compile the C++ ``libroom`` extension (via the bundled
+``pybind11`` submodule) and the ``build_rir`` Cython extension. Clone with
+submodules enabled::
 
-Under Linux and Mac OS, the compiled accelerators require a valid compiler to
-be installed, typically this is GCC. When no compiler is present, the package
-will still install but default to the pure Python implementation which is much
-slower. On Windows, we provide pre-compiled Python Wheels for Python 3.5 and
-3.6.
+    git clone --recursive https://github.com/LCAV/pyroomacoustics.git
 
 Example
 -------
 
-Here is a quick example of how to create and visualize the response of a
-beamformer in a room.
+Here is a quick example of how to simulate a 3D shoebox room and visualize the
+room geometry along with the resulting room impulse response.
 
 .. code-block:: python
 
-    import numpy as np
     import matplotlib.pyplot as plt
     import pyroomacoustics as pra
 
-    # Create a 4 by 6 metres shoe box room
-    room = pra.ShoeBox([4,6])
+    # Desired reverberation time and room dimensions (in meters)
+    rt60 = 0.5
+    room_dim = [6.0, 5.0, 3.0]
 
-    # Add a source somewhere in the room
-    room.add_source([2.5, 4.5])
+    # Compute wall absorption and ISM order from Sabine's formula
+    e_absorption, max_order = pra.inverse_sabine(rt60, room_dim)
 
-    # Create a linear array beamformer with 4 microphones
-    # with angle 0 degrees and inter mic distance 10 cm
-    R = pra.linear_2D_array([2, 1.5], 4, 0, 0.1)
-    room.add_microphone_array(pra.Beamformer(R, room.fs))
+    # Create a 3D shoebox room
+    room = pra.ShoeBox(
+        room_dim,
+        fs=16000,
+        materials=pra.Material(e_absorption),
+        max_order=max_order,
+    )
 
-    # Now compute the delay and sum weights for the beamformer
-    room.mic_array.rake_delay_and_sum_weights(room.sources[0][:1])
+    # Add a sound source and a microphone
+    room.add_source([1.5, 1.5, 1.5])
+    room.add_microphone([4.5, 3.5, 1.2])
 
-    # plot the room and resulting beamformer
-    room.plot(freq=[1000, 2000, 4000, 8000], img_order=0)
+    # Compute the room impulse response
+    room.compute_rir()
+
+    # Plot the room geometry and impulse response
+    room.plot(img_order=0)
+    room.plot_rir()
     plt.show()
+
+|readme_room| |readme_rir|
+
+.. |readme_room| image:: https://raw.githubusercontent.com/LCAV/pyroomacoustics/master/docs/img/readme_room.png
+   :alt: Simulated 3D shoebox room
+   :width: 48%
+
+.. |readme_rir| image:: https://raw.githubusercontent.com/LCAV/pyroomacoustics/master/docs/img/readme_rir.png
+   :alt: Simulated room impulse response
+   :width: 48%
 
 More examples
 -------------
@@ -233,10 +251,10 @@ How to contribute
 -----------------
 
 If you would like to contribute, please clone the
-`repository <http://github.com/LCAV/pyroomacoustics>`_ and send a pull request.
+`repository <https://github.com/LCAV/pyroomacoustics>`_ and send a pull request.
 
 For more details, see our `CONTRIBUTING
-<http://pyroomacoustics.readthedocs.io/en/pypi-release/contributing.html>`_
+<https://pyroomacoustics.readthedocs.io/en/pypi-release/contributing.html>`_
 page.
 
 Academic publications
