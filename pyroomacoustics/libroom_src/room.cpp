@@ -1176,14 +1176,15 @@ void Room<D>::simul_ray_impl(const Vectorf<D> &ray_direction,
     // set up for next iteration
     specular_counter += 1;
 
-    dir = wall.normal_reflect(dir);  // conserves length
-
-    if (wall.does_scatter) {
-      // Compute the scattered direction.
+    if (wall.does_scatter &&
+        std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_engine) <
+            wall.average_scatter) {
+      // Stochastic (Russian-roulette) scattering: reflect diffusely with
+      // probability equal to wall.average_scatter, otherwise specularly.
       // We inverse the direction because the wall normal is pointing outward.
-      Vectorf<D> scat_dir = -wall.sample_lambertian_reflection(rng_engine);
-      dir = wall.average_scatter * scat_dir + (1.f - wall.average_scatter) * dir;
-      dir = dir.normalized();
+      dir = -wall.sample_lambertian_reflection(rng_engine);
+    } else {
+      dir = wall.normal_reflect(dir);  // conserves length
     }
 
     start = hit_point;
