@@ -82,6 +82,10 @@ Fixed
   theoretical multiband Schroeder energy decay curve (``-5 dB`` to ``-65 dB``)
   instead of a harmonic mean
   (`#481 <https://github.com/LCAV/pyroomacoustics/pull/481>`__).
+- Replace vector-mixing ray-tracing scattering with stochastic
+  (Russian-roulette) scattering in ``libroom``, eliminating the normal-focusing
+  angular bias and improving RT60 accuracy and ray-tracing speed
+  (`#475 <https://github.com/LCAV/pyroomacoustics/issues/475>`__).
 
 
 `0.10.1`_ - 2026-05-01
