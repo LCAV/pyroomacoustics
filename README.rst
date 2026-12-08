@@ -231,6 +231,9 @@ Authors
 * Eric Bezzam
 * Hanjie Pan
 
+See also the full list of `GitHub contributors
+<https://github.com/LCAV/pyroomacoustics/graphs/contributors>`_.
+
 How to contribute
 -----------------
 
