@@ -720,6 +720,7 @@ import warnings
 
 import numpy as np
 import scipy.spatial as spatial
+from scipy.optimize import brentq
 from scipy.signal import sosfiltfilt
 
 from . import beamforming as bf
@@ -2865,21 +2866,36 @@ class Room(object):
     def n_sources(self):
         return len(self.sources) if self.sources is not None else 0
 
-    def rt60_theory(self, formula="sabine"):
+    def rt60_theory(self, formula="sabine", per_band=False):
         """
         Compute the theoretical reverberation time (RT60) for the room.
 
         Parameters
         ----------
-        formula: str
-            The formula to use for the calculation, 'sabine' (default) or 'eyring'
+        formula: str, optional
+            The formula to use for the calculation, ``'sabine'`` (default) or
+            ``'eyring'``.
+        per_band: bool, optional
+            If ``True``, return a 1D array of per-band RT60 values matching
+            ``self.octave_bands.centers`` (or length 1 for single-band rooms).
+            If ``False`` (default), return a single broadband float; for
+            multiband rooms this is computed from the exact theoretical
+            multiband Schroeder energy decay curve (``-5 dB`` to ``-65 dB``).
+
+        Returns
+        -------
+        float or ndarray
+            Theoretical RT60 in seconds (scalar if ``per_band=False``,
+            1D array if ``per_band=True``).
         """
-        if self.is_multi_band:
-            bandwidths = self.octave_bands.get_bw()
+        use_multi_band = self.is_multi_band or self.air_absorption is not None
+        if use_multi_band:
+            bandwidths = np.asarray(self.octave_bands.get_bw(), dtype=float)
         else:
-            bandwidths = [1.0]
+            bandwidths = np.array([1.0], dtype=float)
 
         V = self.volume
+        S = sum(w.area() for w in self.walls)
         c = self.c
 
         if formula == "eyring":
@@ -2889,15 +2905,61 @@ class Room(object):
         else:
             raise ValueError("Only Eyring and Sabine's formulas are supported")
 
-        # The harmonic mean will naturally average the absorption over the Octave bands
-        # and walls.
-        inv_rt60 = 0.0
-        for i, bw in enumerate(bandwidths):
-            m = 0.0 if self.air_absorption is None else self.air_absorption[i]
-            for w in self.walls:
-                inv_rt60 += bw / rt60_fn(w.area(), V, w.absorption[i], m, c)
+        rt60_bands = np.empty(len(bandwidths), dtype=float)
+        for i in range(len(bandwidths)):
+            m = 0.0 if self.air_absorption is None else float(self.air_absorption[i])
+            a_avg = (
+                sum(
+                    w.area() * w.absorption[i if len(w.absorption) > 1 else 0]
+                    for w in self.walls
+                )
+                / S
+            )
+            rt60_bands[i] = rt60_fn(S, V, a_avg, m, c)
 
-        return np.sum(bandwidths) / inv_rt60
+        if per_band:
+            return rt60_bands
+
+        if len(rt60_bands) == 1:
+            return float(rt60_bands[0])
+
+        # Broadband aggregation via the exact theoretical multiband Schroeder EDC:
+        # E(t) = sum_i (bw_i * T_i * exp(-6 * ln(10) * t / T_i)) / sum_i (bw_i * T_i)
+        if np.any(np.isinf(rt60_bands)):
+            return float("inf")
+        if np.any(np.isnan(rt60_bands)):
+            return float("nan")
+
+        pos = rt60_bands > 0.0
+        if not np.any(pos):
+            return 0.0
+
+        T_pos = rt60_bands[pos]
+        bw_pos = bandwidths[pos]
+        t_min = float(np.min(T_pos))
+        t_max = float(np.max(T_pos))
+        if t_max - t_min <= 1e-12 * max(1.0, t_max):
+            return t_max
+
+        weights = bw_pos * T_pos
+        weights = weights / np.sum(weights)
+        rates = 6.0 * np.log(10.0) / T_pos
+
+        def _solve_edc_db(level_db):
+            target = 10.0 ** (-level_db / 10.0)
+            lo = (level_db / 60.0) * t_min
+            hi = (level_db / 60.0) * t_max
+            return brentq(
+                lambda t: float(np.dot(weights, np.exp(-rates * t))) - target,
+                lo,
+                hi,
+                xtol=1e-12,
+                rtol=1e-12,
+            )
+
+        t_5 = _solve_edc_db(5.0)
+        t_65 = _solve_edc_db(65.0)
+        return float(t_65 - t_5)
 
     def measure_rt60(
         self, decay_db=60, plot=False, label=None, linear_domain_fit=False
