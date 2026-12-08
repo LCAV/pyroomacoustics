@@ -7,6 +7,7 @@ To generate the samples run this file: `python ./test_sofa_directivities.py`
 """
 
 import argparse
+import functools
 import os
 import warnings
 from pathlib import Path
@@ -34,8 +35,7 @@ from pyroomacoustics.directivities.interp import (
 )
 from pyroomacoustics.doa import GridSphere
 
-# Disable the high-pass filter to keep consistent test result.
-pra.constants.set("rir_hpf_enable", False)
+# High-pass filter is disabled per test by _restore_constants fixture below.
 
 sofa_info = get_sofa_db_info()
 supported_sofa = [name for name, info in sofa_info.items() if info["supported"] == True]
@@ -147,6 +147,29 @@ SOFA_ONE_SIDE_PARAMETERS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _restore_constants():
+    prev_n_fft = pra.constants.get("octave_bands_n_fft")
+    prev_keep_dc = pra.constants.get("octave_bands_keep_dc")
+    prev_hpf = pra.constants.get("rir_hpf_enable")
+    pra.constants.set("rir_hpf_enable", False)
+    yield
+    pra.constants.set("octave_bands_n_fft", prev_n_fft)
+    pra.constants.set("octave_bands_keep_dc", prev_keep_dc)
+    pra.constants.set("rir_hpf_enable", prev_hpf)
+
+
+@functools.lru_cache(maxsize=None)
+def _get_sofa_factory(sofa_file_name, fs, order, n_points=1000):
+    download_sofa_files(overwrite=False, verbose=False)
+    return MeasuredDirectivityFile(
+        path=sofa_file_name,
+        fs=fs,
+        interp_order=order,
+        interp_n_points=n_points,
+    )
+
+
 @pytest.mark.parametrize(
     "pattern_id,sofa_file_name,min_phase,save_flag,plot_flag", SOFA_ONE_SIDE_PARAMETERS
 )
@@ -162,10 +185,6 @@ def test_sofa_one_side(pattern_id, sofa_file_name, min_phase, save_flag, plot_fl
         pra.constants.set("octave_bands_n_fft", 512)
         pra.constants.set("octave_bands_keep_dc", False)
 
-    # make sure all the files are present
-    # in case tests are run out of order
-    download_sofa_files(overwrite=False, verbose=False)
-
     # create room
     room = pra.ShoeBox(
         room_dim,
@@ -177,28 +196,9 @@ def test_sofa_one_side(pattern_id, sofa_file_name, min_phase, save_flag, plot_fl
         min_phase=min_phase,
     )
 
-    # define source with figure_eight directivity
-    dir_factory = MeasuredDirectivityFile(
-        path=sofa_file_name,
-        fs=room.fs,
-        interp_order=interp_order,
-        interp_n_points=1000,
-    )
+    dir_factory = _get_sofa_factory(sofa_file_name, room.fs, interp_order)
 
-    if sofa_info[sofa_file_name]["type"] == "sources":
-        directivity = dir_factory.get_source_directivity(
-            pattern_id,
-            # orientation=DirectionVector(azimuth=0, colatitude=0, degrees=False),
-            orientation=Rotation3D([0.0, 0.0], rot_order="yz"),
-        )
-    else:
-        directivity = dir_factory.get_mic_directivity(
-            pattern_id,
-            # orientation=DirectionVector(azimuth=0, colatitude=0, degrees=False),
-            orientation=Rotation3D([0.0, 0.0], rot_order="yz"),
-        )
-
-    # add source with figure_eight directivity
+    # add source or microphone with measured directivity
     if sofa_info[sofa_file_name]["type"] == "microphones":
         directivity_SRC = None
         directivity_MIC = dir_factory.get_mic_directivity(
@@ -362,10 +362,6 @@ def test_sofa_two_sides(
         pra.constants.set("octave_bands_n_fft", 512)
         pra.constants.set("octave_bands_keep_dc", False)
 
-    # make sure all the files are present
-    # in case tests are run out of order
-    download_sofa_files(overwrite=False, verbose=False)
-
     # create room
     room = pra.ShoeBox(
         room_dim,
@@ -377,11 +373,7 @@ def test_sofa_two_sides(
         min_phase=min_phase,
     )
 
-    src_factory = MeasuredDirectivityFile(
-        path=src_sofa_file_name,
-        fs=room.fs,
-        interp_order=interp_order,
-    )
+    src_factory = _get_sofa_factory(src_sofa_file_name, room.fs, interp_order)
     src_directivity = src_factory.get_source_directivity(
         src_pattern_id,
         Rotation3D(
@@ -389,11 +381,7 @@ def test_sofa_two_sides(
         ),  # DirectionVector(azimuth=0, colatitude=0, degrees=True)
     )
 
-    mic_factory = MeasuredDirectivityFile(
-        path=mic_sofa_file_name,
-        fs=room.fs,
-        interp_order=interp_order,
-    )
+    mic_factory = _get_sofa_factory(mic_sofa_file_name, room.fs, interp_order)
     mic_directivity = mic_factory.get_mic_directivity(
         mic_pattern_id,
         Rotation3D(
@@ -522,10 +510,6 @@ def test_sofa_and_cardioid(pattern_id, sofa_file_name, min_phase, save_flag, plo
         pra.constants.set("octave_bands_n_fft", 512)
         pra.constants.set("octave_bands_keep_dc", False)
 
-    # make sure all the files are present
-    # in case tests are run out of order
-    download_sofa_files(overwrite=False, verbose=False)
-
     # create room
     room = pra.ShoeBox(
         room_dim,
@@ -537,12 +521,7 @@ def test_sofa_and_cardioid(pattern_id, sofa_file_name, min_phase, save_flag, plo
         min_phase=False,
     )
 
-    # define source with figure_eight directivity
-    dir_factory = MeasuredDirectivityFile(
-        path=sofa_file_name,
-        fs=16000,
-        interp_order=interp_order,
-    )
+    dir_factory = _get_sofa_factory(sofa_file_name, 16000, interp_order)
 
     # add source with figure_eight directivity
     if sofa_info[sofa_file_name]["type"] == "microphones":
