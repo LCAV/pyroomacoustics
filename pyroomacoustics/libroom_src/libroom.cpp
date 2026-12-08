@@ -33,8 +33,11 @@
 #include <string>
 #include <vector>
 
+#define TINYBVH_IMPLEMENTATION
+
 #include "common.hpp"
 #include "geometry.hpp"
+#include "geometry_utils.hpp"
 #include "microphone.hpp"
 #include "random.hpp"
 #include "rir_builder.hpp"
@@ -81,20 +84,31 @@ PYBIND11_MODULE(libroom, m) {
       .def("ray_tracing",
            (void (Room<3>::*)(
                const Eigen::Matrix<float, 2, Eigen::Dynamic> &angles,
-               const Vectorf<3> &source_pos)) &
-               Room<3>::ray_tracing)
+               const Vectorf<3> &source_pos, size_t num_threads)) &
+               Room<3>::ray_tracing,
+           py::arg("angles"), py::arg("source_pos"), py::arg("num_threads") = 1,
+           py::call_guard<py::gil_scoped_release>())
       .def("ray_tracing",
            (void (Room<3>::*)(
                const Eigen::Matrix<float, Eigen::Dynamic, 3> &vectors,
                const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic> &energies,
-               const Vectorf<3> &source_pos)) &
-               Room<3>::ray_tracing)
-      .def("ray_tracing", (void (Room<3>::*)(size_t nb_phis, size_t nb_thetas,
-                                             const Vectorf<3> &source_pos)) &
-                              Room<3>::ray_tracing)
+               const Vectorf<3> &source_pos, size_t num_threads)) &
+               Room<3>::ray_tracing,
+           py::arg("vectors"), py::arg("energies"), py::arg("source_pos"),
+           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
       .def("ray_tracing",
-           (void (Room<3>::*)(size_t nb_rays, const Vectorf<3> &source_pos)) &
-               Room<3>::ray_tracing)
+           (void (Room<3>::*)(size_t nb_phis, size_t nb_thetas,
+                              const Vectorf<3> &source_pos,
+                              size_t num_threads)) &
+               Room<3>::ray_tracing,
+           py::arg("nb_phis"), py::arg("nb_thetas"), py::arg("source_pos"),
+           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
+      .def("ray_tracing",
+           (void (Room<3>::*)(size_t nb_rays, const Vectorf<3> &source_pos,
+                              size_t num_threads)) &
+               Room<3>::ray_tracing,
+           py::arg("nb_rays"), py::arg("source_pos"),
+           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
       .def("contains", &Room<3>::contains)
       .def_property("is_hybrid_sim", &Room<3>::get_is_hybrid_sim,
                     &Room<3>::set_is_hybrid_sim)
@@ -144,20 +158,31 @@ PYBIND11_MODULE(libroom, m) {
       .def("ray_tracing",
            (void (Room<2>::*)(
                const Eigen::Matrix<float, 1, Eigen::Dynamic> &angles,
-               const Vectorf<2> &source_pos)) &
-               Room<2>::ray_tracing)
+               const Vectorf<2> &source_pos, size_t num_threads)) &
+               Room<2>::ray_tracing,
+           py::arg("angles"), py::arg("source_pos"), py::arg("num_threads") = 1,
+           py::call_guard<py::gil_scoped_release>())
       .def("ray_tracing",
            (void (Room<2>::*)(
                const Eigen::Matrix<float, Eigen::Dynamic, 2> &vectors,
                const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic> &energies,
-               const Vectorf<2> &source_pos)) &
-               Room<2>::ray_tracing)
-      .def("ray_tracing", (void (Room<2>::*)(size_t nb_phis, size_t nb_thetas,
-                                             const Vectorf<2> &source_pos)) &
-                              Room<2>::ray_tracing)
+               const Vectorf<2> &source_pos, size_t num_threads)) &
+               Room<2>::ray_tracing,
+           py::arg("vectors"), py::arg("energies"), py::arg("source_pos"),
+           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
       .def("ray_tracing",
-           (void (Room<2>::*)(size_t n_rays, const Vectorf<2> &source_pos)) &
-               Room<2>::ray_tracing)
+           (void (Room<2>::*)(size_t nb_phis, size_t nb_thetas,
+                              const Vectorf<2> &source_pos,
+                              size_t num_threads)) &
+               Room<2>::ray_tracing,
+           py::arg("nb_phis"), py::arg("nb_thetas"), py::arg("source_pos"),
+           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
+      .def("ray_tracing",
+           (void (Room<2>::*)(size_t n_rays, const Vectorf<2> &source_pos,
+                              size_t num_threads)) &
+               Room<2>::ray_tracing,
+           py::arg("n_rays"), py::arg("source_pos"),
+           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
       .def("contains", &Room<2>::contains)
       .def_property_readonly_static("dim",
                                     [](py::object /* self */) { return 2; })
@@ -198,7 +223,9 @@ PYBIND11_MODULE(libroom, m) {
       .def("normal_reflect",
            (Vectorf<3>(Wall<3>::*)(const Vectorf<3> &) const) &
                Wall<3>::normal_reflect)
-      .def("sample_lambertian_reflection", &Wall<3>::sample_lambertian_reflection)
+      .def("sample_lambertian_reflection",
+           py::overload_cast<>(&Wall<3>::sample_lambertian_reflection,
+                               py::const_))
       .def("same_as", &Wall<3>::same_as)
       .def_property_readonly_static("dim",
                                     [](py::object /* self */) { return 3; })
@@ -240,7 +267,9 @@ PYBIND11_MODULE(libroom, m) {
       .def("normal_reflect",
            (Vectorf<2>(Wall<2>::*)(const Vectorf<2> &) const) &
                Wall<2>::normal_reflect)
-      .def("sample_lambertian_reflection", &Wall<2>::sample_lambertian_reflection)
+      .def("sample_lambertian_reflection",
+           py::overload_cast<>(&Wall<2>::sample_lambertian_reflection,
+                               py::const_))
       .def("same_as", &Wall<2>::same_as)
       .def_property_readonly_static("dim",
                                     [](py::object /* self */) { return 2; })
@@ -330,4 +359,7 @@ PYBIND11_MODULE(libroom, m) {
   m.def("rir_builder", &rir_builder, "RIR builder");
   m.def("delay_sum", &delay_sum, "Delay and sum");
   m.def("fractional_delay", &fractional_delay, "Fractional delays");
+
+  m.def("triangulate_walls", &triangulate_walls,
+        "Triangulates a set of walls into a mesh");
 }

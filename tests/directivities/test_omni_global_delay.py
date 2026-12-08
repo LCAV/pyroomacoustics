@@ -6,11 +6,18 @@ Ref: `Issue 398 <https://github.com/LCAV/pyroomacoustics/issues/398>`_
 """
 
 import numpy as np
+import pytest
 
 import pyroomacoustics as pra
 
-# Disable the high-pass filter to keep consistent test result.
-pra.constants.set("rir_hpf_enable", False)
+
+@pytest.fixture(autouse=True)
+def _disable_rir_hpf():
+    # Disable the high-pass filter to keep consistent test result.
+    prev = pra.constants.get("rir_hpf_enable")
+    pra.constants.set("rir_hpf_enable", False)
+    yield
+    pra.constants.set("rir_hpf_enable", prev)
 
 
 def test_omni_delay_analytical_vs_measured():

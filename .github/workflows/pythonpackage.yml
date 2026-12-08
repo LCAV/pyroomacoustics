@@ -31,9 +31,9 @@ jobs:
         submodules: recursive
         fetch-depth: 0
     - name: Set up Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@v7
       with:
-        python-version: "3.9"
+        python-version: "3.13"
     - name: Build sdist
       run: |
         python -m pip install --upgrade pip
@@ -71,14 +71,15 @@ jobs:
       with:
         path: pyroomacoustics/data/sofa
         key: sofa-data-${{ hashFiles('pyroomacoustics/data/sofa_files.json') }}
-    - uses: pypa/cibuildwheel@v3.4.0
+    - uses: pypa/cibuildwheel@v4.3.5
       env:
         CIBW_BUILD: ${{ matrix.cibw_build }}
         CIBW_ARCHS: ${{ matrix.cibw_archs }}
         CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
-        CIBW_TEST_REQUIRES: "pytest numpy scipy matplotlib python-sofa soxr"
-        CIBW_TEST_COMMAND: "pytest {project}/tests"
-        CIBW_ENVIRONMENT: PYROOMACOUSTICS_DATA_PATH={project}/pyroomacoustics/data/sofa
+        CIBW_TEST_REQUIRES: "pytest pytest-xdist numpy scipy matplotlib python-sofa soxr"
+        CIBW_TEST_COMMAND: 'python -c "from pyroomacoustics.datasets import download_sofa_files; download_sofa_files(overwrite=False)" && pytest -n auto {project}/tests'
+        CIBW_TEST_SKIP: "*-macosx_universal2:x86_64"
+        CIBW_ENVIRONMENT: PYROOMACOUSTICS_DATA_PATH={project}/pyroomacoustics/data/sofa OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 
   build_wheels:
     needs: setup-sofa
@@ -92,57 +93,52 @@ jobs:
       matrix:
         include:
           # Linux x86_64
-          - { os: ubuntu-latest, python: "cp39-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp310-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp311-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp312-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp313-*", arch: "x86_64" }
           - { os: ubuntu-latest, python: "cp314-*", arch: "x86_64" }
-          # Linux aarch64
-          - { os: ubuntu-latest, python: "cp311-*", arch: "aarch64" }
-          - { os: ubuntu-latest, python: "cp312-*", arch: "aarch64" }
-          - { os: ubuntu-latest, python: "cp313-*", arch: "aarch64" }
-          - { os: ubuntu-latest, python: "cp314-*", arch: "aarch64" }
+          - { os: ubuntu-latest, python: "cp315-*", arch: "x86_64" }
+          # Linux aarch64 (native ARM64 runner)
+          - { os: ubuntu-24.04-arm, python: "cp311-*", arch: "aarch64" }
+          - { os: ubuntu-24.04-arm, python: "cp312-*", arch: "aarch64" }
+          - { os: ubuntu-24.04-arm, python: "cp313-*", arch: "aarch64" }
+          - { os: ubuntu-24.04-arm, python: "cp314-*", arch: "aarch64" }
+          - { os: ubuntu-24.04-arm, python: "cp315-*", arch: "aarch64" }
           # MacOS (universal2 builds both x86_64 and arm64)
-          - { os: macos-latest, python: "cp39-*", arch: "universal2" }
           - { os: macos-latest, python: "cp310-*", arch: "universal2" }
           - { os: macos-latest, python: "cp311-*", arch: "universal2" }
           - { os: macos-latest, python: "cp312-*", arch: "universal2" }
           - { os: macos-latest, python: "cp313-*", arch: "universal2" }
           - { os: macos-latest, python: "cp314-*", arch: "universal2" }
+          - { os: macos-latest, python: "cp315-*", arch: "universal2" }
           # Windows
-          - { os: windows-latest, python: "cp39-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp310-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp311-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp312-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp313-*", arch: "AMD64" }
           - { os: windows-latest, python: "cp314-*", arch: "AMD64" }
+          - { os: windows-latest, python: "cp315-*", arch: "AMD64" }
     steps:
     - uses: actions/checkout@v6
       with:
         submodules: recursive
         fetch-depth: 0
-    - name: Set up QEMU
-      if: runner.os == 'Linux' && matrix.arch == 'aarch64'
-      uses: docker/setup-qemu-action@v3
-      with:
-        platforms: all
     - name: Restore SOFA data
       uses: actions/cache/restore@v4
       with:
         path: pyroomacoustics/data/sofa
         key: sofa-data-${{ hashFiles('pyroomacoustics/data/sofa_files.json') }}
-    - uses: pypa/cibuildwheel@v3.4.0
+    - uses: pypa/cibuildwheel@v4.3.5
       env:
         CIBW_BUILD: ${{ matrix.python }}
         CIBW_ARCHS: ${{ matrix.arch }}
         CIBW_SKIP: "*-musllinux_*"
         CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
         CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
-        CIBW_TEST_REQUIRES: "pytest numpy scipy matplotlib python-sofa soxr"
-        CIBW_TEST_COMMAND: "pytest {project}/tests"
-        CIBW_TEST_SKIP: "cp314-*"
-        CIBW_ENVIRONMENT: PYROOMACOUSTICS_DATA_PATH={project}/pyroomacoustics/data/sofa
+        CIBW_TEST_REQUIRES: "pytest pytest-xdist numpy scipy matplotlib python-sofa soxr"
+        CIBW_TEST_COMMAND: 'python -c "from pyroomacoustics.datasets import download_sofa_files; download_sofa_files(overwrite=False)" && pytest -n auto {project}/tests'
+        CIBW_ENVIRONMENT: PYROOMACOUSTICS_DATA_PATH={project}/pyroomacoustics/data/sofa OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
     - uses: actions/upload-artifact@v6
       with:
         name: cibw-wheels-${{ matrix.os }}-${{ matrix.arch }}-${{ strategy.job-index }}

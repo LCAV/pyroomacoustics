@@ -112,8 +112,8 @@ Resampling Backend
 Number of Threads
 ~~~~~~~~~~~~~~~~~
 
-``num_threads`` Number of threads available to use. This is only used for
-building the fractional delays in the simulation at the moment. Various
+``num_threads`` Number of threads available to use. This is used for
+ray tracing and building the fractional delays in the simulation. Various
 packages (numpy, scipy, etc.) may have their own limits on this.
 
 The number of threads can be set by one of the following.
@@ -168,7 +168,13 @@ def get_num_threads():
         "MKL_NUM_THREADS",
     ]
 
-    all_limits = [int(getattr(os.environ, var, num_cores)) for var in env_var]
+    all_limits = [num_cores]
+    for var in env_var:
+        try:
+            all_limits.append(int(os.environ[var]))
+        except (KeyError, ValueError):
+            # unset, or not a single integer (e.g. OpenMP's nested "4,2" form)
+            pass
 
     return min(all_limits)
 

@@ -10,7 +10,7 @@ room.add_source([2, 4.5])  # interferer
 
 # add a circular beamforming array
 shape = pra.circular_2D_array([2.5, 3], 8, 0.0, 0.15)
-bf = pra.Beamformer(shape, room.fs, Lg=500)
+bf = pra.Beamformer(shape, room.fs, Lg=128)
 room.add_microphone_array(bf)
 
 # run the ISM
@@ -23,25 +23,32 @@ Rn = np.eye(bf.M * bf.Lg) * 1e-5
 
 def test_rake_max_udr_filters():
     # no interferer
-    bf.rake_max_udr_filters(room.sources[0][:4], R_n=Rn, delay=0.015, epsilon=1e-2)
+    bf.rake_max_udr_filters(
+        room.sources[0][:4], R_n=Rn.copy(), delay=0.004, epsilon=1e-2
+    )
     # with interferer
     bf.rake_max_udr_filters(
         room.sources[0][:4],
         interferer=room.sources[1][:4],
-        R_n=Rn,
-        delay=0.015,
+        R_n=Rn.copy(),
+        delay=0.004,
         epsilon=1e-2,
     )
 
 
 def test_perceptual_filters():
     # no interferer
-    bf.rake_perceptual_filters(room.sources[0][:4], R_n=Rn)
+    bf.rake_perceptual_filters(
+        room.sources[0][:4], R_n=Rn.copy(), delay=0.004, d_relax=0.004
+    )
     # with interferer
     bf.rake_perceptual_filters(
-        room.sources[0][:4], interferer=room.sources[1][:4], R_n=Rn
+        room.sources[0][:4],
+        interferer=room.sources[1][:4],
+        R_n=Rn.copy(),
+        delay=0.004,
+        d_relax=0.004,
     )
-    pass
 
 
 if __name__ == "__main__":

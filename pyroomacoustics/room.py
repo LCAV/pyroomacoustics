@@ -402,6 +402,11 @@ The simulator has the following features.
 - Air absorption: The frequency dependent absorption of the air can be turned
   by providing the keyword argument ``air_absorption=True`` to the room
   constructor.
+- 3D mesh acceleration & multi-threading: 3D polyhedral and mesh rooms (such as
+  those built with :py:func:`~pyroomacoustics.room.Room.from_mesh`) use a
+  4-wide SIMD flat-array BVH (``tinybvh``) for fast ray tracing and occlusion
+  queries. Ray tracing also runs across multiple CPU threads respecting
+  ``constants.get("num_threads")`` (see :py:mod:`pyroomacoustics.parameters`).
 
 Here is a simple example using the hybrid simulator.
 We suggest to use ``max_order=3`` with the hybrid simulator.
@@ -444,6 +449,10 @@ follows.
 
     # Globally seed pyroomacoustics.
     pra.random.seed(42)
+
+Note that when wall scattering is enabled in ray tracing, determinism holds for
+a fixed seed and a fixed ``num_threads`` setting (changing ``num_threads``
+changes the per-worker RNG streams).
 
 
 Wall Materials
@@ -508,7 +517,7 @@ Air Absorption
 
 The absorption of sound energy by air is frequency dependent.
 The absorption is described the frequency dependent coefficient :math:`\\alpha(f)` and the energy decreases with distance as :math:`e^{-\\alpha(f) d}`.
-This can be turned simply by providing the keyword argument ``air_absorption=True`` to the room constructor or calling ``set_absorption()`` on an existing room.
+This can be turned simply by providing the keyword argument ``air_absorption=True`` to the room constructor or calling ``set_air_absorption()`` on an existing room.
 The coefficients are also temperature and humidity dependent and the default values are as follows.
 
 ========= ========    ====== ====== ====== ===== ===== ===== ===== =====
@@ -631,24 +640,42 @@ evaluate the output from blind source separation algorithms. In this case, the
 Reverberation Time
 ------------------
 
-The reverberation time (RT60) is defined as the time needed for the enery of
+The reverberation time (RT60) is defined as the time needed for the energy of
 the RIR to decrease by 60 dB. It is a useful measure of the amount of
-reverberation.  We provide a method in the
+reverberation. We provide a method in
 :py:func:`~pyroomacoustics.experimental.rt60.measure_rt60` to measure the RT60
-of recorded or simulated RIR.
+of recorded or simulated RIRs.
 
-The method is also directly integrated in the :py:obj:`~pyroomacoustics.room.Room` object as the method :py:func:`~pyroomacoustics.room.Room.measure_rt60`.
+The method is also directly integrated in the :py:obj:`~pyroomacoustics.room.Room`
+object as :py:meth:`~pyroomacoustics.room.Room.measure_rt60`.
 
 .. code-block:: python
 
     # assuming the simulation has already been carried out
     rt60 = room.measure_rt60()
 
-    for m in room.n_mics:
-        for s in room.n_sources:
+    for m in range(room.n_mics):
+        for s in range(room.n_sources):
             print(
                 "RT60 between the {}th mic and {}th source: {:.3f} s".format(m, s, rt60[m, s])
             )
+
+You can also compute the theoretical RT60 directly from the room geometry,
+wall materials, and air absorption using
+:py:meth:`~pyroomacoustics.room.Room.rt60_theory`, which supports both
+Sabine's (``formula="sabine"``, default) and Eyring's (``formula="eyring"``)
+formulas. For rooms with multiband materials or air absorption, ``rt60_theory``
+aggregates the per-band decay times into a single broadband RT60 using the
+exact theoretical multiband Schroeder energy decay curve (``-5 dB`` to
+``-65 dB``), or returns the per-octave-band array when ``per_band=True``.
+
+.. code-block:: python
+
+    # theoretical broadband RT60 using Eyring's formula
+    rt60_eyr = room.rt60_theory(formula="eyring")
+
+    # per-octave-band theoretical RT60 (matches room.octave_bands.centers)
+    rt60_bands = room.rt60_theory(formula="eyring", per_band=True)
 
 Free-field simulation
 =====================
@@ -711,6 +738,7 @@ import warnings
 
 import numpy as np
 import scipy.spatial as spatial
+from scipy.optimize import brentq
 from scipy.signal import sosfiltfilt
 
 from . import beamforming as bf
@@ -753,44 +781,29 @@ def find_non_convex_walls(walls):
     Returns
     -------
     list of int
-        The indices of the walls no in the convex hull
+        The indices of the walls not in the convex hull
     """
+    X = np.concatenate([wall.corners.T for wall in walls], axis=0)
+    convex_hull = spatial.ConvexHull(X)
 
-    all_corners = []
-    for wall in walls[1:]:
-        all_corners.append(wall.corners.T)
-    X = np.concatenate(all_corners, axis=0)
-    convex_hull = spatial.ConvexHull(X, incremental=True)
+    # Hull facet equations: each row is [normal..., offset] with ||normal|| == 1.
+    normals = convex_hull.equations[:, :-1]
+    offsets = convex_hull.equations[:, -1]
 
-    # Now we need to check which walls are on the surface
-    # of the hull
-    in_convex_hull = [False] * len(walls)
-    for i, wall in enumerate(walls):
-        # We check if the center of the wall is co-linear or co-planar
-        # with a face of the convex hull
-        point = np.mean(wall.corners, axis=1)
+    centers = np.array(
+        [np.mean(wall.corners, axis=1, dtype=np.float64) for wall in walls]
+    )
+    n_walls = centers.shape[0]
+    in_convex_hull = np.zeros(n_walls, dtype=bool)
 
-        for simplex in convex_hull.simplices:
-            if point.shape[0] == 2:
-                # check if co-linear
-                p0 = convex_hull.points[simplex[0]]
-                p1 = convex_hull.points[simplex[1]]
-                if libroom.ccw3p(p0, p1, point) == 0:
-                    # co-linear point add to hull
-                    in_convex_hull[i] = True
+    # Check co-linearity / co-planarity in chunks to bound peak memory on large meshes.
+    chunk_size = 2048
+    for start in range(0, n_walls, chunk_size):
+        end = min(start + chunk_size, n_walls)
+        distances = np.abs(centers[start:end] @ normals.T + offsets)
+        in_convex_hull[start:end] = np.any(distances < eps, axis=1)
 
-            elif point.shape[0] == 3:
-                # Check if co-planar
-                p0 = convex_hull.points[simplex[0]]
-                p1 = convex_hull.points[simplex[1]]
-                p2 = convex_hull.points[simplex[2]]
-
-                normal = np.cross(p1 - p0, p2 - p0)
-                if np.abs(np.inner(normal, point - p0)) < eps:
-                    # co-planar point found!
-                    in_convex_hull[i] = True
-
-    return [i for i in range(len(walls)) if not in_convex_hull[i]]
+    return np.flatnonzero(~in_convex_hull).tolist()
 
 
 class Room(object):
@@ -806,6 +819,9 @@ class Room(object):
     common plane. Creating rooms in 3D is more tedious and for convenience a method
     :py:func:`pyroomacoustics.room.Room.extrude` is provided to lift a 2D room
     into 3D space by adding vertical walls and parallel floor and ceiling.
+    Arbitrary 3D triangular meshes (defined by vertex coordinates and face
+    indices) can also be loaded directly with the factory method
+    :py:func:`pyroomacoustics.room.Room.from_mesh`.
 
     The Room is sub-classed by :py:obj:`pyroomacoustics.room.ShoeBox` which
     creates a rectangular (2D) or parallelepipedic (3D) room. Such rooms
@@ -886,7 +902,7 @@ class Room(object):
         self.walls = walls
 
         # Get the room dimension from that of the walls
-        self.dim = walls[0].dim
+        self.dim = self.walls[0].dim
 
         # Create a mapping with friendly names for walls
         self._wall_mapping()
@@ -977,7 +993,7 @@ class Room(object):
             self.physics = Physics(temperature=temperature, humidity=humidity)
 
         self.set_sound_speed(self.physics.get_sound_speed())
-        self.air_absorption = None
+        self._air_absorption = None
         if air_absorption:
             self.set_air_absorption()
 
@@ -1183,16 +1199,41 @@ class Room(object):
 
         self.simulator_state["air_abs_needed"] = True
         if coefficients is None:
-            self.air_absorption = self.octave_bands(**self.physics.get_air_absorption())
+            self._air_absorption = self.octave_bands(
+                **self.physics.get_air_absorption()
+            )
         else:
             # ignore temperature and humidity if coefficients are provided
-            self.air_absorption = self.octave_bands(
+            self._air_absorption = self.octave_bands(
                 coeffs=coefficients, center_freqs=center_freqs, interp_kind=interp_kind
             )
 
     def unset_air_absorption(self):
         """Deactivates air absorption in the simulation"""
         self.simulator_state["air_abs_needed"] = False
+        self._air_absorption = None
+
+    @property
+    def air_absorption(self):
+        """
+        The air absorption coefficients used in the simulation, one per
+        octave band, or ``None`` when air absorption is off.
+
+        Assigning ``True`` calls :py:meth:`set_air_absorption`, ``False`` or
+        ``None`` calls :py:meth:`unset_air_absorption`, and an array of
+        coefficients calls ``set_air_absorption(coefficients=value)``.
+        """
+        return getattr(self, "_air_absorption", None)
+
+    @air_absorption.setter
+    def air_absorption(self, value):
+        if value is None or isinstance(value, (bool, np.bool_)):
+            if value:
+                self.set_air_absorption()
+            else:
+                self.unset_air_absorption()
+        else:
+            self.set_air_absorption(coefficients=value)
 
     def set_sound_speed(self, c):
         """Sets the speed of sound unconditionnaly"""
@@ -1301,6 +1342,135 @@ class Room(object):
                     "wall_" + str(i),
                 )
             )
+
+        return cls(
+            walls,
+            fs=fs,
+            t0=t0,
+            max_order=max_order,
+            sigma2_awgn=sigma2_awgn,
+            sources=sources,
+            mics=mics,
+            **kwargs,
+        )
+
+    @classmethod
+    def from_mesh(
+        cls,
+        vertices,
+        faces,
+        materials=None,
+        fs=8000,
+        t0=0.0,
+        max_order=1,
+        sigma2_awgn=None,
+        sources=None,
+        mics=None,
+        wall_names=None,
+        **kwargs,
+    ):
+        """
+        Creates a 3D room from a triangular surface mesh.
+
+        Parameters
+        ----------
+        vertices: array_like, shape (n_vertices, 3)
+            3D coordinates of the mesh vertices.
+        faces: array_like, shape (n_faces, 3)
+            Integer indices into ``vertices`` defining each triangular face.
+            Vertices of each triangle should be ordered counter-clockwise when
+            viewed from outside the room so wall normals point outward.
+        materials: Material or list of Material, optional
+            Acoustic material applied to all faces, or a sequence with one
+            :py:class:`~pyroomacoustics.parameters.Material` per face.
+            Defaults to totally reflective, non-scattering surfaces.
+        fs: int, optional
+            The sampling frequency in Hz. Default is 8000.
+        t0: float, optional
+            The global starting time of the simulation in seconds. Default is 0.
+        max_order: int, optional
+            The maximum reflection order in the image source model. Default is 1.
+        sigma2_awgn: float, optional
+            The variance of the additive white Gaussian noise added during
+            simulation. By default, none is added.
+        sources: list of SoundSource objects, optional
+            Sources to place in the room.
+        mics: MicrophoneArray object, optional
+            The microphone array to place in the room.
+        wall_names: list of str, optional
+            Optional per-face names of length ``n_faces``. Defaults to
+            ``"wall_0"``, ``"wall_1"``, etc.
+        kwargs: key, value mappings
+            Other keyword arguments accepted by the
+            :py:class:`~pyroomacoustics.room.Room` class.
+
+        Returns
+        -------
+        Room
+            Instance of a 3D room built from the provided triangular mesh.
+        """
+        vertices = np.ascontiguousarray(vertices, dtype=np.float32)
+        if vertices.ndim != 2 or vertices.shape[1] != 3 or vertices.shape[0] < 3:
+            raise ValueError(
+                "Arg vertices must be an array of shape (n_vertices, 3) with n_vertices >= 3."
+            )
+
+        faces = np.asarray(faces)
+        if not np.issubdtype(faces.dtype, np.integer):
+            raise ValueError("Arg faces must contain integer vertex indices.")
+        if faces.ndim != 2 or faces.shape[1] != 3 or faces.shape[0] < 4:
+            raise ValueError(
+                "Arg faces must be an array of shape (n_faces, 3) with n_faces >= 4."
+            )
+
+        if faces.min() < 0 or faces.max() >= vertices.shape[0]:
+            raise ValueError("Arg faces contains out-of-range vertex indices.")
+        faces = np.ascontiguousarray(faces, dtype=np.int32)
+
+        n_faces = faces.shape[0]
+
+        if materials is None:
+            materials = [Material(0.0, 0.0)] * n_faces
+        elif isinstance(materials, Material):
+            materials = [materials] * n_faces
+        else:
+            materials = list(materials)
+            if len(materials) != n_faces:
+                raise ValueError(
+                    "One material per face is necessary when passing a sequence of materials."
+                )
+            for mat in materials:
+                if not isinstance(mat, Material):
+                    raise TypeError(f"Expected Material instances (got {type(mat)}).")
+
+        # Resample multi-band materials once per unique Material instance.
+        unique_materials = list({id(m): m for m in materials}.values())
+        if not Material.all_flat(unique_materials):
+            octave_bands = AntoniOctaveFilterBank(
+                fs=fs,
+                n_fft=constants.get("octave_bands_n_fft"),
+                base_frequency=constants.get("octave_bands_base_freq"),
+            )
+            for mat in unique_materials:
+                mat.resample(octave_bands)
+
+        if wall_names is None:
+            wall_names = [f"wall_{i}" for i in range(n_faces)]
+        else:
+            wall_names = list(wall_names)
+            if len(wall_names) != n_faces:
+                raise ValueError("Arg wall_names must have one entry per face.")
+
+        tri_corners = vertices[faces]  # shape (n_faces, 3, 3)
+        walls = [
+            wall_factory(
+                tri_corners[i].T,
+                materials[i].absorption_coeffs,
+                materials[i].scattering_coeffs,
+                wall_names[i],
+            )
+            for i in range(n_faces)
+        ]
 
         return cls(
             walls,
@@ -2239,14 +2409,19 @@ class Room(object):
                 source_directions, source_energies = src.directivity.sample_rays(n_rays)
                 source_energies = np.broadcast_to(source_energies, (n_rays, n_bands))
 
+            num_threads = constants.get("num_threads")
+
             # Run the ray tracing.
             if self.dim == 3:
                 self.room_engine.ray_tracing(
-                    source_directions, source_energies, src.position
+                    source_directions,
+                    source_energies,
+                    src.position,
+                    num_threads,
                 )
             elif self.dim == 2:
                 if is_all_omni:
-                    self.room_engine.ray_tracing(n_rays, src.position)
+                    self.room_engine.ray_tracing(n_rays, src.position, num_threads)
                 else:
                     raise NotImplementedError(
                         "Only omnidirectional sources are supported in 2D."
@@ -2411,8 +2586,8 @@ class Room(object):
             Depends on the value of ``return_premix`` option
         """
 
-        # import convolution routine
-        from scipy.signal import fftconvolve
+        # import batched FFT routine
+        from scipy import fft as sp_fft
 
         # Throw an error if we are missing some hardware in the room
         if len(self.sources) == 0:
@@ -2445,17 +2620,46 @@ class Room(object):
         # the array that will receive all the signals
         premix_signals = np.zeros((S, M, L))
 
-        # compute the signal at every microphone in the array
-        for m in np.arange(M):
-            for s in np.arange(S):
-                sig = self.sources[s].signal
-                if sig is None:
-                    continue
-                d = int(np.floor(self.sources[s].delay * self.fs))
-                h = self.rir[m][s]
-                premix_signals[s, m, d : d + len(sig) + len(h) - 1] += fftconvolve(
-                    h, sig
-                )
+        # compute the signal at every microphone in the array, batching all M
+        # microphones per source so rfft(sig) is computed only once per source
+        for s in range(S):
+            sig = self.sources[s].signal
+            if sig is None:
+                continue
+            sig_arr = np.asarray(sig)
+            sig_len = sig_arr.shape[0]
+            if sig_len == 0:
+                continue
+            d = int(np.floor(self.sources[s].delay * self.fs))
+            rirs_s = [self.rir[m][s] for m in range(M)]
+            max_h_len = max(len(h) for h in rirs_s)
+            if max_h_len == 0:
+                continue
+            conv_len = sig_len + max_h_len - 1
+            fshape = sp_fft.next_fast_len(conv_len, real=True)
+
+            conv_dtype = np.result_type(
+                sig_arr.dtype, *(h.dtype for h in rirs_s), np.float32
+            )
+            sig_f = sp_fft.rfft(np.asarray(sig_arr, dtype=conv_dtype), n=fshape)
+
+            # Chunk microphones to cap temporary FFT memory (~64 MB) on large arrays.
+            bytes_per_mic = fshape * np.dtype(conv_dtype).itemsize * 2
+            chunk_m = max(1, (64 * 1024 * 1024) // max(1, bytes_per_mic))
+            for m0 in range(0, M, chunk_m):
+                m1 = min(m0 + chunk_m, M)
+                h_mat = np.zeros((m1 - m0, max_h_len), dtype=conv_dtype)
+                for j, m in enumerate(range(m0, m1)):
+                    h = rirs_s[m]
+                    h_mat[j, : len(h)] = h
+
+                h_f = sp_fft.rfft(h_mat, n=fshape, axis=-1)
+                h_f *= sig_f
+                conv = sp_fft.irfft(h_f, n=fshape, axis=-1, overwrite_x=True)
+
+                for j, m in enumerate(range(m0, m1)):
+                    out_len = sig_len + len(rirs_s[m]) - 1
+                    premix_signals[s, m, d : d + out_len] += conv[j, :out_len]
 
         if callback_mix is not None:
             # Execute user provided callback
@@ -2680,21 +2884,36 @@ class Room(object):
     def n_sources(self):
         return len(self.sources) if self.sources is not None else 0
 
-    def rt60_theory(self, formula="sabine"):
+    def rt60_theory(self, formula="sabine", per_band=False):
         """
         Compute the theoretical reverberation time (RT60) for the room.
 
         Parameters
         ----------
-        formula: str
-            The formula to use for the calculation, 'sabine' (default) or 'eyring'
+        formula: str, optional
+            The formula to use for the calculation, ``'sabine'`` (default) or
+            ``'eyring'``.
+        per_band: bool, optional
+            If ``True``, return a 1D array of per-band RT60 values matching
+            ``self.octave_bands.centers`` (or length 1 for single-band rooms).
+            If ``False`` (default), return a single broadband float; for
+            multiband rooms this is computed from the exact theoretical
+            multiband Schroeder energy decay curve (``-5 dB`` to ``-65 dB``).
+
+        Returns
+        -------
+        float or ndarray
+            Theoretical RT60 in seconds (scalar if ``per_band=False``,
+            1D array if ``per_band=True``).
         """
-        if self.is_multi_band:
-            bandwidths = self.octave_bands.get_bw()
+        use_multi_band = self.is_multi_band or self.air_absorption is not None
+        if use_multi_band:
+            bandwidths = np.asarray(self.octave_bands.get_bw(), dtype=float)
         else:
-            bandwidths = [1.0]
+            bandwidths = np.array([1.0], dtype=float)
 
         V = self.volume
+        S = sum(w.area() for w in self.walls)
         c = self.c
 
         if formula == "eyring":
@@ -2704,15 +2923,61 @@ class Room(object):
         else:
             raise ValueError("Only Eyring and Sabine's formulas are supported")
 
-        # The harmonic mean will naturally average the absorption over the Octave bands
-        # and walls.
-        inv_rt60 = 0.0
-        for i, bw in enumerate(bandwidths):
-            m = 0.0 if self.air_absorption is None else self.air_absorption[i]
-            for w in self.walls:
-                inv_rt60 += bw / rt60_fn(w.area(), V, w.absorption[i], m, c)
+        rt60_bands = np.empty(len(bandwidths), dtype=float)
+        for i in range(len(bandwidths)):
+            m = 0.0 if self.air_absorption is None else float(self.air_absorption[i])
+            a_avg = (
+                sum(
+                    w.area() * w.absorption[i if len(w.absorption) > 1 else 0]
+                    for w in self.walls
+                )
+                / S
+            )
+            rt60_bands[i] = rt60_fn(S, V, a_avg, m, c)
 
-        return np.sum(bandwidths) / inv_rt60
+        if per_band:
+            return rt60_bands
+
+        if len(rt60_bands) == 1:
+            return float(rt60_bands[0])
+
+        # Broadband aggregation via the exact theoretical multiband Schroeder EDC:
+        # E(t) = sum_i (bw_i * T_i * exp(-6 * ln(10) * t / T_i)) / sum_i (bw_i * T_i)
+        if np.any(np.isinf(rt60_bands)):
+            return float("inf")
+        if np.any(np.isnan(rt60_bands)):
+            return float("nan")
+
+        pos = rt60_bands > 0.0
+        if not np.any(pos):
+            return 0.0
+
+        T_pos = rt60_bands[pos]
+        bw_pos = bandwidths[pos]
+        t_min = float(np.min(T_pos))
+        t_max = float(np.max(T_pos))
+        if t_max - t_min <= 1e-12 * max(1.0, t_max):
+            return t_max
+
+        weights = bw_pos * T_pos
+        weights = weights / np.sum(weights)
+        rates = 6.0 * np.log(10.0) / T_pos
+
+        def _solve_edc_db(level_db):
+            target = 10.0 ** (-level_db / 10.0)
+            lo = (level_db / 60.0) * t_min
+            hi = (level_db / 60.0) * t_max
+            return brentq(
+                lambda t: float(np.dot(weights, np.exp(-rates * t))) - target,
+                lo,
+                hi,
+                xtol=1e-12,
+                rtol=1e-12,
+            )
+
+        t_5 = _solve_edc_db(5.0)
+        t_65 = _solve_edc_db(65.0)
+        return float(t_65 - t_5)
 
     def measure_rt60(
         self, decay_db=60, plot=False, label=None, linear_domain_fit=False
