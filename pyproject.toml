@@ -9,6 +9,9 @@ description = "A simple framework for room acoustics and audio processing in Pyt
 authors = [
     { name = "Laboratory for Audiovisual Communications, EPFL", email = "fakufaku@gmail.ch" }
 ]
+maintainers = [
+    { name = "Robin Scheibler" }
+]
 license = { file = "LICENSE" }
 keywords = ["room", "acoustics", "signal processing", "doa", "beamforming", "adaptive"]
 classifiers = [

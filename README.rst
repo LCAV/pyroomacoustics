@@ -79,58 +79,12 @@ At the input of the microphones, an STFT (short time Fourier transform) engine
 allows to quickly process the signals through array processing algorithms such
 as beamforming, DOA estimation, or blind source separation.
 
-Reference Implementations
-`````````````````````````
-
-In addition to its core room acoustics simulator, **pyroomacoustics**
-also contains a number of reference implementations of popular audio processing
-algorithms for
-
-* `Short time Fourier transform <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.transform.stft.html>`_ (block + online)
-* `beamforming <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.beamforming.html>`_
-* `direction of arrival <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.doa.html>`_ (DOA) finding
-* `adaptive filtering <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.adaptive.html>`_ (NLMS, RLS)
-* `blind source separation <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.bss.html>`_ (AuxIVA, Trinicon, ILRMA, SparseAuxIVA, FastMNMF, FastMNMF2)
-* `single channel denoising <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.denoise.html>`_ (Spectral Subtraction, Subspace, Iterative Wiener)
-
-We use an object-oriented approach to abstract the details of
-specific algorithms, making them easy to compare. Each algorithm can be tuned through optional parameters. We have tried to
-pre-set values for the tuning parameters so that a run with the default values
-will in general produce reasonable results.
-
-Datasets
-````````
-In an effort to simplify the use of datasets, we provide a few wrappers that
-allow to quickly load and sort through some popular speech corpora and directivity databases. At the
-moment we support the following.
-
-* `CMU ARCTIC <http://www.festvox.org/cmu_arctic/>`_
-* `TIMIT <https://catalog.ldc.upenn.edu/ldc93s1>`_
-* `Google Speech Commands Dataset <https://research.googleblog.com/2017/08/launching-speech-commands-dataset.html>`_
-* `SOFA directivity database <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.datasets.sofa.html>`_
-
-For more details, see the `doc <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.datasets.html>`_.
-
 Quick Install
 -------------
 
 Install the package with pip (pre-built wheels are provided on PyPI for Linux, macOS, and Windows)::
 
     pip install pyroomacoustics
-
-A `cookiecutter <https://github.com/fakufaku/cookiecutter-pyroomacoustics-sim>`_
-is available that generates a working simulation script for a few 2D/3D
-scenarios::
-
-    # if necessary install cookiecutter
-    pip install cookiecutter
-
-    # create the simulation script
-    cookiecutter gh:fakufaku/cookiecutter-pyroomacoustics-sim
-
-    # run the newly created script
-    python <chosen_script_name>.py
-
 
 We have also provided a minimal `Dockerfile` example in order to install and
 run the package within a Docker container. Note that you should `increase the memory <https://docs.docker.com/docker-for-mac/#resources>`_
@@ -142,38 +96,6 @@ for building the C++ code extension. You can build the container with::
 And enter the container with::
 
     docker run -it pyroom_container:latest /bin/bash
-
-
-Dependencies
-------------
-
-**pyroomacoustics** requires Python >= 3.10 (the last version supporting Python 2.7
-is ``0.4.3``). Pre-built wheels are published on PyPI for Linux (``x86_64`` and
-``aarch64``), macOS (``universal2``), and Windows (``AMD64``).
-
-The core runtime dependencies are::
-
-    numpy>=1.21
-    scipy>=1.7
-
-Optional dependencies enable additional features and examples::
-
-    matplotlib   # to plot rooms, impulse responses, and spectra
-    python-sofa  # to load measured directivities and HRTFs in SOFA format
-    soxr         # for fast, high-quality signal resampling
-    samplerate   # alternative resampling backend
-    sounddevice  # to play audio samples
-    mir_eval     # to evaluate performance of source separation in examples
-
-The ``requirements.txt`` file lists the packages needed to run the scripts in
-the ``examples`` folder.
-
-When building from source, a C/C++ compiler (GCC, Clang, or MSVC), ``cmake``,
-and ``Cython`` are required to compile the C++ ``libroom`` extension (via the
-bundled ``pybind11`` submodule) and the ``build_rir`` Cython extension. Clone
-with submodules enabled::
-
-    git clone --recursive https://github.com/LCAV/pyroomacoustics.git
 
 Example
 -------
@@ -237,6 +159,69 @@ A `video introduction to pyroomacoustics <https://www.youtube.com/watch?v=c3DTtc
 A `video tutorial series on using pyroomacoustics <https://youtube.com/playlist?list=PL6QnpHKwdPYgxLV_Ijr6K_3Gdyfhk0SHg&si=gsSuUm9Yw2_sjYhr>`_
 covering many advanced topics.
 
+Reference Implementations
+`````````````````````````
+
+In addition to its core room acoustics simulator, **pyroomacoustics**
+also contains a number of reference implementations of popular audio processing
+algorithms for
+
+* `Short time Fourier transform <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.transform.stft.html>`_ (block + online)
+* `beamforming <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.beamforming.html>`_
+* `direction of arrival <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.doa.html>`_ (DOA) finding
+* `adaptive filtering <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.adaptive.html>`_ (NLMS, RLS)
+* `blind source separation <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.bss.html>`_ (AuxIVA, Trinicon, ILRMA, SparseAuxIVA, FastMNMF, FastMNMF2)
+* `single channel denoising <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.denoise.html>`_ (Spectral Subtraction, Subspace, Iterative Wiener)
+
+We use an object-oriented approach to abstract the details of
+specific algorithms, making them easy to compare. Each algorithm can be tuned through optional parameters. We have tried to
+pre-set values for the tuning parameters so that a run with the default values
+will in general produce reasonable results.
+
+Datasets
+````````
+In an effort to simplify the use of datasets, we provide a few wrappers that
+allow to quickly load and sort through some popular speech corpora and directivity databases. At the
+moment we support the following.
+
+* `CMU ARCTIC <http://www.festvox.org/cmu_arctic/>`_
+* `TIMIT <https://catalog.ldc.upenn.edu/ldc93s1>`_
+* `Google Speech Commands Dataset <https://research.googleblog.com/2017/08/launching-speech-commands-dataset.html>`_
+* `SOFA directivity database <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.datasets.sofa.html>`_
+
+For more details, see the `doc <https://pyroomacoustics.readthedocs.io/en/pypi-release/pyroomacoustics.datasets.html>`_.
+
+Dependencies
+------------
+
+**pyroomacoustics** requires Python >= 3.10 (the last version supporting Python 2.7
+is ``0.4.3``). Pre-built wheels are published on PyPI for Linux (``x86_64`` and
+``aarch64``), macOS (``universal2``), and Windows (``AMD64``).
+
+The core runtime dependencies are::
+
+    numpy>=1.21
+    scipy>=1.7
+
+Optional dependencies enable additional features and examples::
+
+    matplotlib   # to plot rooms, impulse responses, and spectra
+    python-sofa  # to load measured directivities and HRTFs in SOFA format
+    soxr         # for fast, high-quality signal resampling
+    samplerate   # alternative resampling backend
+    sounddevice  # to play audio samples
+    mir_eval     # to evaluate performance of source separation in examples
+
+The ``requirements.txt`` file lists the packages needed to run the scripts in
+the ``examples`` folder.
+
+When building from source, a C/C++ compiler (GCC, Clang, or MSVC), ``cmake``,
+and ``Cython`` are required to compile the C++ ``libroom`` extension (via the
+bundled ``pybind11`` submodule) and the ``build_rir`` Cython extension. Clone
+with submodules enabled::
+
+    git clone --recursive https://github.com/LCAV/pyroomacoustics.git
+
 Authors
 -------
 
@@ -277,7 +262,8 @@ License
 
 ::
 
-  Copyright (c) 2014-2021 EPFL-LCAV
+  Copyright (c) 2014-2017 EPFL-LCAV
+  Copyright (c) 2018-2026 Robin Scheibler and pyroomacoustics contributors
 
   Permission is hereby granted, free of charge, to any person obtaining a copy of
   this software and associated documentation files (the "Software"), to deal in
