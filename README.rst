@@ -147,15 +147,14 @@ And enter the container with::
 Dependencies
 ------------
 
-**pyroomacoustics** requires Python >= 3.9 (the last version supporting Python 2.7
+**pyroomacoustics** requires Python >= 3.10 (the last version supporting Python 2.7
 is ``0.4.3``). Pre-built wheels are published on PyPI for Linux (``x86_64`` and
 ``aarch64``), macOS (``universal2``), and Windows (``AMD64``).
 
 The core runtime dependencies are::
 
-    numpy>=1.13.0
-    scipy>=0.18.0
-    Cython
+    numpy>=1.21
+    scipy>=1.7
 
 Optional dependencies enable additional features and examples::
 
@@ -169,10 +168,10 @@ Optional dependencies enable additional features and examples::
 The ``requirements.txt`` file lists the packages needed to run the scripts in
 the ``examples`` folder.
 
-When building from source, a C/C++ compiler (GCC, Clang, or MSVC) and ``cmake``
-are required to compile the C++ ``libroom`` extension (via the bundled
-``pybind11`` submodule) and the ``build_rir`` Cython extension. Clone with
-submodules enabled::
+When building from source, a C/C++ compiler (GCC, Clang, or MSVC), ``cmake``,
+and ``Cython`` are required to compile the C++ ``libroom`` extension (via the
+bundled ``pybind11`` submodule) and the ``build_rir`` Cython extension. Clone
+with submodules enabled::
 
     git clone --recursive https://github.com/LCAV/pyroomacoustics.git
 
