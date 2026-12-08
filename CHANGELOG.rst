@@ -22,6 +22,9 @@ Added
 - Added ``Room.from_mesh`` class method to construct 3D rooms directly from
   triangular meshes (``vertices``, ``faces``, ``materials``).
 - Added ``orientation`` parameter to ``RealSphericalHarmonicsDirectivity`` object.
+- Added ``per_band`` option to ``Room.rt60_theory`` to return per-octave-band
+  theoretical RT60 values
+  (`#481 <https://github.com/LCAV/pyroomacoustics/pull/481>`__).
 - Accelerated ``ShoeBox`` and general room simulations:
   - Vectorized ray-tracing RIR synthesis (``directional_sequence``,
     ``interp_hist``, and single-call octave-band analysis in ``simulation/rt.py``).
@@ -71,6 +74,14 @@ Fixed
   the image source model and logged again by the ray tracer.
 - Assigning ``room.air_absorption`` no longer breaks the simulation later with ``TypeError: 'bool' object is not subscriptable``. ``True`` now calls ``set_air_absorption()``, ``False`` or ``None`` calls ``unset_air_absorption()``, and an array of coefficients calls ``set_air_absorption(coefficients=...)`` (`#379 <https://github.com/LCAV/pyroomacoustics/issues/379>`_).
 - ``unset_air_absorption()`` now actually removes air absorption from ``compute_rir()`` and ``rt60_theory()``. Previously it only cleared a flag that the simulation never read, and ``room.air_absorption`` now reads ``None`` after it (`#456 <https://github.com/LCAV/pyroomacoustics/issues/456>`_).
+- Fix ``Room.rt60_theory`` for rooms with air absorption, heterogeneous wall
+  absorption, and multiband materials: air absorption is no longer multiplied
+  by the number of walls, single-band walls with ``air_absorption=True`` are
+  handled properly, Eyring's formula now uses area-weighted mean absorption
+  across walls, and broadband multiband RT60 is aggregated via the exact
+  theoretical multiband Schroeder energy decay curve (``-5 dB`` to ``-65 dB``)
+  instead of a harmonic mean
+  (`#481 <https://github.com/LCAV/pyroomacoustics/pull/481>`__).
 
 
 `0.10.1`_ - 2026-05-01

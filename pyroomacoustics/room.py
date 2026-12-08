@@ -640,24 +640,42 @@ evaluate the output from blind source separation algorithms. In this case, the
 Reverberation Time
 ------------------
 
-The reverberation time (RT60) is defined as the time needed for the enery of
+The reverberation time (RT60) is defined as the time needed for the energy of
 the RIR to decrease by 60 dB. It is a useful measure of the amount of
-reverberation.  We provide a method in the
+reverberation. We provide a method in
 :py:func:`~pyroomacoustics.experimental.rt60.measure_rt60` to measure the RT60
-of recorded or simulated RIR.
+of recorded or simulated RIRs.
 
-The method is also directly integrated in the :py:obj:`~pyroomacoustics.room.Room` object as the method :py:func:`~pyroomacoustics.room.Room.measure_rt60`.
+The method is also directly integrated in the :py:obj:`~pyroomacoustics.room.Room`
+object as :py:meth:`~pyroomacoustics.room.Room.measure_rt60`.
 
 .. code-block:: python
 
     # assuming the simulation has already been carried out
     rt60 = room.measure_rt60()
 
-    for m in room.n_mics:
-        for s in room.n_sources:
+    for m in range(room.n_mics):
+        for s in range(room.n_sources):
             print(
                 "RT60 between the {}th mic and {}th source: {:.3f} s".format(m, s, rt60[m, s])
             )
+
+You can also compute the theoretical RT60 directly from the room geometry,
+wall materials, and air absorption using
+:py:meth:`~pyroomacoustics.room.Room.rt60_theory`, which supports both
+Sabine's (``formula="sabine"``, default) and Eyring's (``formula="eyring"``)
+formulas. For rooms with multiband materials or air absorption, ``rt60_theory``
+aggregates the per-band decay times into a single broadband RT60 using the
+exact theoretical multiband Schroeder energy decay curve (``-5 dB`` to
+``-65 dB``), or returns the per-octave-band array when ``per_band=True``.
+
+.. code-block:: python
+
+    # theoretical broadband RT60 using Eyring's formula
+    rt60_eyr = room.rt60_theory(formula="eyring")
+
+    # per-octave-band theoretical RT60 (matches room.octave_bands.centers)
+    rt60_bands = room.rt60_theory(formula="eyring", per_band=True)
 
 Free-field simulation
 =====================
