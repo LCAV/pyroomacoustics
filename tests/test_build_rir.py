@@ -239,6 +239,131 @@ def test_fractional_delay(dtype, tol):
         libroom.fractional_delay(out2[0, :], delays, lut_size, n_threads)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_multiband_rir_builder_matches_single_band_and_validates(dtype):
+    """2D multi-band rir_builder matches 1D loop, single/multi-thread, and validates inputs."""
+    rng = np.random.default_rng(12)
+    fs = 16000
+    fdl = 81
+    lut_gran = 20
+    n_bands = 7
+    n_times = 5000
+
+    times = rng.uniform(0.01, 0.4, size=n_times).astype(dtype)
+    alphas = rng.standard_normal((n_bands, n_times)).astype(dtype)
+    rir_len = int(np.ceil(times.max() * fs)) + fdl + 10
+
+    rir_1d_loop = np.zeros((n_bands, rir_len), dtype=dtype)
+    for b in range(n_bands):
+        libroom.rir_builder(rir_1d_loop[b], times, alphas[b], fs, fdl, lut_gran, 4)
+
+    rir_2d_1t = np.zeros((n_bands, rir_len), dtype=dtype)
+    libroom.rir_builder(rir_2d_1t, times, alphas, fs, fdl, lut_gran, 1)
+
+    rir_2d_4t = np.zeros((n_bands, rir_len), dtype=dtype)
+    libroom.rir_builder(rir_2d_4t, times, alphas, fs, fdl, lut_gran, 4)
+
+    tol = 1e-5 if dtype == np.float32 else 1e-12
+    assert np.allclose(rir_2d_1t, rir_1d_loop, atol=tol, rtol=tol)
+    assert np.allclose(rir_2d_4t, rir_1d_loop, atol=tol, rtol=tol)
+
+    # Empty input must be a clean no-op
+    empty_t = np.zeros(0, dtype=dtype)
+    empty_a = np.zeros((n_bands, 0), dtype=dtype)
+    libroom.rir_builder(rir_2d_4t, empty_t, empty_a, fs, fdl, lut_gran, 4)
+
+    # fdl == 1 must not divide by zero or poison LUT cache with NaN
+    rir_fdl1 = np.zeros(rir_len, dtype=dtype)
+    libroom.rir_builder(rir_fdl1, times[:10], alphas[0, :10], fs, 1, 1, 1)
+    assert np.all(np.isfinite(rir_fdl1))
+
+    # Non-C-contiguous and read-only output arrays must be rejected (no silent copy loss)
+    f_order = np.asfortranarray(np.zeros((n_bands, rir_len), dtype=dtype))
+    with pytest.raises(RuntimeError):
+        libroom.rir_builder(f_order, times, alphas, fs, fdl, lut_gran, 1)
+
+    ro_out = np.zeros(rir_len, dtype=dtype)
+    ro_out.setflags(write=False)
+    with pytest.raises(RuntimeError):
+        libroom.rir_builder(ro_out, times, alphas[0], fs, fdl, lut_gran, 1)
+
+    # Invalid dtype, lut_gran=0, 2D time, and NaN time must raise RuntimeError
+    with pytest.raises(RuntimeError):
+        libroom.rir_builder(
+            np.zeros(rir_len, dtype=np.int32), times, alphas[0], fs, fdl, lut_gran, 1
+        )
+    with pytest.raises(RuntimeError):
+        libroom.rir_builder(
+            np.zeros(rir_len, dtype=dtype), times, alphas[0], fs, fdl, 0, 1
+        )
+    with pytest.raises(RuntimeError):
+        libroom.rir_builder(
+            np.zeros(rir_len, dtype=dtype),
+            times.reshape(-1, 1),
+            alphas[0],
+            fs,
+            fdl,
+            lut_gran,
+            1,
+        )
+    bad_times = times.copy()
+    bad_times[5] = np.nan
+    with pytest.raises(RuntimeError):
+        libroom.rir_builder(
+            np.zeros(rir_len, dtype=dtype), bad_times, alphas[0], fs, fdl, lut_gran, 1
+        )
+
+
+def test_fractional_delay_and_delay_sum_edge_cases():
+    """Verify fractional_delay clamping, fdl=0/1, delay_sum threading, and validation."""
+    fdl = 81
+    lut_gran = 20
+
+    # Slight overshoot above +1.0 must clamp smoothly to bin 0 (not jump to bin 1)
+    d_edge = np.array([1.0, 1.0001, -1.0, -1.0001], dtype=np.float64)
+    out = np.zeros((4, fdl), dtype=np.float64)
+    libroom.fractional_delay(out, d_edge, lut_gran, 1)
+    assert np.all(np.isfinite(out))
+    assert np.allclose(out[0], out[1], atol=1e-12)
+    assert np.allclose(out[2], out[3], atol=1e-12)
+
+    # out.shape[1] == 0 must return cleanly without unsigned underflow
+    out_empty = np.zeros((4, 0), dtype=np.float32)
+    libroom.fractional_delay(out_empty, d_edge.astype(np.float32), lut_gran, 1)
+
+    # Non-contiguous output and 2D time rejected
+    with pytest.raises(RuntimeError):
+        libroom.fractional_delay(
+            np.asfortranarray(np.zeros((4, fdl), dtype=np.float64)),
+            d_edge,
+            lut_gran,
+            1,
+        )
+    with pytest.raises(RuntimeError):
+        libroom.fractional_delay(
+            np.zeros((4, fdl), dtype=np.float64),
+            np.zeros((4, 2), dtype=np.float64),
+            lut_gran,
+            1,
+        )
+
+    # Multi-threaded delay_sum parity vs single-threaded + validation
+    rng = np.random.default_rng(19)
+    n_irs, n_taps = 4000, 32
+    irs = rng.standard_normal((n_irs, n_taps)).astype(np.float64)
+    delays = rng.integers(0, 5000, size=n_irs, dtype=np.int32)
+    out_1t = np.zeros(5000 + n_taps, dtype=np.float64)
+    out_4t = np.zeros(5000 + n_taps, dtype=np.float64)
+    libroom.delay_sum(irs, delays, out_1t, 1)
+    libroom.delay_sum(irs, delays, out_4t, 4)
+    assert np.allclose(out_1t, out_4t, atol=1e-11, rtol=1e-11)
+
+    with pytest.raises(RuntimeError):
+        libroom.delay_sum(irs, delays, out_1t[::2], 1)  # non-contiguous output
+    with pytest.raises(RuntimeError):
+        libroom.delay_sum(irs, delays, np.zeros(5000 + n_taps, dtype=np.int32), 1)
+
+
 def measure_runtime(dtype=np.float32, num_threads=4):
     n_repeat = 20
     n_img = 1000000
