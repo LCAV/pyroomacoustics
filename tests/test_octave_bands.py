@@ -93,22 +93,25 @@ def test_octave_bands_interpolation():
 def test_energy_preserving_filtering():
     fs = 16000
 
+    prev_keep_dc = pra.constants.get("octave_bands_keep_dc")
     pra.constants.set("octave_bands_keep_dc", True)
+    try:
+        octave_bands = pra.AntoniOctaveFilterBank(
+            fs=fs,
+            n_fft=pra.constants.get("octave_bands_n_fft"),
+            base_frequency=pra.constants.get("octave_bands_base_freq"),
+        )
 
-    octave_bands = pra.AntoniOctaveFilterBank(
-        fs=fs,
-        n_fft=pra.constants.get("octave_bands_n_fft"),
-        base_frequency=pra.constants.get("octave_bands_base_freq"),
-    )
+        # Reads the file containing the Eigenmike's directivity measurements
+        eigenmike = pra.MeasuredDirectivityFile("EM32_Directivity", fs=fs)
+        ir = eigenmike.impulse_responses[0, 0]
 
-    # Reads the file containing the Eigenmike's directivity measurements
-    eigenmike = pra.MeasuredDirectivityFile("EM32_Directivity", fs=fs)
-    ir = eigenmike.impulse_responses[0, 0]
+        ir_energy = np.square(ir).sum()
+        ir_energy_bands = octave_bands.energy(ir)
 
-    ir_energy = np.square(ir).sum()
-    ir_energy_bands = octave_bands.energy(ir)
-
-    assert abs(ir_energy - ir_energy_bands.sum()) < 1e-3
+        assert abs(ir_energy - ir_energy_bands.sum()) < 1e-3
+    finally:
+        pra.constants.set("octave_bands_keep_dc", prev_keep_dc)
 
 
 def test_antoni_analysis_and_combine_bands_match_wavelet():
