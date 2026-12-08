@@ -41,6 +41,7 @@ Added
 Fixed
 ~~~~~
 
+- Fixed far-field beamforming with multiple source images. Each image now uses its own direction, phase reference, and spreading distance.
 - Fix ``BlockRLS`` keeping every desired-signal sample in its internal buffer,
   which made memory grow without bound with the number of processed samples.
   ``Buffer.flush(0)`` is now a no-op instead of raising ``ValueError``.
