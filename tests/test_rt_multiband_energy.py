@@ -1,11 +1,23 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from scipy.interpolate import interp1d
 from scipy.optimize import curve_fit
 
 import pyroomacoustics as pra
+from pyroomacoustics.simulation.rt import (
+    directional_sequence,
+    interp_hist,
+    poisson_sequence,
+)
 
-pra.constants.set("octave_bands_keep_dc", True)
+
+@pytest.fixture(autouse=True)
+def _keep_dc():
+    prev = pra.constants.get("octave_bands_keep_dc")
+    pra.constants.set("octave_bands_keep_dc", True)
+    yield
+    pra.constants.set("octave_bands_keep_dc", prev)
 
 
 @pytest.fixture
@@ -150,6 +162,7 @@ def ism_to_rt_energy_ratio_db(t0, rir_rt, rir_ism, fs, hist_bin_size=0.004):
 
 def test_energy_decay_ism_vs_rt(samplerate, scene_geometry, wall_material):
     np.random.seed(42)
+    pra.random.seed(42)
 
     room_dim, source_loc, mic_loc = scene_geometry
     fs = samplerate
@@ -187,6 +200,69 @@ def test_energy_decay_ism_vs_rt(samplerate, scene_geometry, wall_material):
         assert (
             rt60_rel_error < tol
         ), f"Failed {b}th band with {rt60_rel_error=:.3} > {tol}"
+
+
+def test_interp_hist_matches_scipy_interp1d_and_edge_cases():
+    """Vectorized uniform-grid interp_hist matches scipy.interp1d and handles edge cases."""
+    rng = np.random.default_rng(3)
+    hist = rng.uniform(0.0, 1.0, size=(7, 120))
+    N = 120 * 64
+    got = interp_hist(hist, N)
+
+    pad = 32
+    t = np.linspace(pad, N - 1 - pad, hist.shape[-1])
+    f = interp1d(t, hist, axis=-1)
+    ref = np.zeros_like(got)
+    ref[..., pad:-pad] = f(np.arange(pad, N - pad))
+    ref[..., :pad] = ref[..., [pad]]
+    ref[..., -pad:] = ref[..., [-pad - 1]]
+    assert np.allclose(got, ref, atol=1e-12, rtol=1e-12)
+
+    # Edge cases: N=0, n_input=1 (float64 output), pad=0 (N == n_input), 1D input
+    empty = interp_hist(hist, 0)
+    assert empty.shape == (7, 0) and empty.dtype == np.float64
+
+    single = interp_hist(np.array([[2.5]], dtype=np.float32), 16)
+    assert single.shape == (1, 16) and single.dtype == np.float64
+    assert np.all(single == 2.5)
+
+    same_len = interp_hist(np.array([1.0, 2.0, 3.0]), 3)
+    assert np.allclose(same_len, [1.0, 2.0, 3.0])
+
+
+def test_poisson_and_directional_sequence_omni_and_ir():
+    """Vectorized poisson_sequence & directional_sequence work for omni and IR directivities."""
+    pra.random.seed(99)
+    volume = 10.0 * 7.5 * 3.5
+    duration = 1.0
+    c = 343.0
+    max_rate = 10000
+    t0, times = poisson_sequence(volume, duration, c, max_rate=max_rate)
+
+    assert times[0] == t0
+    assert times[-1] >= t0 + duration
+    assert np.all(np.diff(times) >= 0)
+
+    fs = 16000
+    hist_bin_size = 0.004
+    n_bins = int(np.ceil(duration / hist_bin_size))
+    rng = np.random.default_rng(5)
+
+    # 1-tap omni path
+    hist_omni = np.ones((1, n_bins))
+    resp_omni = np.ones((1, 1))
+    seq_omni = directional_sequence(t0, times, resp_omni, hist_omni, hist_bin_size, fs)
+    assert np.all(np.isfinite(seq_omni))
+    assert np.max(np.abs(seq_omni)) > 0
+
+    # Multi-tap directional IR path (uses libroom.delay_sum)
+    n_dirs, n_taps = 12, 32
+    hist_dir = rng.uniform(0.0, 1.0, size=(n_dirs, n_bins))
+    resp_ir = rng.standard_normal((n_dirs, n_taps))
+    seq_ir = directional_sequence(t0, times, resp_ir, hist_dir, hist_bin_size, fs)
+    assert np.all(np.isfinite(seq_ir))
+    assert seq_ir.shape[0] == int(times[-1] * fs) + n_taps + 1
+    assert np.max(np.abs(seq_ir)) > 0
 
 
 if __name__ == "__main__":

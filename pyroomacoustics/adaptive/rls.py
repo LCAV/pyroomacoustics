@@ -203,3 +203,5 @@ class BlockRLS(RLS):
 
             # Remember a few values
             self.x.flush(self.block)
+            # The desired samples of this block are consumed
+            self.d.flush(self.block)

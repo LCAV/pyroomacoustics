@@ -32,6 +32,7 @@ import math
 from typing import List
 
 import numpy as np
+from scipy import fft as sp_fft
 from scipy.fftpack import dct
 from scipy.interpolate import interp1d
 from scipy.signal import butter, fftconvolve, hilbert
@@ -358,6 +359,15 @@ class BaseOctaveFilterBank(metaclass=abc.ABCMeta):
 
         return ret
 
+    def combine_bands(self, x_bands, **kwargs):
+        """Filter each band signal ``x_bands[b]`` with band ``b`` and sum."""
+        out = np.zeros(
+            x_bands.shape[-1], dtype=np.result_type(x_bands.dtype, np.float32)
+        )
+        for b in range(x_bands.shape[0]):
+            out += self.analysis(x_bands[b], band=b, **kwargs)
+        return out
+
 
 class OctaveBandsFactory(BaseOctaveFilterBank):
     """
@@ -444,7 +454,11 @@ class OctaveBandsFactory(BaseOctaveFilterBank):
             bands = np.arange(self.n_bands)
         elif isinstance(band, int):
             bands = [band]
-        elif isinstance(band, list) and all(isinstance(b, int) for b in band):
+        elif (
+            isinstance(band, list)
+            and len(band) > 0
+            and all(isinstance(b, int) for b in band)
+        ):
             bands = band
         else:
             raise ValueError(f"band should be an int or list of int (got {band}).")
@@ -609,9 +623,11 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             fc=self.base_freq, n=n_octaves, third=third
         )
         self.n_bands = self.centers.shape[0]
+        self._window_cache = {}
+        self._window_sq_cache = {}
 
         G, *_ = self._make_window_function(self.n_fft)
-        self.filters = G.T
+        self.filters = G.T.copy()
 
     def get_bw(self, n_fft=None):
         """Returns the bandwidth of the bands"""
@@ -634,10 +650,26 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         https://github.com/pyfar/pyfar/blob/main/pyfar/dsp/filter/fractional_octaves.py#L339
         MIT License.
         """
+        cached = self._window_cache.get(n_fft)
+        if cached is None:
+            G, n_freq, k1, km, k2 = antoni_magnitude_octave_filter_response(
+                n_fft, self.centers, self.bands, self.fs, self.overlap_ratio, self.slope
+            )
+            for arr in (G, k1, km, k2):
+                arr.setflags(write=False)
+            cached = (G, n_freq, k1, km, k2)
+            self._window_cache[n_fft] = cached
+        return cached
 
-        return antoni_magnitude_octave_filter_response(
-            n_fft, self.centers, self.bands, self.fs, self.overlap_ratio, self.slope
-        )
+    def _get_window_sq(self, n_fft, dtype=np.float64):
+        key = (n_fft, np.dtype(dtype))
+        G_sq = self._window_sq_cache.get(key)
+        if G_sq is None:
+            G, *_ = self._make_window_function(n_fft)
+            G_sq = np.asarray(G * G, dtype=dtype)
+            G_sq.setflags(write=False)
+            self._window_sq_cache[key] = G_sq
+        return G_sq
 
     def wavelet_analysis(self, x, band=None, oversampling=2):
         """
@@ -666,7 +698,11 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             bands = np.arange(self.n_bands)
         elif isinstance(band, int):
             bands = [band]
-        elif isinstance(band, list) and all(isinstance(b, int) for b in band):
+        elif (
+            isinstance(band, list)
+            and len(band) > 0
+            and all(isinstance(b, int) for b in band)
+        ):
             bands = band
         else:
             raise ValueError(f"band should be an int or list of int (got {band}).")
@@ -805,15 +841,58 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         ndarray (..., n_samples, n_bands)
             The input signal filters through all the bands
         """
-
-        coeffs, parameters = self.wavelet_analysis(
-            x, band=band, oversampling=oversampling
-        )
-        output = self.wavelet_synthesis(coeffs, parameters)
-        if output.shape[-1] == 1:
-            return output[..., 0]
+        if band is None:
+            bands = None
+        elif isinstance(band, int):
+            bands = band
+        elif (
+            isinstance(band, list)
+            and len(band) > 0
+            and all(isinstance(b, int) for b in band)
+        ):
+            bands = band
         else:
-            return output
+            raise ValueError(f"band should be an int or list of int (got {band}).")
+
+        n_samples = x.shape[-1]
+        n_fft = 2 ** math.ceil(math.log2(max(2, oversampling * n_samples)))
+        fft_dtype = np.float32 if x.dtype == np.float32 else np.float64
+        X = sp_fft.rfft(x, axis=-1, n=n_fft)
+        G_sq = self._get_window_sq(n_fft, dtype=fft_dtype)
+
+        if isinstance(bands, int):
+            return sp_fft.irfft(X * G_sq[bands], axis=-1, n=n_fft)[..., :n_samples]
+
+        W = G_sq if bands is None else G_sq[bands]
+        y = sp_fft.irfft(X[..., None, :] * W, axis=-1, n=n_fft)[..., :n_samples]
+        if y.shape[-2] == 1:
+            return y[..., 0, :]
+        return np.moveaxis(y, -2, -1)
+
+    def combine_bands(self, x_bands, oversampling=2):
+        """
+        Filter each band signal ``x_bands[b]`` with band ``b`` and sum in a
+        single inverse FFT.
+
+        Parameters
+        ----------
+        x_bands: ndarray, shape (n_bands, n_samples)
+            Per-band time-domain signals.
+        oversampling: int, optional
+            Oversampling of FFT to use (default: 2).
+
+        Returns
+        -------
+        ndarray, shape (n_samples,)
+            The combined time-domain signal.
+        """
+        n_samples = x_bands.shape[-1]
+        n_fft = 2 ** math.ceil(math.log2(max(2, oversampling * n_samples)))
+        fft_dtype = np.float32 if x_bands.dtype == np.float32 else np.float64
+        X = sp_fft.rfft(x_bands, axis=-1, n=n_fft)
+        G_sq = self._get_window_sq(n_fft, dtype=fft_dtype)
+        Y = np.sum(X * G_sq, axis=0)
+        return sp_fft.irfft(Y, n=n_fft)[:n_samples]
 
     def synthesis(
         self, band_magnitudes, min_phase=False, filter_length=None, oversampling=2
@@ -1152,7 +1231,7 @@ def rt60_eyring(S, V, a, m, c):
         The estimated reverberation time (RT60)
     """
 
-    return -(24 * np.log(10) / c) * V / (S * np.log(1 - a) + 4 * m * V)
+    return -(24 * np.log(10) / c) * V / (S * np.log(1 - a) - 4 * m * V)
 
 
 def rt60_sabine(S, V, a, m, c):
