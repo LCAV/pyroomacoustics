@@ -88,6 +88,9 @@ Fixed
   (Russian-roulette) scattering in ``libroom``, eliminating the normal-focusing
   angular bias and improving RT60 accuracy and ray-tracing speed
   (`#475 <https://github.com/LCAV/pyroomacoustics/issues/475>`__).
+- The package metadata now declares the license with the SPDX expression
+  ``MIT`` (PEP 639). Previously the ``License`` field held the full text of
+  the license file.
 
 
 `0.10.1`_ - 2026-05-01
