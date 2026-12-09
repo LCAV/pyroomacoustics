@@ -145,14 +145,14 @@ def mse(x1, x2):
 # Itakura-Saito distance function
 def itakura_saito(x1, x2, sigma2_n, stft_L=128, stft_hop=128):
     P1 = np.abs(stft.analysis(x1, stft_L, stft_hop)) ** 2
-    P2 = np.abs(stft(x2, stft_L, stft_hop)) ** 2
+    P2 = np.abs(stft.analysis(x2, stft_L, stft_hop)) ** 2
+
+    if P1.shape[0] != P2.shape[0] or P1.shape[1] != P2.shape[1]:
+        raise ValueError("Error: Itakura-Saito requires both array to have same length")
 
     VAD1 = P1.mean(axis=1) > 2 * stft_L**2 * sigma2_n
     VAD2 = P2.mean(axis=1) > 2 * stft_L**2 * sigma2_n
     VAD = np.logical_or(VAD1, VAD2)
-
-    if P1.shape[0] != P2.shape[0] or P1.shape[1] != P2.shape[1]:
-        raise ValueError("Error: Itakura-Saito requires both array to have same length")
 
     R = P1[VAD, :] / P2[VAD, :]
 
@@ -216,9 +216,10 @@ def pesq(ref_file, deg_files, Fs=8000, swap=False, wb=False, bin="./bin/pesq"):
     import subprocess
 
     pipes = [
-        subprocess.Popen(args + [deg], stdout=subprocess.PIPE) for deg in deg_files
+        subprocess.Popen(args + [deg], stdout=subprocess.PIPE, text=True)
+        for deg in deg_files
     ]
-    states = np.ones(len(pipes), dtype=np.bool)
+    states = np.ones(len(pipes), dtype=bool)
 
     # Recover output as the processes finish
     while states.any():
@@ -226,7 +227,7 @@ def pesq(ref_file, deg_files, Fs=8000, swap=False, wb=False, bin="./bin/pesq"):
             if states[i] == True and p.poll() is not None:
                 states[i] = False
                 out = p.stdout.readlines()
-                last_line = out[-1][:-2]
+                last_line = out[-1].strip()
 
                 if wb is True:
                     if not last_line.startswith("P.862.2 Prediction"):
@@ -235,7 +236,9 @@ def pesq(ref_file, deg_files, Fs=8000, swap=False, wb=False, bin="./bin/pesq"):
                 else:
                     if not last_line.startswith("P.862 Prediction"):
                         raise ValueError(last_line)
-                    pesq_vals[:, i] = np.array(map(float, last_line.split()[-2:]))
+                    pesq_vals[:, i] = np.array(
+                        [float(v) for v in last_line.split()[-2:]]
+                    )
 
     return pesq_vals
 
