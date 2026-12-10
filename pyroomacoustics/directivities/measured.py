@@ -385,6 +385,10 @@ class MeasuredDirectivity(Directivity):
             # closest bin to 1 kHz, or the last bin if 1 kHz is above Nyquist
             freq_bin = min(int(round(1000.0 / self.fs * n_fft)), n_bins - 1)
         elif isinstance(freq_bin, (float, np.floating)):
+            if not np.isfinite(freq_bin) or freq_bin < 0:
+                raise ValueError(
+                    f"freq_bin should be a finite value in [0, 0.5] (got {freq_bin})."
+                )
             freq_bin = int(freq_bin * n_fft)
         elif isinstance(freq_bin, (int, np.integer)) and not isinstance(
             freq_bin, (bool, np.bool_)
