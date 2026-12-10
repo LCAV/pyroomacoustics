@@ -1133,7 +1133,7 @@ def mfcc(x, L=128, hop=64, M=14, fs=8000, fl=0.0, fh=0.5):
     """
 
     # perform STFT, X contains frames in rows
-    X = stft.analysis(x, L, hop, transform=np.fft.rfft)
+    X = stft.analysis(x, L, hop)
 
     # get and apply the mel filter bank
     # and compute log energy

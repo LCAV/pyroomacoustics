@@ -92,6 +92,9 @@ Fixed
 - The package metadata now declares the license with the SPDX expression
   ``MIT`` (PEP 639). Previously the ``License`` field held the full text of
   the license file.
+- ``mfcc`` no longer raises ``TypeError: analysis() got an unexpected keyword
+  argument 'transform'``. It passed a leftover ``transform`` argument from the
+  removed ``pyroomacoustics.stft`` module to ``transform.stft.analysis``.
 
 
 `0.10.1`_ - 2026-05-01
