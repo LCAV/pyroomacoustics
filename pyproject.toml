@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61", "setuptools-scm>=8", "wheel", "numpy>=1.21", "Cython", "cmake"]
+requires = ["setuptools>=77.0.3", "setuptools-scm>=8", "wheel", "numpy>=1.21", "Cython", "cmake"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -12,7 +12,8 @@ authors = [
 maintainers = [
     { name = "Robin Scheibler" }
 ]
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["room", "acoustics", "signal processing", "doa", "beamforming", "adaptive"]
 classifiers = [
     "Development Status :: 4 - Beta",
