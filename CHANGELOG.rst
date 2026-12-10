@@ -88,6 +88,9 @@ Fixed
   (Russian-roulette) scattering in ``libroom``, eliminating the normal-focusing
   angular bias and improving RT60 accuracy and ray-tracing speed
   (`#475 <https://github.com/LCAV/pyroomacoustics/issues/475>`__).
+- ``mfcc`` no longer raises ``TypeError: analysis() got an unexpected keyword
+  argument 'transform'``. It passed a leftover ``transform`` argument from the
+  removed ``pyroomacoustics.stft`` module to ``transform.stft.analysis``.
 
 
 `0.10.1`_ - 2026-05-01
