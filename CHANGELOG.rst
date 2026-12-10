@@ -61,6 +61,7 @@ Fixed
 - Use the selected resampling backend when microphones record at a different sampling rate.
 - `spiral_2D_array` now correctly uses the ``center`` parameter. Previously, it always returned the array at the origin. (`#413 <https://github.com/LCAV/pyroomacoustics/issues/413>`_).
 - ``to_float32`` no longer produces ``nan``/``inf`` for unsigned-integer input (e.g. 8-bit WAV read as ``uint8``). Unsigned PCM is now centered and scaled correctly instead of dividing by zero.
+- ``Room.plot`` no longer fails with ``AttributeError`` when a source or microphone has a measured (SOFA) directivity. ``MeasuredDirectivity`` now has a ``plot_response`` method like the analytic directivities, drawing the normalized magnitude at one frequency bin (1 kHz by default). (`#391 <https://github.com/LCAV/pyroomacoustics/issues/391>`_).
 - Corrected the speaker metadata in the CMU ARCTIC dataset to match the official festvox listing: ``fem`` accent is now ``German`` (was ``Irish``), ``rxr`` accent is now ``Israeli`` (was ``Dutch``), and ``slp`` sex is now ``male`` (was ``female``). (`#359 <https://github.com/LCAV/pyroomacoustics/issues/359>`_).
 - The iterative Wiener filter (``denoise.iterative_wiener``) no longer scales its output down by ``sqrt(frame_len)``. The enhanced signal now keeps the same amplitude as the input. (`#420 <https://github.com/LCAV/pyroomacoustics/issues/420>`_).
 - ``CardioidFamily.get_azimuth`` and ``CardioidFamily.get_colatitude`` no longer raise ``TypeError`` (the ``degrees`` flag was passed twice to ``DirectionVector``). This also fixes the title of ``CardioidFamily.plot``.
@@ -88,6 +89,9 @@ Fixed
   (Russian-roulette) scattering in ``libroom``, eliminating the normal-focusing
   angular bias and improving RT60 accuracy and ray-tracing speed
   (`#475 <https://github.com/LCAV/pyroomacoustics/issues/475>`__).
+- The package metadata now declares the license with the SPDX expression
+  ``MIT`` (PEP 639). Previously the ``License`` field held the full text of
+  the license file.
 - ``mfcc`` no longer raises ``TypeError: analysis() got an unexpected keyword
   argument 'transform'``. It passed a leftover ``transform`` argument from the
   removed ``pyroomacoustics.stft`` module to ``transform.stft.analysis``.
