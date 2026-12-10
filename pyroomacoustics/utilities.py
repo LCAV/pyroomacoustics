@@ -89,7 +89,9 @@ def create_noisy_signal(signal_fp, snr, noise_fp=None, offset=None):
     numpy array
         Noisy signal with specified SNR, between [-1,1] and zero mean.
     numpy array
-        Clean signal, untouched from WAV file.
+        Clean signal from the WAV file, scaled like the noisy signal. With
+        ``offset``, it is preceded by ``offset`` seconds of zeros so that it
+        is aligned with the noisy signal.
     numpy array
         Added noise such that specified SNR is met.
     int
@@ -133,6 +135,11 @@ def create_noisy_signal(signal_fp, snr, noise_fp=None, offset=None):
     noise_level = rms(noise[offset_samp:])
     noise_fact = signal_level / noise_level * 10 ** (-snr / 20)
     noise_weighted = noise * noise_fact
+
+    # delay the signal by the offset, the noise covers the whole output
+    clean_signal = np.pad(
+        clean_signal, [(offset_samp, 0)] + [(0, 0)] * (clean_signal.ndim - 1)
+    )
 
     # add signal and noise
     noisy_signal = clean_signal + noise_weighted
@@ -376,7 +383,7 @@ def time_dB(signal, Fs, bits=16):
     yticks[:n] = lsb - 1 + np.arange(0, n * div, div)
     yticks[n:] = -lsb + 1 - np.arange((n - 1) * div, -1, -div)
     yticklabels = np.zeros(2 * n)
-    yticklabels = range(0, -n * div, -div) + range(-(n - 1) * div, 1, div)
+    yticklabels = list(range(0, -n * div, -div)) + list(range(-(n - 1) * div, 1, div))
     plt.setp(plt.gca(), "yticks", yticks)
     plt.setp(plt.gca(), "yticklabels", yticklabels)
 

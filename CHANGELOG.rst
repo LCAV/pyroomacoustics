@@ -95,6 +95,12 @@ Fixed
 - ``mfcc`` no longer raises ``TypeError: analysis() got an unexpected keyword
   argument 'transform'``. It passed a leftover ``transform`` argument from the
   removed ``pyroomacoustics.stft`` module to ``transform.stft.analysis``.
+- ``create_noisy_signal`` no longer raises ``ValueError: operands could not be
+  broadcast together`` when ``offset`` is given. The clean signal is now
+  delayed by ``offset`` before the noise is added, so the noisy signal, the
+  clean signal and the noise have the same length.
+- ``time_dB`` no longer raises ``TypeError: unsupported operand type(s) for +:
+  'range' and 'range'`` when it builds the y-axis tick labels.
 
 
 `0.10.1`_ - 2026-05-01
