@@ -11,7 +11,14 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
-Nothing yet.
+Deprecated
+~~~~~~~~~~
+
+- 2D room simulation is now deprecated and emits a ``DeprecationWarning``
+  (when creating 2D ``ShoeBox`` / ``AnechoicRoom`` instances or running 2D
+  simulations on ``Room`` / ``Room.from_corners``). 3D extrusion via
+  ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
+  room simulation will be removed in a future release.
 
 
 `0.11.0`_ - 2026-12-12
