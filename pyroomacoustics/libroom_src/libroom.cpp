@@ -42,6 +42,7 @@
 #include "random.hpp"
 #include "rir_builder.hpp"
 #include "room.hpp"
+#include "scene_geometry.hpp"
 #include "wall.hpp"
 
 namespace py = pybind11;
@@ -362,4 +363,82 @@ PYBIND11_MODULE(libroom, m) {
 
   m.def("triangulate_walls", &triangulate_walls,
         "Triangulates a set of walls into a mesh");
+
+  // Stateless 3D simulation engine types
+  py::class_<MicSpec3D>(m, "MicSpec3D")
+      .def(py::init<const Vectorf<3> &>(), py::arg("loc"))
+      .def(py::init<const Vectorf<3> &, const MatrixXf &>(), py::arg("loc"),
+           py::arg("directions"))
+      .def_readonly("loc", &MicSpec3D::loc)
+      .def_readonly("n_dirs", &MicSpec3D::n_dirs);
+
+  py::class_<RTParams>(m, "RTParams")
+      .def(py::init<float, float, float, float, float, bool, int>(),
+           py::arg("sound_speed") = 343.f, py::arg("energy_thres") = 1e-7f,
+           py::arg("time_thres") = 10.f, py::arg("receiver_radius") = 0.5f,
+           py::arg("hist_bin_size") = 0.004f, py::arg("is_hybrid_sim") = true,
+           py::arg("ism_order") = 0)
+      .def_readwrite("sound_speed", &RTParams::sound_speed)
+      .def_readwrite("energy_thres", &RTParams::energy_thres)
+      .def_readwrite("time_thres", &RTParams::time_thres)
+      .def_readwrite("receiver_radius", &RTParams::receiver_radius)
+      .def_readwrite("hist_bin_size", &RTParams::hist_bin_size)
+      .def_readwrite("is_hybrid_sim", &RTParams::is_hybrid_sim)
+      .def_readwrite("ism_order", &RTParams::ism_order);
+
+  py::class_<ISMResult>(m, "ISMResult")
+      .def_readonly("n_images", &ISMResult::n_images)
+      .def_readonly("images", &ISMResult::images)
+      .def_readonly("orders", &ISMResult::orders)
+      .def_readonly("orders_xyz", &ISMResult::orders_xyz)
+      .def_readonly("gen_walls", &ISMResult::gen_walls)
+      .def_readonly("attenuations", &ISMResult::attenuations)
+      .def_readonly("visible_mics", &ISMResult::visible_mics)
+      .def_readonly("source_directions", &ISMResult::source_directions);
+
+  py::class_<RTResult>(m, "RTResult")
+      .def_readonly("histograms", &RTResult::histograms);
+
+  py::class_<Geometry>(m, "Geometry")
+      .def(py::init<const std::vector<Wall<3>> &, const std::vector<int> &>(),
+           py::arg("walls"), py::arg("obstructing_walls") = std::vector<int>{})
+      .def(py::init<const Vectorf<3> &,
+                    const Eigen::Array<float, Eigen::Dynamic, 6> &,
+                    const Eigen::Array<float, Eigen::Dynamic, 6> &>(),
+           py::arg("room_size"), py::arg("absorption"), py::arg("scattering"))
+      .def_property_readonly_static("dim", [](py::object) { return 3; })
+      .def_property_readonly("walls", &Geometry::walls)
+      .def_property_readonly("obstructing_walls", &Geometry::obstructing_walls)
+      .def_property_readonly("is_shoebox", &Geometry::is_shoebox)
+      .def_property_readonly("shoebox_size", &Geometry::shoebox_size)
+      .def_property_readonly("n_bands", &Geometry::n_bands)
+      .def_property_readonly("max_dist", &Geometry::max_dist)
+      .def_property_readonly("bbox_min", &Geometry::bbox_min)
+      .def_property_readonly("bbox_max", &Geometry::bbox_max)
+      .def("contains", &Geometry::contains, py::arg("point"),
+           py::arg("include_borders") = true,
+           py::call_guard<py::gil_scoped_release>())
+      .def("image_source_model", &Geometry::image_source_model,
+           py::arg("source"), py::arg("mic_locs"), py::arg("max_order"),
+           py::arg("is_hybrid_sim") = false,
+           py::call_guard<py::gil_scoped_release>())
+      .def(
+          "ray_tracing",
+          static_cast<RTResult (Geometry::*)(
+              const Vectorf<3> &, const std::vector<MicSpec3D> &,
+              const Eigen::Matrix<float, Eigen::Dynamic, 3> &,
+              const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic> &,
+              const RTParams &, size_t, std::uint64_t) const>(
+              &Geometry::ray_tracing),
+          py::arg("source_pos"), py::arg("mics"), py::arg("unit_vectors"),
+          py::arg("energies"), py::arg("params"), py::arg("num_threads") = 1,
+          py::arg("seed") = 0, py::call_guard<py::gil_scoped_release>())
+      .def("ray_tracing",
+           static_cast<RTResult (Geometry::*)(
+               const Vectorf<3> &, const std::vector<MicSpec3D> &, size_t,
+               const RTParams &, size_t, std::uint64_t) const>(
+               &Geometry::ray_tracing),
+           py::arg("source_pos"), py::arg("mics"), py::arg("n_rays"),
+           py::arg("params"), py::arg("num_threads") = 1, py::arg("seed") = 0,
+           py::call_guard<py::gil_scoped_release>());
 }

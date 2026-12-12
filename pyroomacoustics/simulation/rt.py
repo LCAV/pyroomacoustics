@@ -36,7 +36,7 @@ from .. import libroom, random
 from ..parameters import constants
 
 
-def poisson_sequence(volume, duration, c, max_rate=10000, t0=None):
+def poisson_sequence(volume, duration, c, max_rate=10000, t0=None, rng=None):
     """
     Generate an inhomogeneous Poisson pulse sequence with rate
     ``lambda(t) = min(4 * pi * c**3 / volume * t**2, max_rate)`` on
@@ -55,6 +55,8 @@ def poisson_sequence(volume, duration, c, max_rate=10000, t0=None):
     t0: float, optional
         Start time of the sequence in seconds. If ``None``, defaults to the
         mean time of the first reflection ``(2 * ln(2) / fpcv)**(1/3)``.
+    rng: numpy.random.Generator, optional
+        Random number generator. Defaults to the package-wide RNG when ``None``.
 
     Returns
     -------
@@ -71,7 +73,8 @@ def poisson_sequence(volume, duration, c, max_rate=10000, t0=None):
            vol. 26, no. 3, pp. 403-413, 1979.
     """
     # Get the random number generator.
-    rng = random.get_rng()
+    if rng is None:
+        rng = random.get_rng()
 
     # repeated constant: 4 * pi * c^3 / V
     fpcv = 4.0 * math.pi * (c**3) / volume
@@ -132,9 +135,10 @@ def poisson_sequence(volume, duration, c, max_rate=10000, t0=None):
     return t0, np.concatenate(chunks)
 
 
-def binary_sequence(times, fs):
+def binary_sequence(times, fs, rng=None):
     # Get the random number generator.
-    rng = random.get_rng()
+    if rng is None:
+        rng = random.get_rng()
 
     indices = (times * fs).astype(np.int64)
     seq = np.zeros(indices[-1] + 1)
@@ -143,7 +147,9 @@ def binary_sequence(times, fs):
     return seq
 
 
-def directional_sequence(t0, times, response, hist, hist_bin_size, fs):
+def directional_sequence(
+    t0, times, response, hist, hist_bin_size, fs, rng=None, num_threads=None
+):
     """
     This method construct a sequence of delta, possibly convolved with directional
     impulse response according to the directional energy distribution given by ``hist``.
@@ -170,11 +176,13 @@ def directional_sequence(t0, times, response, hist, hist_bin_size, fs):
     auralization of interactive virtual environments," Section 5.3.4, "Binaural
     Room Impulse Response".
     """
-    rng = random.get_rng()
+    if rng is None:
+        rng = random.get_rng()
+    n_threads = constants.get("num_threads") if num_threads is None else num_threads
 
     # Compute the delta binary sequency first to compute local energy average
     # for each sequence bin.
-    seq_bp = binary_sequence(times, fs)
+    seq_bp = binary_sequence(times, fs, rng=rng)
     seq_power = seq_rolling_power(seq_bp, int(hist_bin_size * fs), filter_length_mult=2)
     nonzero = seq_power > 1e-10
     seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
@@ -228,7 +236,7 @@ def directional_sequence(t0, times, response, hist, hist_bin_size, fs):
             weighted_irs,
             indices.astype(np.int32),
             seq,
-            constants.get("num_threads"),
+            n_threads,
         )
 
     return seq
@@ -310,6 +318,8 @@ def compute_rt_rir(
     fs,
     octave_bands,
     air_abs_coeffs=None,
+    rng=None,
+    num_threads=None,
 ):
 
     # Get the maximum length from the histograms Sum vertically across octave
@@ -364,9 +374,16 @@ def compute_rt_rir(
             )
 
     # This is the random sequence for the tail generation.
-    t0, delta_times = poisson_sequence(volume_room, N / fs, c, t0=t0)
+    t0, delta_times = poisson_sequence(volume_room, N / fs, c, t0=t0, rng=rng)
     seq = directional_sequence(
-        t0, delta_times, response, hist_directions, hist_bin_size, fs
+        t0,
+        delta_times,
+        response,
+        hist_directions,
+        hist_bin_size,
+        fs,
+        rng=rng,
+        num_threads=num_threads,
     )
     # Limit the length of the sequence to what is covered by the histogram.
     seq = seq[:N]

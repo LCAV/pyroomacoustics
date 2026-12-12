@@ -125,7 +125,7 @@ import warnings
 
 from . import adaptive, bss, datasets, denoise, doa, experimental
 from . import libroom as libroom
-from . import phase, random, transform
+from . import phase, random, simulation, transform
 from .acoustics import *
 from .beamforming import *
 from .directivities import *
@@ -135,6 +135,23 @@ from .parameters import *
 from .random import get_rng, seed
 from .recognition import *
 from .room import *
+from .simulation import (
+    AnechoicGeometry,
+    ISMConfig,
+    ISMPaths,
+    Medium,
+    Microphone,
+    RayTracingConfig,
+    RIRConfig,
+    RIRResult,
+    RoomGeometry,
+    ShoeBoxGeometry,
+    Simulator,
+    Source,
+    compute_rir,
+    plot_rir,
+    plot_scene,
+)
 from .soundsource import *
 from .sync import *
 from .utilities import *

@@ -11,6 +11,28 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
+Added
+~~~~~
+
+- New stateless, thread-safe 3D simulation API in ``pyroomacoustics.simulation``
+  (re-exported at top-level ``pyroomacoustics``), separating pure room geometry
+  (``RoomGeometry``, ``ShoeBoxGeometry``, ``AnechoicGeometry``), acoustic
+  medium (``Medium``), signal-free transducers (``Source``, ``Microphone``),
+  typed configuration dataclasses (``ISMConfig``, ``RayTracingConfig``,
+  ``RIRConfig``), reusable compiled ``Simulator`` (plus one-line
+  ``compute_rir`` shortcut), signal-independent ``RIRResult`` (with
+  ``.render(...)``, ``.measure_rt60(...)``, ``.to_jagged()``, and
+  ``return_components`` / ``return_paths``), and ``plot_scene`` (``3d`` and
+  ``top`` views) / ``plot_rir``. Uses canonical row-major ``(N, 3)`` arrays
+  and zero global state (no reads from ``constants`` or global ``random``).
+- New immutable, thread-safe 3D C++ ``libroom.Geometry`` (with ``MicSpec3D``,
+  ``RTParams``, ``ISMResult``, and ``RTResult``) providing strictly ``const``
+  ``contains``, ``image_source_model``, and deterministically seeded chunked
+  multi-threaded ``ray_tracing``.
+- Added ``Room.to_geometry()``, ``Room.to_simulator()``, and
+  ``Room.to_rir_result()`` bridge methods for 3D legacy rooms, and unified
+  ``Room.simulate()`` rendering through ``RIRResult.render()``.
+
 Deprecated
 ~~~~~~~~~~
 

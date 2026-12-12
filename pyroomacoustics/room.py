@@ -754,7 +754,20 @@ from .doa import fibonacci_spherical_sampling
 from .experimental import measure_rt60
 from .libroom import Wall, Wall2D
 from .parameters import Material, Physics, constants, eps, make_materials
-from .simulation import compute_ism_rir, compute_rt_rir
+from .simulation import (
+    AnechoicGeometry,
+    ISMConfig,
+    Medium,
+    RayTracingConfig,
+    RIRConfig,
+    RIRResult,
+    RoomGeometry,
+    ShoeBoxGeometry,
+    Simulator,
+    compute_ism_rir,
+    compute_rt_rir,
+)
+from .simulation.simulator import _pack_rirs
 from .soundsource import SoundSource
 from .utilities import design_highpass_filter_sos
 
@@ -2602,9 +2615,6 @@ class Room(object):
             Depends on the value of ``return_premix`` option
         """
 
-        # import batched FFT routine
-        from scipy import fft as sp_fft
-
         self._warn_2d_deprecated(stacklevel=3)
 
         # Throw an error if we are missing some hardware in the room
@@ -2617,95 +2627,113 @@ class Room(object):
         if self.rir is None or len(self.rir) == 0 or recompute_rir:
             self.compute_rir()
 
-        # number of mics and sources
-        M = self.mic_array.M
         S = len(self.sources)
-
-        # compute the maximum signal length
-        from itertools import product
-
-        max_len_rir = np.array(
-            [len(self.rir[i][j]) for i, j in product(range(M), range(S))]
-        ).max()
-        f = lambda i: len(self.sources[i].signal) + np.floor(
-            self.sources[i].delay * self.fs
+        result = self.to_rir_result()
+        signals, premix_signals = result.render(
+            [src.signal for src in self.sources],
+            delays=[src.delay for src in self.sources],
+            snr=snr,
+            sigma2_awgn=self.sigma2_awgn,
+            ref_mic=reference_mic,
+            callback_mix=callback_mix,
+            callback_mix_kwargs=callback_mix_kwargs,
+            return_premix=True,
+            seed=random.get_rng(),
         )
-        max_sig_len = np.array([f(i) for i in range(S)]).max()
-        L = int(max_len_rir) + int(max_sig_len) - 1
-        if L % 2 == 1:
-            L += 1
-
-        # the array that will receive all the signals
-        premix_signals = np.zeros((S, M, L))
-
-        # compute the signal at every microphone in the array, batching all M
-        # microphones per source so rfft(sig) is computed only once per source
-        for s in range(S):
-            sig = self.sources[s].signal
-            if sig is None:
-                continue
-            sig_arr = np.asarray(sig)
-            sig_len = sig_arr.shape[0]
-            if sig_len == 0:
-                continue
-            d = int(np.floor(self.sources[s].delay * self.fs))
-            rirs_s = [self.rir[m][s] for m in range(M)]
-            max_h_len = max(len(h) for h in rirs_s)
-            if max_h_len == 0:
-                continue
-            conv_len = sig_len + max_h_len - 1
-            fshape = sp_fft.next_fast_len(conv_len, real=True)
-
-            conv_dtype = np.result_type(
-                sig_arr.dtype, *(h.dtype for h in rirs_s), np.float32
-            )
-            sig_f = sp_fft.rfft(np.asarray(sig_arr, dtype=conv_dtype), n=fshape)
-
-            # Chunk microphones to cap temporary FFT memory (~64 MB) on large arrays.
-            bytes_per_mic = fshape * np.dtype(conv_dtype).itemsize * 2
-            chunk_m = max(1, (64 * 1024 * 1024) // max(1, bytes_per_mic))
-            for m0 in range(0, M, chunk_m):
-                m1 = min(m0 + chunk_m, M)
-                h_mat = np.zeros((m1 - m0, max_h_len), dtype=conv_dtype)
-                for j, m in enumerate(range(m0, m1)):
-                    h = rirs_s[m]
-                    h_mat[j, : len(h)] = h
-
-                h_f = sp_fft.rfft(h_mat, n=fshape, axis=-1)
-                h_f *= sig_f
-                conv = sp_fft.irfft(h_f, n=fshape, axis=-1, overwrite_x=True)
-
-                for j, m in enumerate(range(m0, m1)):
-                    out_len = sig_len + len(rirs_s[m]) - 1
-                    premix_signals[s, m, d : d + out_len] += conv[j, :out_len]
 
         if callback_mix is not None:
-            # Execute user provided callback
-            signals = callback_mix(premix_signals, **callback_mix_kwargs)
             self.sigma2_awgn = None
-
         elif snr is not None:
-            # Normalize all signals so that
-            denom = np.std(premix_signals[:, reference_mic, :], axis=1)
-            premix_signals /= denom[:, None, None]
-            signals = np.sum(premix_signals, axis=0)
-
-            # Compute the variance of the microphone noise
             self.sigma2_awgn = 10 ** (-snr / 10) * S
-
-        else:
-            signals = np.sum(premix_signals, axis=0)
-
-        # add white gaussian noise if necessary
-        if self.sigma2_awgn is not None:
-            rng = random.get_rng()
-            signals += rng.normal(0.0, np.sqrt(self.sigma2_awgn), size=signals.shape)
 
         # record the signals in the microphones
         self.mic_array.record(signals, self.fs)
 
         if return_premix:
             return premix_signals
+
+    def to_geometry(self):
+        """
+        Convert this 3D ``Room`` into an immutable :py:class:`RoomGeometry`.
+
+        Raises
+        ------
+        ValueError
+            If the room is 2D (the stateless API is 3D-only).
+        """
+        if self.dim != 3:
+            raise ValueError("RoomGeometry is 3D-only; cannot convert a 2D Room.")
+        return RoomGeometry.from_walls(
+            self.walls,
+            center_freqs=(self.octave_bands.centers if self.is_multi_band else None),
+        )
+
+    def to_simulator(self):
+        """
+        Build an equivalent stateless :py:class:`Simulator` from this 3D ``Room``,
+        capturing current ``pyroomacoustics.constants`` at the facade boundary.
+        """
+        geo = self.to_geometry()
+        air_abs = self._air_absorption if self._air_absorption is not None else False
+        medium = Medium(
+            c=self.c,
+            air_absorption=air_abs,
+            air_absorption_center_freqs=(
+                self.octave_bands.centers if self._air_absorption is not None else None
+            ),
+        )
+        ism_cfg = (
+            ISMConfig(
+                max_order=self.max_order,
+                use_rand_ism=self.simulator_state["random_ism_needed"],
+                max_rand_disp=self.max_rand_disp,
+            )
+            if self.simulator_state["ism_needed"]
+            else None
+        )
+        rt_cfg = (
+            RayTracingConfig(
+                n_rays=self.rt_args["n_rays"],
+                receiver_radius=self.rt_args["receiver_radius"],
+                energy_thres=self.rt_args["energy_thres"],
+                time_thres=self.rt_args["time_thres"],
+                hist_bin_size=self.rt_args["hist_bin_size"],
+                receiver_n_directions=self.rt_args["receiver_n_directions"],
+            )
+            if self.simulator_state["rt_needed"]
+            else None
+        )
+        rir_cfg = RIRConfig(
+            min_phase=self.min_phase,
+            frac_delay_length=constants.get("frac_delay_length"),
+            sinc_lut_granularity=constants.get("sinc_lut_granularity"),
+            hpf_enable=constants.get("rir_hpf_enable"),
+            hpf_fc=constants.get("rir_hpf_fc"),
+            hpf_kwargs=constants.get("rir_hpf_kwargs"),
+            octave_bands_base_freq=constants.get("octave_bands_base_freq"),
+            octave_bands_n_fft=constants.get("octave_bands_n_fft"),
+        )
+        return Simulator(
+            geo,
+            fs=self.fs,
+            medium=medium,
+            ism=ism_cfg,
+            rt=rt_cfg,
+            rir=rir_cfg,
+            num_threads=constants.get("num_threads"),
+        )
+
+    def to_rir_result(self):
+        """
+        Wrap the computed ``self.rir`` list-of-lists in a :py:class:`RIRResult`.
+        """
+        if self.rir is None or len(self.rir) == 0:
+            raise ValueError(
+                "RIRs have not been computed yet; call compute_rir() first."
+            )
+        rirs, lengths = _pack_rirs(self.rir)
+        delays = np.array([s.delay for s in self.sources], dtype=np.float64)
+        return RIRResult(rirs=rirs, lengths=lengths, fs=self.fs, source_delays=delays)
 
     def direct_snr(self, x, source=0):
         """Computes the direct Signal-to-Noise Ratio"""
@@ -3236,6 +3264,34 @@ class ShoeBox(Room):
         pos = np.array(pos)
         return np.all(pos >= 0) and np.all(pos <= self.shoebox_dim)
 
+    def to_geometry(self):
+        """Convert this 3D ``ShoeBox`` into an immutable :py:class:`ShoeBoxGeometry`."""
+        if self.dim != 3:
+            raise ValueError("ShoeBoxGeometry is 3D-only; cannot convert a 2D ShoeBox.")
+        center_freqs = self.octave_bands.centers if self.is_multi_band else None
+        mats = {}
+        for name in self.wall_names:
+            w = self.get_wall_by_name(name)
+            abs_arr = np.asarray(w.absorption, dtype=np.float64)
+            scat_arr = np.asarray(w.scatter, dtype=np.float64)
+            if abs_arr.size == 1 and scat_arr.size == 1:
+                mats[name] = Material(
+                    energy_absorption=float(abs_arr.item()),
+                    scattering=float(scat_arr.item()),
+                )
+            else:
+                mats[name] = Material(
+                    energy_absorption={
+                        "coeffs": abs_arr.tolist(),
+                        "center_freqs": list(center_freqs),
+                    },
+                    scattering={
+                        "coeffs": scat_arr.tolist(),
+                        "center_freqs": list(center_freqs),
+                    },
+                )
+        return ShoeBoxGeometry(self.shoebox_dim, materials=mats)
+
 
 class AnechoicRoom(ShoeBox):
     """
@@ -3324,6 +3380,14 @@ class AnechoicRoom(ShoeBox):
         """Overloaded function to eliminate testing if objects are inside "room"."""
         # always return True because we want the walls to have no effect.
         return True
+
+    def to_geometry(self):
+        """Convert this 3D ``AnechoicRoom`` into an immutable :py:class:`AnechoicGeometry`."""
+        if self.dim != 3:
+            raise ValueError(
+                "AnechoicGeometry is 3D-only; cannot convert a 2D AnechoicRoom."
+            )
+        return AnechoicGeometry()
 
     def get_bbox(self):
         """Returns a bounding box for the mics and sources, for plotting."""
