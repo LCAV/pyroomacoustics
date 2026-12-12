@@ -1167,9 +1167,7 @@ class Beamformer(MicrophoneArray):
         self, source, interferer=None, R_n=None, ff=False, attn=True
     ):
         if source.images.shape[1] == 1:
-            self.rake_max_sinr_weights(
-                source.images, interferer.images, R_n=R_n, ff=ff, attn=attn
-            )
+            self.rake_max_sinr_weights(source, interferer, R_n=R_n, ff=ff, attn=attn)
             return
 
         if R_n is None:
@@ -1191,12 +1189,11 @@ class Beamformer(MicrophoneArray):
 
             R_nq = R_n + sumcols(A_bad).dot(H(sumcols(A_bad)))
 
-            C = np.linalg.cholesky(R_nq)
-            l, v = np.linalg.eig(
-                mdot(np.linalg.inv(C), A_good, H(A_good), H(np.linalg.inv(C)))
-            )
+            # the UDR is maximized by the generalized eigenvector with the
+            # largest eigenvalue (eigh sorts them in ascending order)
+            _, v = la.eigh(mdot(A_good, H(A_good)), R_nq)
 
-            self.weights[:, i] = np.linalg.inv(H(C)).dot(v[:, 0])
+            self.weights[:, i] = v[:, -1]
 
     def rake_max_udr_filters(
         self, source, interferer=None, R_n=None, delay=0.03, epsilon=5e-3
@@ -1352,7 +1349,7 @@ class Beamformer(MicrophoneArray):
             epsilon=epsilon,
             unit_damping=True,
         )
-        L = H.shape[1] / 2
+        L = H.shape[1] // 2
 
         # We first assume the sample are uncorrelated
         K_s = np.dot(H[:, :L], H[:, :L].T)
@@ -1390,7 +1387,7 @@ class Beamformer(MicrophoneArray):
             epsilon=epsilon,
             unit_damping=True,
         )
-        L = H.shape[1] / 2
+        L = H.shape[1] // 2
 
         # We first assume the sample are uncorrelated
         K_nq = np.dot(H[:, L:], H[:, L:].T) + R_n
@@ -1478,12 +1475,12 @@ class Beamformer(MicrophoneArray):
         # adjust timing
         s_time -= t_min - offset
         i_time -= t_min - offset
-        Lh = np.ceil((t_max - t_min + 2 * offset) * float(self.fs))
+        Lh = int(np.ceil((t_max - t_min + 2 * offset) * float(self.fs)))
 
         # the channel matrix
         K = sources.images.shape[1]
         Lg = self.Lg
-        off = (Lg - Lh) / 2
+        off = (Lg - Lh) // 2
         L = self.Lg + Lh - 1
 
         H = np.zeros((Lg * self.M, 2 * L))

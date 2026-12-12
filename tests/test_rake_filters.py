@@ -77,6 +77,88 @@ def test_perceptual_filters():
     )
 
 
+def test_max_sinr_filters():
+    sinr = bf.rake_max_sinr_filters(
+        room.sources[0][:4], room.sources[1][:4], Rn.copy(), epsilon=1e-2
+    )
+    assert bf.filters.shape == (bf.M, bf.Lg)
+    assert np.isfinite(sinr) and sinr > 0
+
+
+def test_distortionless_filters():
+    bf.rake_distortionless_filters(
+        room.sources[0][:4],
+        room.sources[1][:4],
+        Rn.copy(),
+        delay=0.004,
+        epsilon=1e-2,
+    )
+    H = pra.soundsource.build_rir_matrix(
+        bf.R,
+        (room.sources[0][:4], room.sources[1][:4]),
+        bf.Lg,
+        bf.fs,
+        epsilon=1e-2,
+        unit_damping=True,
+    )
+    L = H.shape[1] // 2
+    response = bf.filters.reshape(-1) @ H[:, :L]
+    expected = np.zeros(L)
+    expected[int(0.004 * bf.fs)] = 1.0
+    np.testing.assert_allclose(response, expected, atol=1e-6)
+
+
+def test_one_forcing_filters():
+    array = pra.Beamformer(pra.circular_2D_array([2.5, 3], 4, 0.0, 0.15), 16000, Lg=400)
+    room.mic_array = array
+    room.image_source_model()
+    try:
+        sinr = array.rake_one_forcing_filters(
+            room.sources[0], room.sources[1], np.eye(4 * 400) * 1e-5, epsilon=1e-2
+        )
+    finally:
+        room.mic_array = bf
+        room.image_source_model()
+    assert array.filters.shape == (4, 400)
+    assert np.isfinite(sinr).all()
+
+
+def _check_max_udr(array, source, interferer, R_n):
+    import scipy.linalg as la
+
+    array.rake_max_udr_weights(source, interferer, R_n=R_n)
+
+    for i, f in enumerate(array.frequencies[1:], start=1):
+        A_good = array.steering_vector_2D_from_point(f, source.images)
+        a_bad = array.steering_vector_2D_from_point(f, interferer.images).sum(
+            axis=1, keepdims=True
+        )
+        R_nq = R_n + a_bad @ a_bad.conj().T
+        w = array.weights[:, i]
+        udr = np.real(w.conj() @ A_good @ A_good.conj().T @ w) / np.real(
+            w.conj() @ R_nq @ w
+        )
+        udr_max = la.eigh(A_good @ A_good.conj().T, R_nq, eigvals_only=True)[-1]
+        np.testing.assert_allclose(udr, udr_max, rtol=1e-6)
+
+
+@pytest.mark.parametrize("direct_only", [True, False])
+def test_rake_max_udr_weights(direct_only):
+    # the direct path only, or the direct path and all first order images
+    source = room.sources[0][0:1] if direct_only else room.sources[0]
+    _check_max_udr(bf, source, room.sources[1], np.eye(bf.M) * 1e-3)
+
+
+def test_rake_max_udr_weights_more_images_than_mics():
+    room2 = pra.ShoeBox([5, 7], fs=16000, max_order=2)
+    room2.add_source([2, 1.5])
+    room2.add_source([3.1, 5.2])
+    array = pra.Beamformer(pra.circular_2D_array([2.5, 3], 4, 0.1, 0.1), 16000, N=128)
+    room2.add_microphone_array(array)
+    room2.image_source_model()
+    _check_max_udr(array, room2.sources[0], room2.sources[1], np.eye(4) * 1e-4)
+
+
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
 

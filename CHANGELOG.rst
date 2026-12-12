@@ -20,6 +20,18 @@ Deprecated
   ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
   room simulation will be removed in a future release.
 
+Bugfix
+~~~~~~
+
+- ``Beamformer.rake_max_udr_weights`` now picks the generalized eigenvector
+  with the largest eigenvalue (``np.linalg.eig`` does not sort eigenvalues, so
+  some frequency bins got a near-minimal UDR), and no longer raises an error
+  when the source has a single image.
+- Fixed ``TypeError`` crashes from float slice indices in
+  ``Beamformer.rake_max_sinr_filters``,
+  ``Beamformer.rake_distortionless_filters`` and
+  ``Beamformer.rake_one_forcing_filters``.
+
 
 `0.11.0`_ - 2026-12-12
 ----------------------
