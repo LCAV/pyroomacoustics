@@ -94,12 +94,16 @@ class SoundSource(object):
         # The sound signal of the source
         self.signal = signal
         self.delay = delay
-        self.max_order = np.max(self.orders)
 
         # The directivity of the source
         self.directivity = None
         if directivity is not None:
             self.set_directivity(directivity)
+
+    @property
+    def max_order(self):
+        """The largest reflection order among the image sources."""
+        return int(np.max(self.orders))
 
     def set_directivity(self, directivity):
         """
@@ -157,7 +161,7 @@ class SoundSource(object):
 
         if isinstance(index, slice) or isinstance(index, int):
             if self.ordering == "order":
-                p_orders = np.arange(0, self.max_order + 1)[index]
+                p_orders = np.atleast_1d(np.arange(0, self.max_order + 1)[index])
                 # we use the any operator and broadcasting to get match on
                 # all image source of order contained in p_orders
                 I = np.any(
@@ -229,7 +233,7 @@ class SoundSource(object):
 
     def get_damping(self, max_order=None):
         if max_order is None:
-            max_order = len(np.max(self.orders))
+            max_order = self.max_order
 
         return self.damping[:, self.orders <= max_order]
 

@@ -20,6 +20,15 @@ Deprecated
   ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
   room simulation will be removed in a future release.
 
+Bugfix
+~~~~~~
+
+- ``SoundSource.max_order`` is now derived from the image source orders, so
+  slicing a source by reflection order after ``Room.image_source_model``
+  (e.g. ``room.sources[0][:2]``) keeps all the image sources up to that order
+  instead of only the direct path. Integer indexing (``source[1]``) and
+  ``SoundSource.get_damping()`` without arguments no longer raise errors.
+
 
 `0.11.0`_ - 2026-12-12
 ----------------------
