@@ -1008,6 +1008,19 @@ class Room(object):
 
         self.min_phase = min_phase
 
+    def _warn_2d_deprecated(self, stacklevel=3):
+        """Emit a one-time deprecation warning when simulating in 2D."""
+        if self.dim == 2 and not getattr(self, "_warned_2d_deprecated", False):
+            self._warned_2d_deprecated = True
+            warnings.warn(
+                "2D room simulation is deprecated and will be removed in a "
+                "future release. Please use 3D rooms instead (e.g., "
+                "ShoeBox([Lx, Ly, Lz]), AnechoicRoom(dim=3), "
+                "Room.from_corners(...).extrude(height), or Room.from_mesh(...)).",
+                DeprecationWarning,
+                stacklevel=stacklevel,
+            )
+
     def _init_room_engine(self, *args):
         args = list(args)
 
@@ -2285,6 +2298,7 @@ class Room(object):
         return self.add(sndsrc)
 
     def image_source_model(self):
+        self._warn_2d_deprecated(stacklevel=3)
         if not self.simulator_state["ism_needed"]:
             return
 
@@ -2351,6 +2365,7 @@ class Room(object):
         self.simulator_state["ism_done"] = True
 
     def ray_tracing(self):
+        self._warn_2d_deprecated(stacklevel=3)
         if not self.simulator_state["rt_needed"]:
             return
 
@@ -2445,6 +2460,7 @@ class Room(object):
         """
         Compute the room impulse response between every source and microphone.
         """
+        self._warn_2d_deprecated(stacklevel=3)
 
         if self.simulator_state["ism_needed"] and not self.simulator_state["ism_done"]:
             self.image_source_model()
@@ -2588,6 +2604,8 @@ class Room(object):
 
         # import batched FFT routine
         from scipy import fft as sp_fft
+
+        self._warn_2d_deprecated(stacklevel=3)
 
         # Throw an error if we are missing some hardware in the room
         if len(self.sources) == 0:
@@ -2906,6 +2924,7 @@ class Room(object):
             Theoretical RT60 in seconds (scalar if ``per_band=False``,
             1D array if ``per_band=True``).
         """
+        self._warn_2d_deprecated(stacklevel=3)
         use_multi_band = self.is_multi_band or self.air_absorption is not None
         if use_multi_band:
             bandwidths = np.asarray(self.octave_bands.get_bw(), dtype=float)
@@ -3095,6 +3114,7 @@ class ShoeBox(Room):
             raise ValueError("`p` must be a vector of length 2 or 3.")
 
         self.dim = p.shape[0]
+        self._warn_2d_deprecated(stacklevel=3)
 
         # record shoebox dimension in object
         self.shoebox_dim = np.array(p)
@@ -3264,6 +3284,9 @@ class AnechoicRoom(ShoeBox):
     ):
         if not dim in [2, 3]:
             raise ValueError("Anechoic room dimension has to be either 2 or 3.")
+
+        self.dim = dim
+        self._warn_2d_deprecated(stacklevel=3)
 
         # Setting max_order to 0 emulates an anechoic room.
         max_order = 0
