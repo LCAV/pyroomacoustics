@@ -102,6 +102,7 @@ class WAVES(MUSIC):
                 beta.append(idx)
 
         self.freq_bins = np.delete(self.freq_bins, invalid)
+        C_hat = np.delete(C_hat, invalid, axis=0)
         self.num_freq = self.num_freq - len(invalid)
 
         # compute reference frequency (take bin with max amplitude)

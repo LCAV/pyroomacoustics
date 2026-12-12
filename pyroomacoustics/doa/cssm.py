@@ -106,6 +106,7 @@ class CSSM(MUSIC):
 
         # Here we remove the bands that had too few peaks
         self.freq_bins = np.delete(self.freq_bins, invalid)
+        C_hat = np.delete(C_hat, invalid, axis=0)
         self.num_freq = self.num_freq - len(invalid)
 
         # compute reference frequency (take bin with max amplitude)

@@ -333,7 +333,10 @@ class DOA(object):
         if freq_bins is not None:
             self.freq_bins = np.array(freq_bins, dtype=np.int64)
         elif freq_hz is not None:
-            self.freq_bins = [int(np.round(f / self.fs * self.nfft)) for f in freq_bins]
+            self.freq_bins = np.array(
+                [int(np.round(f / self.fs * self.nfft)) for f in freq_hz],
+                dtype=np.int64,
+            )
         else:
             freq_range = [int(np.round(f / self.fs * self.nfft)) for f in freq_range]
             self.freq_bins = np.arange(freq_range[0], freq_range[1], dtype=np.int64)

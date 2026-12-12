@@ -20,6 +20,16 @@ Deprecated
   ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
   room simulation will be removed in a future release.
 
+Bugfix
+~~~~~~
+
+- ``CSSM`` and ``WAVES`` DOA: when frequency bands with too few initial peaks
+  are dropped, the matching covariance matrices are now dropped too. Before,
+  the remaining bands were paired with the covariance matrices of other
+  bands, which biased multi-source estimates.
+- ``DOA.locate_sources`` no longer raises a ``TypeError`` when the frequencies
+  are given with ``freq_hz``.
+
 
 `0.11.0`_ - 2026-12-12
 ----------------------

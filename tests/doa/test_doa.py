@@ -77,6 +77,12 @@ class TestDOA(unittest.TestCase):
         print("distance:", pra.doa.circ_dist(azimuth, doa.azimuth_recon))
         self.assertTrue(pra.doa.circ_dist(azimuth, doa.azimuth_recon) < tol)
 
+    def test_freq_hz(self):
+        doa = pra.doa.algorithms["MUSIC"](R, fs, nfft, c=c)
+        doa.locate_sources(X, freq_hz=freq_bins * fs / nfft)
+        np.testing.assert_array_equal(doa.freq_bins, freq_bins)
+        self.assertTrue(pra.doa.circ_dist(azimuth, doa.azimuth_recon) < tol)
+
     def test_tops(self):
         doa = pra.doa.algorithms["TOPS"](R, fs, nfft, c=c)
         doa.locate_sources(X, freq_bins=freq_bins)
@@ -98,6 +104,47 @@ class TestDOA(unittest.TestCase):
         doa.locate_sources(X, freq_bins=freq_bins)
         print("distance:", pra.doa.circ_dist(azimuth, doa.azimuth_recon))
         self.assertTrue(pra.doa.circ_dist(azimuth, doa.azimuth_recon) < tol)
+
+
+def _two_source_far_field_stft(azimuths, R2, n_snapshots=200, noise=0.1, seed=0):
+    """Synthetic STFT of two uncorrelated far-field sources"""
+    rng = np.random.default_rng(seed)
+    n_freq = nfft // 2 + 1
+    freqs = np.arange(n_freq) * fs / nfft
+    shape = (R2.shape[1], n_freq, n_snapshots)
+    X2 = noise * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+    for az in azimuths:
+        tau = -np.dot(R2.T, [np.cos(az), np.sin(az)]) / c
+        S = rng.standard_normal(shape[1:]) + 1j * rng.standard_normal(shape[1:])
+        X2 += np.exp(-2j * np.pi * freqs[None, :, None] * tau[:, None, None]) * S
+    return X2
+
+
+class TestDOATwoSources(unittest.TestCase):
+    """
+    At low frequencies the initial beamformer spectrum has fewer peaks than
+    sources for this small array, so CSSM and WAVES drop these bands. The
+    covariance matrices must be dropped along with them.
+    """
+
+    azimuths = np.array([61.0, 137.0]) / 180.0 * np.pi
+    R2 = pra.circular_2D_array([0, 0], 6, 0.0, 0.05)
+
+    def _check(self, algo):
+        X2 = _two_source_far_field_stft(self.azimuths, self.R2)
+        doa = pra.doa.algorithms[algo](self.R2, fs, nfft, c=c, num_src=2)
+        bins = np.arange(5, 56)
+        doa.locate_sources(X2, freq_bins=bins)
+        self.assertLess(doa.num_freq, len(bins))  # some bands were dropped
+        for az in self.azimuths:
+            dist = np.min(pra.doa.circ_dist(az, doa.azimuth_recon))
+            self.assertLess(dist, 1.1 / 180.0 * np.pi)
+
+    def test_cssm(self):
+        self._check("CSSM")
+
+    def test_waves(self):
+        self._check("WAVES")
 
 
 if __name__ == "__main__":
