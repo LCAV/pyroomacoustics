@@ -61,7 +61,7 @@ void triangulate_polygon_2d(
  *           index.
  */
 std::tuple<MeshVertices, MeshFaces, Eigen::VectorXi> triangulate_walls(
-    const std::vector<Wall<3>> &walls);
+    const std::vector<Wall> &walls);
 
 #include "geometry_utils.cpp"
 

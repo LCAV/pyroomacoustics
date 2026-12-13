@@ -35,10 +35,7 @@
 
 #include "common.hpp"
 
-template <size_t D>
 class Microphone {
-  static_assert(D == 3, "Only 3D microphones are supported.");
-
   /*
    * This is the basic microphone class. It works as an omnidirectional
    * microphone.
@@ -54,7 +51,7 @@ class Microphone {
   size_t n_dist_bins_init = 1;
 
  public:
-  Vectorf<D> loc;
+  Vectorf<3> loc;
 
   int n_dirs = 1;
   int n_bands = 1;        // the number of frequency bands in the histogram
@@ -67,7 +64,7 @@ class Microphone {
   std::vector<Histogram2D> histograms;
 
   // Constructor for omni microphones (kd-tree not necessary)
-  Microphone(const Vectorf<D> &_loc, int _n_bands, float _hist_res,
+  Microphone(const Vectorf<3> &_loc, int _n_bands, float _hist_res,
              float max_dist_init)
       : loc(_loc), n_dirs(1), n_bands(_n_bands), hist_resolution(_hist_res) {
     n_dist_bins_init = size_t(max_dist_init / hist_resolution) + 1;
@@ -75,7 +72,7 @@ class Microphone {
     reset();
   }
 
-  Microphone(const Vectorf<D> &_loc, int _n_bands, float _hist_res,
+  Microphone(const Vectorf<3> &_loc, int _n_bands, float _hist_res,
              float max_dist_init, const MatrixXf &directions)
       : Microphone(_loc, _n_bands, _hist_res, max_dist_init) {
     set_directions(directions);
@@ -86,7 +83,7 @@ class Microphone {
   void set_directions(const MatrixXf &_directions) {
     delete_kdtree();
     directions = _directions;
-    kdtree = new my_kd_tree_t(D, std::cref(directions), 10 /* max leaf */);
+    kdtree = new my_kd_tree_t(3, std::cref(directions), 10 /* max leaf */);
     n_dirs = directions.rows();
 
     // Initialize the histograms.
@@ -96,7 +93,7 @@ class Microphone {
   void make_omni() {
     delete_kdtree();
     n_dirs = 1;
-    directions.setZero(1, D);
+    directions.setZero(1, 3);
 
     // Initialize the histograms.
     reset();
@@ -117,9 +114,9 @@ class Microphone {
   }
   void reset() { reset(n_bands); }
 
-  const Vectorf<D> &get_loc() const { return loc; };
+  const Vectorf<3> &get_loc() const { return loc; };
 
-  int get_dir_bin(const Vectorf<D> &origin) const {
+  int get_dir_bin(const Vectorf<3> &origin) const {
     if (n_dirs == 1) {
       return 0;  // only one direction is logged (omni)
     } else {
@@ -137,7 +134,7 @@ class Microphone {
   }
 
   void log_histogram_to(float distance, const Eigen::ArrayXf &energy,
-                        const Vectorf<D> &origin,
+                        const Vectorf<3> &origin,
                         std::vector<Histogram2D> &target_histograms) const {
     auto dist_bin_index = size_t(distance / hist_resolution);
     auto dir_index = get_dir_bin(origin);
@@ -145,11 +142,11 @@ class Microphone {
   }
 
   void log_histogram(float distance, const Eigen::ArrayXf &energy,
-                     const Vectorf<D> &origin) {
+                     const Vectorf<3> &origin) {
     log_histogram_to(distance, energy, origin, histograms);
   }
 
-  void log_histogram(const Hit &the_hit, const Vectorf<D> &origin) {
+  void log_histogram(const Hit &the_hit, const Vectorf<3> &origin) {
     log_histogram(the_hit.distance, the_hit.transmitted, origin);
   }
 };

@@ -187,7 +187,7 @@ class Geometry {
   Geometry &operator=(const Geometry &) = delete;
 
   // Constructor for general 3D polygonal/mesh rooms.
-  Geometry(const std::vector<Wall<3>> &_walls, bool _is_convex = false)
+  Geometry(const std::vector<Wall> &_walls, bool _is_convex = false)
       : walls_(_walls),
         is_convex_(_is_convex),
         is_shoebox_(false),
@@ -258,7 +258,7 @@ class Geometry {
   }
 
   // Read-only accessors
-  const std::vector<Wall<3>> &walls() const { return walls_; }
+  const std::vector<Wall> &walls() const { return walls_; }
   bool is_convex() const { return is_convex_; }
   bool is_shoebox() const { return is_shoebox_; }
   const Vectorf<3> &shoebox_size() const { return shoebox_size_; }
@@ -366,9 +366,9 @@ class Geometry {
 
       for (const auto &w : walls_) {
         const int res = w.intersects(outside_point, point);
-        if (res > 0 && (res & static_cast<int>(Wall<3>::Isect::ENDPT)) != 0) {
+        if (res > 0 && (res & static_cast<int>(Wall::Isect::ENDPT)) != 0) {
           is_on_border = true;
-        } else if (res == static_cast<int>(Wall<3>::Isect::BNDRY)) {
+        } else if (res == static_cast<int>(Wall::Isect::BNDRY)) {
           ambiguous = true;
         }
         if (res >= 0) {
@@ -485,7 +485,7 @@ class Geometry {
   }
 
  private:
-  std::vector<Wall<3>> walls_;
+  std::vector<Wall> walls_;
   bool is_convex_ = false;
   bool is_shoebox_ = false;
   Vectorf<3> shoebox_size_;
@@ -519,27 +519,27 @@ class Geometry {
 
     corners << 0.f, 0.f, 0.f, 0.f, rs[1], 0.f, 0.f, rs[1], 0.f, 0.f, rs[2],
         rs[2];
-    walls_.push_back(Wall<3>(corners, abs.col(0), scat.col(0), "west"));
+    walls_.push_back(Wall(corners, abs.col(0), scat.col(0), "west"));
 
     corners << rs[0], rs[0], rs[0], rs[0], 0.f, rs[1], rs[1], 0.f, 0.f, 0.f,
         rs[2], rs[2];
-    walls_.push_back(Wall<3>(corners, abs.col(1), scat.col(1), "east"));
+    walls_.push_back(Wall(corners, abs.col(1), scat.col(1), "east"));
 
     corners << 0.f, rs[0], rs[0], 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, rs[2],
         rs[2];
-    walls_.push_back(Wall<3>(corners, abs.col(2), scat.col(2), "south"));
+    walls_.push_back(Wall(corners, abs.col(2), scat.col(2), "south"));
 
     corners << rs[0], 0.f, 0.f, rs[0], rs[1], rs[1], rs[1], rs[1], 0.f, 0.f,
         rs[2], rs[2];
-    walls_.push_back(Wall<3>(corners, abs.col(3), scat.col(3), "north"));
+    walls_.push_back(Wall(corners, abs.col(3), scat.col(3), "north"));
 
     corners << rs[0], 0.f, 0.f, rs[0], 0.f, 0.f, rs[1], rs[1], 0.f, 0.f, 0.f,
         0.f;
-    walls_.push_back(Wall<3>(corners, abs.col(4), scat.col(4), "floor"));
+    walls_.push_back(Wall(corners, abs.col(4), scat.col(4), "floor"));
 
     corners << rs[0], rs[0], 0.f, 0.f, 0.f, rs[1], rs[1], 0.f, rs[2], rs[2],
         rs[2], rs[2];
-    walls_.push_back(Wall<3>(corners, abs.col(5), scat.col(5), "ceiling"));
+    walls_.push_back(Wall(corners, abs.col(5), scat.col(5), "ceiling"));
   }
 
   void compute_bounds() {
@@ -571,7 +571,7 @@ class Geometry {
     if (ray.hit.t < t_span) {
       const int wall_idx = mesh_bvh_.face_to_wall(ray.hit.prim);
       float actual_t = ray.hit.t + eps;
-      const Wall<3> &w = walls_[wall_idx];
+      const Wall &w = walls_[wall_idx];
       const float denom = unit_dir.dot(w.normal);
       if (std::abs(denom) > 1e-12f) {
         const float plane_t = (w.origin - origin).dot(w.normal) / denom;
@@ -650,7 +650,7 @@ class Geometry {
 
   // ---- Stateless Image Source Model internals ----
 
-  bool is_visible_dfs(const Vectorf<3> &p, const ImageSource<3> &is,
+  bool is_visible_dfs(const Vectorf<3> &p, const ImageSource &is,
                       Vectorf<3> &source_direction) const {
     if (is.parent != nullptr) {
       Vectorf<3> intersection;
@@ -667,9 +667,9 @@ class Geometry {
   }
 
   void image_sources_dfs(
-      ImageSource<3> &is, int max_order, bool is_hybrid_sim,
+      ImageSource &is, int max_order, bool is_hybrid_sim,
       const Eigen::Ref<const RowMatrixX3f> &mic_locs,
-      std::vector<ImageSource<3>> &visible_sources) const {
+      std::vector<ImageSource> &visible_sources) const {
     const size_t n_mics = static_cast<size_t>(mic_locs.rows());
     bool any_visible = false;
     for (size_t m = 0; m < n_mics; ++m) {
@@ -685,7 +685,7 @@ class Geometry {
 
     if (max_order == 0) return;
 
-    ImageSource<3> new_is(n_bands_, n_mics);
+    ImageSource new_is(n_bands_, n_mics);
     for (size_t wi = 0; wi < walls_.size(); ++wi) {
       const int dir = walls_[wi].reflect(is.loc, new_is.loc);
       if (dir <= 0) continue;
@@ -708,8 +708,8 @@ class Geometry {
       const Eigen::Ref<const RowMatrixX3f> &mic_locs, int max_order,
       bool is_hybrid_sim) const {
     const size_t n_mics = static_cast<size_t>(mic_locs.rows());
-    std::vector<ImageSource<3>> visible_sources;
-    ImageSource<3> real_source(source, n_bands_, n_mics);
+    std::vector<ImageSource> visible_sources;
+    ImageSource real_source(source, n_bands_, n_mics);
     image_sources_dfs(real_source, max_order, is_hybrid_sim, mic_locs,
                       visible_sources);
 
@@ -728,10 +728,10 @@ class Geometry {
     res.visible_mics.resize(n_mics, n_sources);
     res.source_directions.resize(3, n_mics * n_sources);
 
-    // Match Room<3>::fill_sources() ordering (which popped a LIFO stack from
+    // Match Room::fill_sources() ordering (which popped a LIFO stack from
     // index n_sources - 1 down to 0, yielding push order 0 .. n_sources - 1).
     for (size_t i = 0; i < n_sources; ++i) {
-      const ImageSource<3> &src_i = visible_sources[i];
+      const ImageSource &src_i = visible_sources[i];
       res.images.col(i) = src_i.loc;
       res.gen_walls.coeffRef(i) = src_i.gen_wall;
       res.orders.coeffRef(i) = src_i.order;
@@ -903,7 +903,7 @@ class Geometry {
     target_hists[dir_index].log_col(dist_bin_index, energy);
   }
 
-  bool scat_ray_impl(const Eigen::ArrayXf &transmitted, const Wall<3> &wall,
+  bool scat_ray_impl(const Eigen::ArrayXf &transmitted, const Wall &wall,
                      const Vectorf<3> &prev_last_hit,
                      const Vectorf<3> &hit_point, float travel_dist,
                      const std::vector<MicSpec3D> &mics, const RTParams &params,
@@ -1005,7 +1005,7 @@ class Geometry {
 
       if (next_wall_index == -1) break;
 
-      const Wall<3> &wall = walls_[next_wall_index];
+      const Wall &wall = walls_[next_wall_index];
 
       if (!(params.is_hybrid_sim && specular_counter <= params.ism_order)) {
         for (size_t k = 0; k < mics.size(); ++k) {
