@@ -37,7 +37,6 @@
 #include <stack>
 #include <thread>
 #include <tuple>
-#include <type_traits>
 #include <vector>
 
 // Configure tinybvh for fast single-precision 4-wide SIMD flat-array BVH.

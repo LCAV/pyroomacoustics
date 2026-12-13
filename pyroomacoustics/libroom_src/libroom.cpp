@@ -123,7 +123,6 @@ PYBIND11_MODULE(libroom, m) {
       .def_readonly("attenuations", &Room<3>::attenuations)
       .def_readonly("gen_walls", &Room<3>::gen_walls)
       .def_readonly("visible_mics", &Room<3>::visible_mics)
-      .def_readonly("walls", &Room<3>::walls)
       .def_readonly("obstructing_walls", &Room<3>::obstructing_walls)
       .def_readonly("microphones", &Room<3>::microphones)
       .def_readonly("max_dist", &Room<3>::max_dist);

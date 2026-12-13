@@ -119,14 +119,16 @@ if __name__ == "__main__":
     win_a = pra.hann(L)
     win_s = pra.transform.stft.compute_synthesis_window(win_a, hop)
 
-    ## Create a room with sources and mics
+    ## Create a 3D room with sources and mics
     # Room dimensions in meters
-    room_dim = [8, 9]
+    room_dim = [8, 9, 3]
 
-    # source location
-    source = np.array([1, 4.5])
     room = pra.ShoeBox(
-        room_dim, fs=16000, max_order=15, absorption=0.35, sigma2_awgn=1e-8
+        room_dim,
+        fs=16000,
+        max_order=15,
+        materials=pra.Material(0.35),
+        sigma2_awgn=1e-8,
     )
 
     # get signals
@@ -135,7 +137,7 @@ if __name__ == "__main__":
         for source_files in wav_files
     ]
     delays = [1.0, 0.0]
-    locations = [[2.5, 3], [2.5, 6]]
+    locations = [[2.5, 3, 1.5], [2.5, 6, 1.5]]
 
     # add mic and good source to room
     # add silent signals to all sources
@@ -144,7 +146,7 @@ if __name__ == "__main__":
 
     # add microphone array
     room.add_microphone_array(
-        pra.MicrophoneArray(np.c_[[6.5, 4.49], [6.5, 4.51]], fs=room.fs)
+        pra.MicrophoneArray(np.c_[[6.5, 4.49, 1.5], [6.5, 4.51, 1.5]], fs=room.fs)
     )
 
     # compute RIRs

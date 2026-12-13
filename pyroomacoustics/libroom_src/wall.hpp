@@ -41,6 +41,8 @@ extern float libroom_eps;
 template<size_t D>
 class Wall
 {
+  static_assert(D == 3, "Only 3D walls are supported.");
+
   private:
     void init();  // common part of initialization for walls of any dimension
 

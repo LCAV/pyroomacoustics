@@ -122,9 +122,7 @@ Room<D>::Room(const std::vector<Wall<D>> &_walls,
       mic_hist_res(_mic_hist_res),
       is_hybrid_sim(_is_hybrid_sim),
       is_shoebox(false) {
-  if constexpr (D == 3) {
-    mesh_bvh.build_from_walls(walls);
-  }
+  mesh_bvh.build_from_walls(walls);
   init();
 }
 
@@ -371,10 +369,8 @@ bool Room<D>::is_obstructed_segment(const Vectorf<D> &start,
                                     int ignore_wall) const {
   if (obstructing_walls.empty()) return false;
 
-  if constexpr (D == 3) {
-    if (!mesh_bvh.empty()) {
-      return is_segment_obstructed_bvh(start, end);
-    }
+  if (!mesh_bvh.empty()) {
+    return is_segment_obstructed_bvh(start, end);
   }
 
   for (size_t ow = 0; ow < obstructing_walls.size(); ++ow) {
@@ -465,7 +461,7 @@ int Room<D>::image_source_shoebox(const Vectorf<D> &source) {
     const Vectorf<D> &loc = microphones[m].get_loc();
     mic_x[m] = loc.coeff(0);
     mic_y[m] = loc.coeff(1);
-    if constexpr (D == 3) mic_z[m] = loc.coeff(2);
+    mic_z[m] = loc.coeff(2);
   }
   std::vector<float> dy_mic(n_mics), dz_mic(n_mics, 0.f), dyz_sq(n_mics);
 
@@ -559,14 +555,12 @@ float Room<D>::get_max_distance() {
    with the segment starting at H and of length L
   */
 
-  if constexpr (D == 3) {
-    if (!mesh_bvh.empty()) {
-      const tinybvh::bvhvec3 bmin = mesh_bvh.bvh.aabbMin;
-      const tinybvh::bvhvec3 bmax = mesh_bvh.bvh.aabbMax;
-      const Eigen::Vector3f diag(bmax.x - bmin.x, bmax.y - bmin.y,
-                                 bmax.z - bmin.z);
-      return diag.norm() + 1.f;
-    }
+  if (!mesh_bvh.empty()) {
+    const tinybvh::bvhvec3 bmin = mesh_bvh.bvh.aabbMin;
+    const tinybvh::bvhvec3 bmax = mesh_bvh.bvh.aabbMax;
+    const Eigen::Vector3f diag(bmax.x - bmin.x, bmax.y - bmin.y,
+                               bmax.z - bmin.z);
+    return diag.norm() + 1.f;
   }
 
   float maxX(0), maxY(0), maxZ(0);
@@ -606,8 +600,6 @@ float Room<D>::get_max_distance() {
     }
   }
 
-  // If we are in 2D, maxZ = minZ = 0
-  // so there won't be any difference
   Eigen::Vector3f max_point(maxX, maxY, maxZ);
   Eigen::Vector3f min_point(minX, minY, minZ);
 
@@ -631,23 +623,21 @@ std::tuple<Vectorf<3>, int, float> Room<D>::intersect_ray_bvh(
                        origin[2] + eps * unit_dir[2]),
       tinybvh::bvhvec3(unit_dir[0], unit_dir[1], unit_dir[2]), t_span);
 
-  if constexpr (D == 3) {
-    mesh_bvh.bvh.Intersect(ray);
-    if (ray.hit.t < t_span) {
-      const int wall_idx = mesh_bvh.face_to_wall(ray.hit.prim);
-      float actual_t = ray.hit.t + eps;
-      // Refine distance against the wall plane to avoid eps-offset rounding drift.
-      const Wall<3> &w = walls[wall_idx];
-      const float denom = unit_dir.dot(w.normal);
-      if (std::abs(denom) > 1e-12f) {
-        const float plane_t = (w.origin - origin).dot(w.normal) / denom;
-        if (plane_t > eps && plane_t <= max_t) {
-          actual_t = plane_t;
-        }
+  mesh_bvh.bvh.Intersect(ray);
+  if (ray.hit.t < t_span) {
+    const int wall_idx = mesh_bvh.face_to_wall(ray.hit.prim);
+    float actual_t = ray.hit.t + eps;
+    // Refine distance against the wall plane to avoid eps-offset rounding drift.
+    const Wall<3> &w = walls[wall_idx];
+    const float denom = unit_dir.dot(w.normal);
+    if (std::abs(denom) > 1e-12f) {
+      const float plane_t = (w.origin - origin).dot(w.normal) / denom;
+      if (plane_t > eps && plane_t <= max_t) {
+        actual_t = plane_t;
       }
-      hit_pos = origin + actual_t * unit_dir;
-      return std::make_tuple(hit_pos, wall_idx, (hit_pos - origin).norm());
     }
+    hit_pos = origin + actual_t * unit_dir;
+    return std::make_tuple(hit_pos, wall_idx, (hit_pos - origin).norm());
   }
 
   return std::make_tuple(hit_pos, -1, max_t);
@@ -671,10 +661,7 @@ bool Room<D>::is_segment_obstructed_bvh(const Vectorf<3> &start,
       tinybvh::bvhvec3(unit_dir[0], unit_dir[1], unit_dir[2]),
       seg_len - 2.f * eps);
 
-  if constexpr (D == 3) {
-    return mesh_bvh.bvh.IsOccluded(ray);
-  }
-  return false;
+  return mesh_bvh.bvh.IsOccluded(ray);
 }
 
 /*
@@ -788,24 +775,22 @@ std::tuple<Vectorf<D>, int, float> Room<D>::next_wall_hit(
     }
     return intersect_ray_shoebox(start, delta / seg_len);
   } else {
-    if constexpr (D == 3) {
-      if (!mesh_bvh.empty()) {
-        if (scattered_ray && obstructing_walls.empty()) {
-          return std::make_tuple(result, -1, 0.f);
-        }
-
-        const Vectorf<3> delta = end - start;
-        const float seg_len = delta.norm();
-        if (seg_len <= libroom_eps) {
-          return std::make_tuple(result, -1, hit_dist);
-        }
-
-        const Vectorf<3> unit_dir = delta / seg_len;
-        const float max_t = scattered_ray
-                                ? std::min(hit_dist, seg_len - libroom_eps)
-                                : std::min(hit_dist, seg_len + libroom_eps);
-        return intersect_ray_bvh(start, unit_dir, max_t);
+    if (!mesh_bvh.empty()) {
+      if (scattered_ray && obstructing_walls.empty()) {
+        return std::make_tuple(result, -1, 0.f);
       }
+
+      const Vectorf<3> delta = end - start;
+      const float seg_len = delta.norm();
+      if (seg_len <= libroom_eps) {
+        return std::make_tuple(result, -1, hit_dist);
+      }
+
+      const Vectorf<3> unit_dir = delta / seg_len;
+      const float max_t = scattered_ray
+                              ? std::min(hit_dist, seg_len - libroom_eps)
+                              : std::min(hit_dist, seg_len + libroom_eps);
+      return intersect_ray_bvh(start, unit_dir, max_t);
     }
 
     // For case 1) in non-convex rooms, the segment might intersect several
@@ -894,17 +879,8 @@ bool Room<D>::scat_ray_impl(const Eigen::ArrayXf &transmitted,
 
     bool obstructed = false;
     if (!is_shoebox) {
-      if constexpr (D == 3) {
-        if (!mesh_bvh.empty()) {
-          obstructed = is_segment_obstructed_bvh(hit_point, mic_pos);
-        } else {
-          Vectorf<D> dont_care;
-          int next_wall_index(-1);
-          float hit_distance(0.);
-          std::tie(dont_care, next_wall_index, hit_distance) =
-              next_wall_hit(hit_point, mic_pos, true);
-          obstructed = (next_wall_index != -1);
-        }
+      if (!mesh_bvh.empty()) {
+        obstructed = is_segment_obstructed_bvh(hit_point, mic_pos);
       } else {
         Vectorf<D> dont_care;
         int next_wall_index(-1);
@@ -1227,8 +1203,7 @@ void Room<D>::ray_tracing(
       [&](size_t k, std::mt19937_64 &engine, MicHistograms *local_hists,
           RayScratch &scratch) {
         float phi = angles.coeff(0, k);
-        float theta = constants::HALF_PI;
-        if (D == 3) theta = angles.coeff(1, k);
+        float theta = angles.coeff(1, k);
         simul_ray_angles_impl(phi, theta, source_pos, energy_0, engine,
                               local_hists, scratch);
       });
@@ -1310,58 +1285,56 @@ template <size_t D>
 bool Room<D>::contains(const Vectorf<D> point) {
   /*This methods checks if a point is contained in the room
 
-   point: (array size 2 or 3) representing a point in the room
+   point: (array size 3) representing a point in the room
 
-   :returs: true if the point is inside the room, false otherwise*/
+   :returns: true if the point is inside the room, false otherwise*/
 
-  if constexpr (D == 3) {
-    if (!mesh_bvh.empty()) {
-      const float eps = libroom_eps;
-      const tinybvh::bvhvec3 bmin = mesh_bvh.bvh.aabbMin;
-      const tinybvh::bvhvec3 bmax = mesh_bvh.bvh.aabbMax;
-      if (point[0] < bmin.x - eps || point[0] > bmax.x + eps ||
-          point[1] < bmin.y - eps || point[1] > bmax.y + eps ||
-          point[2] < bmin.z - eps || point[2] > bmax.z + eps) {
-        return false;
+  if (!mesh_bvh.empty()) {
+    const float eps = libroom_eps;
+    const tinybvh::bvhvec3 bmin = mesh_bvh.bvh.aabbMin;
+    const tinybvh::bvhvec3 bmax = mesh_bvh.bvh.aabbMax;
+    if (point[0] < bmin.x - eps || point[0] > bmax.x + eps ||
+        point[1] < bmin.y - eps || point[1] > bmax.y + eps ||
+        point[2] < bmin.z - eps || point[2] > bmax.z + eps) {
+      return false;
+    }
+
+    // Cast random unit rays outward from point and count mesh crossings.
+    constexpr int max_attempts = 64;
+    constexpr float edge_tol = 1e-4f;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+      const float z = rng::uniform(-1.f, 1.f);
+      const float phi = rng::uniform(0.f, constants::TWO_PI);
+      const float rho = std::sqrt(std::max(0.f, 1.f - z * z));
+      const Vectorf<3> dir(rho * std::cos(phi), rho * std::sin(phi), z);
+
+      size_t n_intersections = 0;
+      bool ambiguous = false;
+      float t_offset = 0.f;
+
+      while (t_offset < max_dist) {
+        const float t_span = max_dist - t_offset;
+        tinybvh::Ray ray(
+            tinybvh::bvhvec3(point[0] + t_offset * dir[0],
+                             point[1] + t_offset * dir[1],
+                             point[2] + t_offset * dir[2]),
+            tinybvh::bvhvec3(dir[0], dir[1], dir[2]), t_span);
+        mesh_bvh.bvh.Intersect(ray);
+        if (ray.hit.t >= t_span) break;
+
+        // Retry if ray hits right at origin or grazes a triangle edge.
+        if (ray.hit.t < eps || ray.hit.u < edge_tol || ray.hit.v < edge_tol ||
+            (1.f - ray.hit.u - ray.hit.v) < edge_tol) {
+          ambiguous = true;
+          break;
+        }
+
+        n_intersections++;
+        t_offset += ray.hit.t + eps;
       }
 
-      // Cast random unit rays outward from point and count mesh crossings.
-      constexpr int max_attempts = 64;
-      constexpr float edge_tol = 1e-4f;
-      for (int attempt = 0; attempt < max_attempts; ++attempt) {
-        const float z = rng::uniform(-1.f, 1.f);
-        const float phi = rng::uniform(0.f, constants::TWO_PI);
-        const float rho = std::sqrt(std::max(0.f, 1.f - z * z));
-        const Vectorf<3> dir(rho * std::cos(phi), rho * std::sin(phi), z);
-
-        size_t n_intersections = 0;
-        bool ambiguous = false;
-        float t_offset = 0.f;
-
-        while (t_offset < max_dist) {
-          const float t_span = max_dist - t_offset;
-          tinybvh::Ray ray(
-              tinybvh::bvhvec3(point[0] + t_offset * dir[0],
-                               point[1] + t_offset * dir[1],
-                               point[2] + t_offset * dir[2]),
-              tinybvh::bvhvec3(dir[0], dir[1], dir[2]), t_span);
-          mesh_bvh.bvh.Intersect(ray);
-          if (ray.hit.t >= t_span) break;
-
-          // Retry if ray hits right at origin or grazes a triangle edge.
-          if (ray.hit.t < eps || ray.hit.u < edge_tol || ray.hit.v < edge_tol ||
-              (1.f - ray.hit.u - ray.hit.v) < edge_tol) {
-            ambiguous = true;
-            break;
-          }
-
-          n_intersections++;
-          t_offset += ray.hit.t + eps;
-        }
-
-        if (!ambiguous) {
-          return (n_intersections % 2) == 1;
-        }
+      if (!ambiguous) {
+        return (n_intersections % 2) == 1;
       }
     }
   }
@@ -1409,11 +1382,7 @@ bool Room<D>::contains(const Vectorf<D> point) {
 
     outside_point[0] -= rng::uniform(0.05f, 0.54f);
     outside_point[1] -= rng::uniform(0.05f, 0.8461f);
-
-    if (D == 3)
-    {
-      outside_point[2] -= rng::uniform(0.05f, 0.501f);
-    }
+    outside_point[2] -= rng::uniform(0.05f, 0.501f);
 
     for (size_t i(0); i < n_walls; ++i) {
       Wall<D> &w = walls[i];

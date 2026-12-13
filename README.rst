@@ -21,7 +21,7 @@ Pyroomacoustics is a software package aimed at the rapid development
 and testing of audio array processing algorithms. The content of the package
 can be divided into three main components: 
 
-1. Intuitive Python object-oriented interface to quickly construct different simulation scenarios involving multiple sound sources and microphones in 2D and 3D rooms;
+1. Intuitive Python object-oriented interface to quickly construct different simulation scenarios involving multiple sound sources and microphones in 3D rooms;
 2. Fast C++ implementation of the image source model and ray tracing for general polyhedral rooms to efficiently generate room impulse responses and simulate the propagation between sources and receivers;
 3. Reference implementations of popular algorithms for STFT, beamforming, direction finding, adaptive filtering, source separation, and single channel denoising.
 
@@ -53,8 +53,7 @@ the environment of the Christ Church cathedral!
 At the core of the package is a hybrid room impulse response (RIR) generator combining
 the image source model (ISM) and ray tracing, supporting
 
-* Convex and non-convex rooms
-* 2D and 3D rooms
+* Convex and non-convex 3D polyhedral and triangular mesh rooms
 * Frequency-dependent wall absorption, scattering, and air absorption
 * Analytical and measured (SOFA) source and microphone directivities
 

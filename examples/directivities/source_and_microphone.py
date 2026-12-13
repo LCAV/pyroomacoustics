@@ -4,19 +4,17 @@ import numpy as np
 import pyroomacoustics as pra
 from pyroomacoustics.directivities import DirectionVector, FigureEight, HyperCardioid
 
-three_dim = True  # 2D or 3D
-shoebox = True  # source directivity not supported for non-shoebox!
+shoebox = True
 energy_absorption = 0.4
-source_pos = [2, 1.8]
-# source_dir = None   # to disable
-mic_pos = [3.5, 1.8]
-# mic_dir = None   # to disable
+source_pos = [2, 1.8, 1.8]
+mic_pos = [3.5, 1.8, 1.0]
+colatitude = 90
 
 
-# make 2-D room
+# make 3D room
 if shoebox:
     room = pra.ShoeBox(
-        p=[5, 3, 3] if three_dim else [5, 3],
+        p=[5, 3, 3],
         materials=pra.Material(energy_absorption),
         fs=16000,
         max_order=40,
@@ -26,14 +24,7 @@ else:
     room = pra.Room.from_corners(
         corners, materials=pra.Material(energy_absorption), max_order=10, fs=16000
     )
-    if three_dim:
-        room.extrude(3)
-if three_dim:
-    colatitude = 90
-    source_pos.append(1.8)
-    mic_pos.append(1.0)
-else:
-    colatitude = None
+    room.extrude(3)
 
 # add source with directivity
 source_dir = FigureEight(
@@ -51,8 +42,7 @@ room.add_microphone(loc=mic_pos, directivity=mic_dir)
 fig, ax = room.plot()
 ax.set_xlim([-1, 6])
 ax.set_ylim([-1, 4])
-if three_dim:
-    ax.set_zlim([-1, 4])
+ax.set_zlim([-1, 4])
 
 # plot RIR
 room.plot_rir()

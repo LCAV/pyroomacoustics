@@ -39,12 +39,6 @@ float Wall<3>::area() const
 }
 
 template<size_t D>
-float Wall<D>::area() const
-{
-  return 0.;
-}
-
-template<size_t D>
 void Wall<D>::init()
 {
   // compute transmission coefficients from absorption
@@ -187,7 +181,7 @@ int Wall<D>::reflect(const Vectorf<D> &p, Eigen::Ref<Vectorf<D>> p_reflected) co
   /*
    * Reflects point p across the wall 
    *
-   * wall: a wall object (2d or 3d)
+   * wall: a 3D wall object
    * p: a point in space
    * p_reflected: a pointer to a buffer large enough to receive
    *              the location of the reflected point
@@ -236,12 +230,6 @@ bool Wall<D>::same_as(const Wall & that) const
   to two different rooms !
   */
 
-  if (dim != that.dim)
-  {
-    std::cerr << "The two walls are not of the same dimensions !" << std::endl;
-    return false;
-  }
-
   // Not the same number of corners
   if (corners.cols() != that.corners.cols())
   {
@@ -265,14 +253,14 @@ Vectorf<D> Wall<D>::normal_reflect(
    This method computes the reflection of point 'start' across the normal
    to the wall through 'hit_point'.
     
-   start: (array size 2 or 3) defines the point to be reflected
-   hit_point: (array size 2 or 3) defines a point on a wall that will
+   start: (array size 3) defines the point to be reflected
+   hit_point: (array size 3) defines a point on a wall that will
      serve as the reference point for the reflection
-   wall_normal: (array size 2 or 3) defines the normal of the reflecting
+   wall_normal: (array size 3) defines the normal of the reflecting
      wall. It will be used as if it was anchored at hit_point
    length : the desired distance between hit_point and the reflected point
    
-   :returns: an array of size 2 or 3 representing the reflected point
+   :returns: an array of size 3 representing the reflected point
    */
 
   Vectorf<D> incident = (hit_point - start).normalized();

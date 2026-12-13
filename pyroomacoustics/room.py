@@ -62,8 +62,8 @@ The code for the full example can be found in `examples/room_from_rt60.py`.
 Create the room
 ~~~~~~~~~~~~~~~
 
-So-called shoebox rooms are pallelepipedic rooms with 4 or 6 walls (in 2D and
-3D respectiely), all at right angles. They are defined by a single vector that
+So-called shoebox rooms are parallelepipedic 3D rooms with 6 walls, all at
+right angles. They are defined by a single vector of length 3 that
 contains the lengths of the walls. They have the advantage of being simple to
 define and very efficient to simulate. In the following example, we define a
 ``9m x 7.5m x 3.5m`` room. In addition, we use `Sabine's formula <https://en.wikipedia.org/wiki/Reverberation>`_
@@ -733,6 +733,7 @@ References
 
 from __future__ import division, print_function
 
+import copy
 import math
 import warnings
 
@@ -741,7 +742,6 @@ import scipy.spatial as spatial
 from scipy.optimize import brentq
 from scipy.signal import sosfiltfilt
 
-from . import beamforming as bf
 from . import libroom, random
 from .acoustics import AntoniOctaveFilterBank, rt60_eyring, rt60_sabine
 from .beamforming import MicrophoneArray
@@ -909,14 +909,17 @@ class Room(object):
         max_rand_disp=0.08,
         min_phase=False,
     ):
+        if len(walls) == 0:
+            raise ValueError("A Room must have at least 4 3D walls (got empty list).")
+
         self.walls = walls
 
         # Get the room dimension from that of the walls
-        self.dim = self.walls[0].dim
-        if self.dim != 3:
+        if any(w.dim != 3 for w in self.walls):
             raise ValueError(
                 "2D room simulation has been removed; all walls must be 3D."
             )
+        self.dim = 3
 
         # Create a mapping with friendly names for walls
         self._wall_mapping()
@@ -1077,11 +1080,9 @@ class Room(object):
 
     @property
     def is_multi_band(self):
-        multi_band = False
-        for w in self.walls:
-            if len(w.absorption) > 1:
-                multi_band = True
-        return multi_band
+        if self.dim != 3 and hasattr(self, "_footprint_materials"):
+            return not Material.all_flat(self._footprint_materials)
+        return any(len(w.absorption) > 1 for w in self.walls)
 
     def set_ray_tracing(
         self,
@@ -1122,6 +1123,38 @@ class Room(object):
             receiver_n_directions=receiver_n_directions,
         )
 
+    def _compute_default_n_rays(self):
+        # We follow Vorlaender 2008, Eq. (11.12) to set the default number of rays
+        # It depends on the mean hit rate we want to target
+        target_mean_hit_count = 20
+
+        # This is the multiplier for a single hit in average
+        k1 = self.get_volume() / (
+            np.pi
+            * (self.rt_args["receiver_radius"] ** 2)
+            * self.c
+            * self.rt_args["hist_bin_size"]
+        )
+
+        n_rays = int(target_mean_hit_count * k1)
+
+        if self.simulator_state["rt_needed"] and n_rays > 100000:
+            warnings.warn(
+                "The number of rays used for ray tracing is larger than"
+                "100000 which may result in slow simulation.  The number"
+                "of rays was automatically chosen to provide accurate"
+                "room impulse response based on the room volume and the"
+                "receiver radius around the microphones.  The number of"
+                "rays may be reduced by increasing the size of the"
+                "receiver.  This tends to happen especially for large"
+                "rooms with small receivers.  The receiver is a sphere"
+                "around the microphone and its radius (in meters) may be"
+                "specified by providing the `receiver_radius` keyword"
+                "argument to the `set_ray_tracing` method."
+            )
+
+        return n_rays
+
     def _set_ray_tracing_options(
         self,
         use_ray_tracing,
@@ -1154,36 +1187,7 @@ class Room(object):
 
         self._rt_n_rays_auto = n_rays is None
         if n_rays is None and self.dim == 3:
-            # We follow Vorlaender 2008, Eq. (11.12) to set the default number of rays
-            # It depends on the mean hit rate we want to target
-            target_mean_hit_count = 20
-
-            # This is the multiplier for a single hit in average
-            k1 = self.get_volume() / (
-                np.pi
-                * (self.rt_args["receiver_radius"] ** 2)
-                * self.c
-                * self.rt_args["hist_bin_size"]
-            )
-
-            n_rays = int(target_mean_hit_count * k1)
-
-            if self.simulator_state["rt_needed"] and n_rays > 100000:
-                import warnings
-
-                warnings.warn(
-                    "The number of rays used for ray tracing is larger than"
-                    "100000 which may result in slow simulation.  The number"
-                    "of rays was automatically chosen to provide accurate"
-                    "room impulse response based on the room volume and the"
-                    "receiver radius around the microphones.  The number of"
-                    "rays may be reduced by increasing the size of the"
-                    "receiver.  This tends to happen especially for large"
-                    "rooms with small receivers.  The receiver is a sphere"
-                    "around the microphone and its radius (in meters) may be"
-                    "specified by providing the `receiver_radius` keyword"
-                    "argument to the `set_ray_tracing` method."
-                )
+            n_rays = self._compute_default_n_rays()
 
         self.rt_args["n_rays"] = n_rays
 
@@ -1317,10 +1321,17 @@ class Room(object):
         Room
             Unextruded room footprint; call ``.extrude(height, ...)`` to build the 3D room.
         """
+        if cls is not Room:
+            raise TypeError(
+                f"{cls.__name__}.from_corners() is not supported; use Room.from_corners(...).extrude(height)."
+            )
+
         # make sure the corners are wrapped in an ndarray
         corners = np.array(corners, dtype=np.float64)
         if corners.ndim != 2 or corners.shape[0] != 2 or corners.shape[1] < 3:
             raise ValueError("Arg corners must be more than two 2D points.")
+        if not np.all(np.isfinite(corners)):
+            raise ValueError("Arg corners must contain only finite coordinates.")
         n_walls = corners.shape[1]
 
         if sources is not None or mics is not None:
@@ -1329,9 +1340,9 @@ class Room(object):
                 "microphones after calling `.extrude(height)`."
             )
 
-        # We want to make sure the corners are ordered counter-clockwise
-        if libroom.area_2d_polygon(corners) <= 0:
-            corners = corners[:, ::-1]
+        area = float(libroom.area_2d_polygon(corners))
+        if abs(area) <= eps:
+            raise ValueError("Arg corners defines a degenerate zero-area polygon.")
 
         if materials is not None:
             if not isinstance(materials, list):
@@ -1350,6 +1361,12 @@ class Room(object):
             # walls, no scattering
             materials = [Material(0.0, 0.0)] * n_walls
 
+        # We want to make sure the corners are ordered counter-clockwise,
+        # remapping per-wall materials so each stays attached to its original edge.
+        if area < 0.0:
+            corners = corners[:, ::-1]
+            materials = [materials[(n_walls - 2 - i) % n_walls] for i in range(n_walls)]
+
         room = cls.__new__(cls)
         room.walls = []
         room.dim = 2
@@ -1364,7 +1381,7 @@ class Room(object):
         room.sources = []
         room.mic_array = None
         room._footprint_corners = corners.copy()
-        room._footprint_materials = list(materials)
+        room._footprint_materials = [copy.deepcopy(m) for m in materials]
         return room
 
     @classmethod
@@ -1526,18 +1543,22 @@ class Room(object):
                 "Can only extrude an unextruded 2D footprint created with Room.from_corners."
             )
 
+        height = float(height)
+        if not np.isfinite(height) or height <= 0.0:
+            raise ValueError("Extrusion height must be a finite positive number.")
+
         # default orientation vector is pointing up
         if v_vec is None:
             v_vec = np.array([0.0, 0.0, 1.0])
         else:
             v_vec = np.asarray(v_vec, dtype=np.float64)
+            if v_vec.shape != (3,) or not np.all(np.isfinite(v_vec)) or v_vec[2] <= 0.0:
+                raise ValueError(
+                    "v_vec must be a finite 3D vector with a positive z component."
+                )
 
         floor_corners = self._footprint_corners
         nw = floor_corners.shape[1]
-
-        # make sure the floor_corners are ordered anti-clockwise (for now)
-        if libroom.area_2d_polygon(floor_corners) <= 0:
-            floor_corners = np.fliplr(floor_corners)
 
         wall_corners = {}
         wall_materials = {}
@@ -1551,7 +1572,7 @@ class Room(object):
                     np.r_[floor_corners[:, i], 0] + height * v_vec,
                 ]
             ).T
-            wall_materials[name] = self._footprint_materials[i]
+            wall_materials[name] = copy.deepcopy(self._footprint_materials[i])
 
         if materials is not None:
             if not isinstance(materials, dict):
@@ -1568,12 +1589,12 @@ class Room(object):
                         "Expected materials of type pyroomacoustics.Material "
                         f"(got {type(mat)})."
                     )
+            materials = {k: copy.deepcopy(v) for k, v in materials.items()}
 
         else:
             # In this case, no material is provided, use totally reflective
             # walls, no scattering.
-            new_mat = Material(0.0, 0.0)
-            materials = {"floor": new_mat, "ceiling": new_mat}
+            materials = {"floor": Material(0.0, 0.0), "ceiling": Material(0.0, 0.0)}
 
         new_corners = {}
         new_corners["floor"] = np.pad(floor_corners, ((0, 1), (0, 0)), mode="constant")
@@ -1589,9 +1610,8 @@ class Room(object):
 
         # If some of the materials used are multi-band, we need to resample
         # all of them to have the same number of values
-        unique_materials = list({id(m): m for m in wall_materials.values()}.values())
-        if not Material.all_flat(unique_materials):
-            for mat in unique_materials:
+        if not Material.all_flat(wall_materials):
+            for mat in wall_materials.values():
                 mat.resample(self.octave_bands)
 
         walls = []
@@ -1605,28 +1625,29 @@ class Room(object):
                 )
             )
 
-        self.walls = walls
-        self.dim = 3
+        # Validate convexity/engine initialization before committing state changes
+        obstructing_walls = find_non_convex_walls(walls)
+        old_walls = self.walls
+        old_dim = self.dim
+        old_walls_id = self.wallsId
+        old_n_rays = self.rt_args.get("n_rays")
+        try:
+            self.walls = walls
+            self.dim = 3
+            self._wall_mapping()
+            if getattr(self, "_rt_n_rays_auto", False) or old_n_rays is None:
+                self.rt_args["n_rays"] = self._compute_default_n_rays()
+            self._init_room_engine(self.walls, obstructing_walls)
+        except Exception:
+            self.walls = old_walls
+            self.dim = old_dim
+            self.wallsId = old_walls_id
+            self.rt_args["n_rays"] = old_n_rays
+            self.room_engine = None
+            raise
+
         del self._footprint_corners
         del self._footprint_materials
-
-        # Update wall mapping, compute volume-dependent default n_rays if needed,
-        # and initialize the C++ room engine
-        self._wall_mapping()
-        if (
-            getattr(self, "_rt_n_rays_auto", False)
-            or self.rt_args.get("n_rays") is None
-        ):
-            self._set_ray_tracing_options(
-                use_ray_tracing=self.simulator_state["rt_needed"],
-                n_rays=None,
-                receiver_radius=self.rt_args["receiver_radius"],
-                energy_thres=self.rt_args["energy_thres"],
-                time_thres=self.rt_args["time_thres"],
-                hist_bin_size=self.rt_args["hist_bin_size"],
-                receiver_n_directions=self.rt_args["receiver_n_directions"],
-            )
-        self._init_room_engine()
         return self
 
     def plot(
@@ -1786,6 +1807,8 @@ class Room(object):
         axes: matplotlib list of axes objects
             Axes for further modifications
         """
+
+        self._require_3d()
 
         if kind is None:
             kind = "tf" if FD else "ir"
@@ -2060,7 +2083,7 @@ class Room(object):
 
         Parameters
         -----------
-        position: ndarray, shape: (2,) or (3,)
+        position: ndarray, shape: (3,)
             The location of the source in the room
         signal: ndarray, shape: (n_samples,), optional
             The signal played by the source
@@ -2555,6 +2578,8 @@ class Room(object):
             instance of the wall with this name
         """
 
+        self._require_3d()
+
         if name in self.wallsId:
             return self.walls[self.wallsId[name]]
         else:
@@ -2678,7 +2703,7 @@ class Room(object):
         n = wall.normal / np.linalg.norm(wall.normal)
 
         if len(c) != 3:
-            raise ValueError("The function wall_area3D only supports ")
+            raise ValueError("The function wall_area only supports 3D walls.")
 
         sum_vect = [0.0, 0.0, 0.0]
         num_vertices = len(c[0])
@@ -2841,6 +2866,8 @@ class Room(object):
             An array that contains the measured RT60 for all the RIR.
         """
 
+        self._require_3d()
+
         rt60 = np.zeros((self.n_mics, self.n_sources))
 
         for m in range(self.n_mics):
@@ -2886,7 +2913,7 @@ class ShoeBox(Room):
     materials : `Material` object or `dict` of `Material` objects
         See `pyroomacoustics.parameters.Material`. If providing a `dict`,
         you must provide a `Material` object for each wall: 'east',
-        'west', 'north', 'south', 'ceiling' (3D), 'floor' (3D).
+        'west', 'north', 'south', 'ceiling', 'floor'.
     temperature: float, optional
         The air temperature in the room in degree Celsius. By default, set so
         that speed of sound is 343 m/s.
@@ -2967,7 +2994,7 @@ class ShoeBox(Room):
                     "`materials` must be a `Material` object or "
                     "a `dict` specifying a `Material` object for"
                     " each wall: 'east', 'west', 'north', "
-                    "'south', 'ceiling' (3D), 'floor' (3D)."
+                    "'south', 'ceiling', 'floor'."
                 )
 
             for w_name in self.wall_names:
@@ -3032,14 +3059,18 @@ class ShoeBox(Room):
         Parameters
         ----------
         pos: array_like
-            The position to test in an array of size 2 for a 2D room and 3 for a 3D room
+            The 3D position to test (array of shape ``(3,)``).
 
         Returns
         -------
         True if ``pos`` is a point in the room, ``False`` otherwise.
         """
-        pos = np.array(pos)
-        return np.all(pos >= 0) and np.all(pos <= self.shoebox_dim)
+        pos = np.asarray(pos)
+        if pos.shape != (3,):
+            raise ValueError(
+                f"Dimension of room (3) and pos (shape {pos.shape}) must match."
+            )
+        return bool(np.all(pos >= 0) and np.all(pos <= self.shoebox_dim))
 
     def to_geometry(self):
         """Convert this 3D ``ShoeBox`` into an immutable :py:class:`ShoeBoxGeometry`."""

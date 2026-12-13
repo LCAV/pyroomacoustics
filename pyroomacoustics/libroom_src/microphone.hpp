@@ -37,6 +37,8 @@
 
 template <size_t D>
 class Microphone {
+  static_assert(D == 3, "Only 3D microphones are supported.");
+
   /*
    * This is the basic microphone class. It works as an omnidirectional
    * microphone.
