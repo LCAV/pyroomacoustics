@@ -51,6 +51,13 @@
 
 namespace detail {
 
+/*
+ * SplitMix64 integer mixer (Steele, Lea, and Flood, 2014).
+ * Scrambles a (seed, chunk_index) combination with full bit avalanche to
+ * produce independent, well-distributed 64-bit seeds for per-chunk
+ * std::mt19937_64 instances in run_parallel_rays (avoiding correlated outputs
+ * from sequential integer seeds).
+ */
 inline std::uint64_t splitmix64(std::uint64_t x) {
   x += 0x9e3779b97f4a7c15ULL;
   x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
