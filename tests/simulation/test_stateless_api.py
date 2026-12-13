@@ -545,3 +545,311 @@ def test_legacy_room_to_geometry_and_simulator_bridge():
     sb2 = pra.ShoeBox([5.0, 4.0], fs=16000)
     with pytest.raises(ValueError, match="3D-only"):
         sb2.to_geometry()
+
+
+def test_reflex_vertex_footprint_volume_and_normals():
+    # CCW L-shape starting right before the reflex vertex (2, 2); true area = 14, volume = 42
+    corners_reflex = np.array(
+        [[5.0, 2.0], [2.0, 2.0], [2.0, 4.0], [0.0, 4.0], [0.0, 0.0], [5.0, 0.0]]
+    )
+    geo = RoomGeometry.from_footprint(
+        corners_reflex, height=3.0, materials=pra.Material(0.2)
+    )
+    assert np.isclose(geo.volume, 42.0)
+
+    # CW footprint with per-wall materials should keep same volume & valid normals
+    side_mats = [pra.Material(0.1 * (i + 1)) for i in range(len(corners_reflex))]
+    geo_cw = RoomGeometry.from_footprint(
+        corners_reflex[::-1], height=3.0, materials=side_mats
+    )
+    assert np.isclose(geo_cw.volume, 42.0)
+
+    # Reject non-positive z in v_vec and non-finite coordinates
+    with pytest.raises(ValueError, match="v_vec"):
+        RoomGeometry.from_footprint(corners_reflex, height=3.0, v_vec=[1.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match="v_vec"):
+        RoomGeometry.from_footprint(corners_reflex, height=3.0, v_vec=[0.0, 0.0, -1.0])
+    bad = corners_reflex.copy()
+    bad[0, 0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        RoomGeometry.from_footprint(bad, height=3.0)
+
+
+def test_contains_borders_non_shoebox_and_anechoic_nan():
+    # Non-shoebox general room from footprint and from mesh
+    corners = np.array(
+        [[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [2.0, 2.0], [2.0, 4.0], [0.0, 4.0]]
+    )
+    geo = RoomGeometry.from_footprint(corners, height=3.0)
+
+    border_pts = [
+        [0.0, 1.0, 1.5],  # wall face interior
+        [2.5, 0.0, 0.0],  # wall edge
+        [0.0, 0.0, 0.0],  # convex vertex
+        [2.0, 2.0, 1.5],  # reflex edge
+        [2.0, 2.0, 3.0],  # reflex vertex
+        [1.0, 1.0, 3.0],  # ceiling face
+    ]
+    for pt in border_pts:
+        assert geo.is_inside(pt, include_borders=True), f"Expected inside border: {pt}"
+        assert not geo.is_inside(
+            pt, include_borders=False
+        ), f"Expected outside border: {pt}"
+
+    assert geo.is_inside([1.0, 1.0, 1.5], include_borders=False)
+    assert not geo.is_inside([3.5, 3.5, 1.5], include_borders=True)
+    assert not geo.is_inside([np.nan, 1.0, 1.0], include_borders=True)
+
+    # Mesh cube border check
+    verts, faces = _cube_mesh(4.0, 3.0, 2.0)
+    geo_mesh = RoomGeometry.from_mesh(verts, faces)
+    assert geo_mesh.is_inside([0.0, 1.5, 1.0], include_borders=True)
+    assert not geo_mesh.is_inside([0.0, 1.5, 1.0], include_borders=False)
+    assert geo_mesh.is_inside([4.0, 3.0, 2.0], include_borders=True)
+    assert not geo_mesh.is_inside([4.0, 3.0, 2.0], include_borders=False)
+
+    # Anechoic rejects NaN/Inf points in is_inside
+    ane = AnechoicGeometry()
+    assert not ane.is_inside([np.nan, 0.0, 0.0])
+    assert not ane.is_inside([np.inf, 0.0, 0.0])
+    np.testing.assert_array_equal(
+        ane.is_inside([[1.0, 2.0, 3.0], [np.nan, 0.0, 0.0]]), [True, False]
+    )
+
+
+def test_medium_single_element_air_absorption_and_validation():
+    geo = ShoeBoxGeometry([6.0, 5.0, 3.0], materials=pra.Material(0.2))
+    med = Medium(air_absorption=[0.005])
+    sim = Simulator(geo, fs=16000, medium=med, ism=ISMConfig(max_order=1))
+    assert sim.air_absorption.shape == (sim.octave_bands.n_bands,)
+    np.testing.assert_allclose(sim.air_absorption, 0.005)
+
+    # rt60_theory(per_band=True) must not raise IndexError and must match expected formula
+    t60_bands = geo.rt60_theory("sabine", medium=med, per_band=True, fs=16000)
+    assert t60_bands.shape == (sim.octave_bands.n_bands,)
+    assert np.allclose(t60_bands, t60_bands[0])
+    assert np.isfinite(geo.rt60_theory("sabine", medium=med, fs=16000))
+
+    # Extreme negative temperature producing non-positive speed of sound is rejected
+    with pytest.raises(ValueError, match="speed of sound"):
+        Medium(temperature=-1000.0)
+
+
+def test_dataclass_equality_and_hashing():
+    s1 = Source([1.0, 2.0, 3.0], delay=0.1, name="s")
+    s2 = Source([1.0, 2.0, 3.0], delay=0.1, name="s")
+    s3 = Source([1.0, 2.0, 3.5], delay=0.1, name="s")
+    assert s1 == s2
+    assert s1 != s3
+    assert hash(s1) == hash(s2)
+
+    m1 = Microphone([4.0, 5.0, 1.5], name="m")
+    m2 = Microphone([4.0, 5.0, 1.5], name="m")
+    assert m1 == m2
+    assert hash(m1) == hash(m2)
+
+    med1 = Medium(air_absorption=[0.001, 0.002])
+    med2 = Medium(air_absorption=[0.001, 0.002])
+    med3 = Medium(air_absorption=False)
+    assert med1 == med2
+    assert med1 != med3
+    assert hash(med1) == hash(med2)
+
+    cfg1 = RIRConfig()
+    cfg2 = RIRConfig()
+    assert cfg1 == cfg2
+    assert hash(cfg1) == hash(cfg2)
+
+    # RIRResult & ISMPaths equality must not raise ValueError on array comparison
+    geo = ShoeBoxGeometry([5.0, 4.0, 3.0], materials=pra.Material(0.3))
+    r1 = compute_rir(
+        geo,
+        [1.0, 1.0, 1.0],
+        [3.0, 2.0, 1.5],
+        fs=8000,
+        ism=ISMConfig(max_order=1),
+        return_paths=True,
+    )
+    r2 = compute_rir(
+        geo,
+        [1.0, 1.0, 1.0],
+        [3.0, 2.0, 1.5],
+        fs=8000,
+        ism=ISMConfig(max_order=1),
+        return_paths=True,
+    )
+    assert r1 == r2
+    assert r1.ism_paths == r2.ism_paths
+
+
+def test_render_silent_sources_and_validation():
+    geo = ShoeBoxGeometry([6.0, 5.0, 3.0], materials=pra.Material(0.3))
+    res = compute_rir(
+        geo,
+        [[1.0, 1.5, 1.2], [4.5, 3.5, 1.8]],
+        [[2.5, 2.5, 1.5], [3.5, 2.0, 1.5]],
+        fs=8000,
+        ism=ISMConfig(max_order=1),
+    )
+    rng = np.random.default_rng(1)
+    sig = rng.standard_normal(1000)
+
+    # Silent source (None) with snr must NOT produce NaN
+    mixed = res.render([sig, None], snr=10.0, ref_mic=0, seed=5)
+    assert np.all(np.isfinite(mixed))
+
+    # All-silent sources with snr raises clear ValueError
+    with pytest.raises(ValueError, match="zero energy"):
+        res.render([None, np.zeros(100)], snr=10.0, ref_mic=0, seed=5)
+
+    # Invalid delays, sigma2_awgn, ref_mic rejected
+    with pytest.raises(ValueError, match="delays"):
+        res.render([sig, sig], delays=[-0.1, 0.0])
+    with pytest.raises(ValueError, match="sigma2_awgn"):
+        res.render([sig, sig], sigma2_awgn=-1.0)
+    with pytest.raises(ValueError, match="ref_mic"):
+        res.render([sig, sig], snr=10.0, ref_mic=-1)
+
+
+def test_multiband_concurrent_thread_safety_and_single_bvh():
+    geo = RoomGeometry.from_footprint(
+        [[0.0, 0.0], [0.0, 5.0], [3.0, 5.0], [3.0, 2.5], [6.0, 2.5], [6.0, 0.0]],
+        height=3.0,
+        materials=pra.Material("hard_surface", 0.15),
+    )
+    med = Medium(temperature=20.0, humidity=50.0, air_absorption=True)
+    sim = Simulator(
+        geo,
+        fs=16000,
+        medium=med,
+        ism=ISMConfig(max_order=2),
+        rt=RayTracingConfig(n_rays=800, time_thres=0.6),
+        num_threads=2,
+    )
+    jobs = [
+        ([1.0 + 0.1 * i, 1.0, 1.5], [[1.5, 4.0, 1.5], [5.0, 1.0, 1.5]], 2000 + i)
+        for i in range(6)
+    ]
+
+    seq = [sim.compute_rir(s, m, seed=sd) for s, m, sd in jobs]
+    # Source validation must reuse sim._cpp_geometry and NOT trigger a second BVH build on geo
+    assert geo._query_cpp_geo is None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        par = list(
+            pool.map(lambda job: sim.compute_rir(job[0], job[1], seed=job[2]), jobs)
+        )
+    for a, b in zip(seq, par):
+        assert a == b
+
+
+def test_config_and_cpp_edge_cases():
+    # RIRConfig rejects even frac_delay_length and non-finite floats
+    with pytest.raises(ValueError, match="odd"):
+        RIRConfig(frac_delay_length=80)
+    with pytest.raises(ValueError, match="finite"):
+        RIRConfig(hpf_fc=float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        RayTracingConfig(time_thres=float("inf"))
+    with pytest.raises(ValueError, match="finite"):
+        ISMConfig(max_rand_disp=float("nan"))
+
+    # Mismatched transducer types raise clear TypeError
+    geo = ShoeBoxGeometry([5.0, 4.0, 3.0], materials=pra.Material(0.3, 0.1))
+    with pytest.raises(TypeError, match="Microphone"):
+        compute_rir(geo, Microphone([1.0, 1.0, 1.0]), [2.0, 2.0, 1.5])
+    with pytest.raises(TypeError, match="Source"):
+        compute_rir(geo, [1.0, 1.0, 1.0], Source([2.0, 2.0, 1.5]))
+
+    # Outside microphone is zeroed in both ISM and RT (including ShoeBox!)
+    res_out = compute_rir(
+        geo,
+        [2.0, 2.0, 1.5],
+        [[3.0, 2.0, 1.5], [10.0, 10.0, 10.0]],
+        fs=8000,
+        ism=ISMConfig(max_order=1),
+        rt=RayTracingConfig(n_rays=500, time_thres=0.5),
+        seed=9,
+        return_components=True,
+    )
+    assert res_out.ism_rirs.shape == res_out.rirs.shape
+    assert res_out.rt_rirs.shape == res_out.rirs.shape
+    assert np.all(res_out.rirs[1, 0] == 0.0)
+    assert np.any(res_out.rirs[0, 0] != 0.0)
+
+    # Short all-zero RT-only RIR with small fdl and HPF enabled must not crash sosfiltfilt
+    res_short = compute_rir(
+        geo,
+        [2.0, 2.0, 1.5],
+        [[10.0, 10.0, 10.0]],
+        fs=8000,
+        ism=None,
+        rt=RayTracingConfig(n_rays=100, time_thres=0.5),
+        rir=RIRConfig(frac_delay_length=11, hpf_enable=True),
+        seed=1,
+    )
+    assert np.all(res_short.rirs == 0.0)
+
+    # Coincident source == mic in RT-only mode must remain finite (no 1/0 = inf)
+    res_coinc = compute_rir(
+        geo,
+        [2.0, 2.0, 1.5],
+        [[2.0, 2.0, 1.5]],
+        fs=8000,
+        ism=None,
+        rt=RayTracingConfig(n_rays=500, time_thres=0.5),
+        seed=2,
+    )
+    assert np.all(np.isfinite(res_coinc.rirs))
+
+    # Direct C++ RTParams invalid values throw ValueError (no UB / crash)
+    cpp_geo = geo.compile()
+    mic_spec = [pra.libroom.MicSpec3D(np.array([3.0, 2.0, 1.5], dtype=np.float32))]
+    for bad_params in [
+        pra.libroom.RTParams(343.0, 1e-7, -1.0, 0.5, 0.004, True, 1),
+        pra.libroom.RTParams(343.0, 1e-7, float("nan"), 0.5, 0.004, True, 1),
+        pra.libroom.RTParams(343.0, 1e-7, 1.0, 0.0, 0.004, True, 1),
+        pra.libroom.RTParams(float("nan"), 1e-7, 1.0, 0.5, 0.004, True, 1),
+    ]:
+        with pytest.raises(ValueError):
+            cpp_geo.ray_tracing(
+                np.array([1.0, 1.0, 1.0], dtype=np.float32),
+                mic_spec,
+                100,
+                bad_params,
+                1,
+                0,
+            )
+
+    # n_rays=0 and empty mics return cleanly
+    rt_empty = cpp_geo.ray_tracing(
+        np.array([1.0, 1.0, 1.0], dtype=np.float32),
+        [],
+        0,
+        pra.libroom.RTParams(),
+        0,
+        0,
+    )
+    assert rt_empty.histograms == []
+
+
+def test_room_to_simulator_rt_44100_and_inward_mesh():
+    # Verify hist_bin_size doesn't suffer double-floor sample loss at fs=44100
+    sb = pra.ShoeBox(
+        [6.0, 5.0, 3.0],
+        fs=44100,
+        materials=pra.Material(0.25, 0.15),
+        max_order=1,
+        ray_tracing=True,
+    )
+    sb.set_ray_tracing(n_rays=200, hist_bin_size=29 / 44100.0)
+    sim = sb.to_simulator()
+    assert sim._rt_hist_bin_size_samples == sb.rt_args["hist_bin_size_samples"]
+
+    # Inward-wound mesh (negative volume) rejected clearly when RT is enabled
+    verts, faces = _cube_mesh(4.0, 3.0, 2.0)
+    inward_faces = faces[:, ::-1]
+    geo_inward = RoomGeometry.from_mesh(verts, inward_faces)
+    assert geo_inward.volume < 0.0
+    with pytest.raises(ValueError, match="volume"):
+        Simulator(geo_inward, fs=16000, rt=RayTracingConfig(n_rays=100))

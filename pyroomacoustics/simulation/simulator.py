@@ -53,12 +53,13 @@ from .transducers import (
 
 def _pack_rirs(
     grid: List[List[np.ndarray]],
+    min_len: int = 0,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Pack a jagged ``[mic][src]`` list of 1D arrays into ``(M, S, L)`` + ``lengths``."""
     M = len(grid)
     S = len(grid[0]) if M > 0 else 0
     lengths = np.empty((M, S), dtype=np.int64)
-    max_len = 0
+    max_len = int(min_len)
     dtypes = []
     for m in range(M):
         for s in range(S):
@@ -196,7 +197,14 @@ class Simulator:
         self._rt_default_mic_dirs: Optional[np.ndarray] = None
 
         if self._rt is not None:
-            hbss = max(1, math.floor(self._fs * self._rt.hist_bin_size))
+            if not np.isfinite(self._geometry.volume) or self._geometry.volume <= 0.0:
+                raise ValueError(
+                    "Ray tracing requires a room geometry with finite positive "
+                    f"volume (got volume={self._geometry.volume}; check outward "
+                    "wall/face winding)."
+                )
+            # Small epsilon guards exact integer sample counts (e.g. k/fs * fs).
+            hbss = max(1, math.floor(self._fs * self._rt.hist_bin_size + 1e-12))
             hbs = hbss / self._fs
             self._rt_hist_bin_size_samples = hbss
             self._rt_hist_bin_size = hbs
@@ -400,12 +408,15 @@ class Simulator:
         n_sources = len(src_tuple)
         n_mics = len(mic_tuple)
 
-        # Validate that all sources lie inside the room.
-        for s_idx, src in enumerate(src_tuple):
-            if not self._geometry.is_inside(src.position):
-                raise ValueError(
-                    f"Source {s_idx} at {src.position.tolist()} is outside the room."
-                )
+        # Validate that all sources lie inside the room (reusing compiled C++ Geometry).
+        if not self._geometry.is_anechoic:
+            for s_idx, src in enumerate(src_tuple):
+                if not self._cpp_geometry.contains(
+                    src.position.astype(np.float32), True
+                ):
+                    raise ValueError(
+                        f"Source {s_idx} at {src.position.tolist()} is outside the room."
+                    )
 
         rng = (
             seed
@@ -493,8 +504,20 @@ class Simulator:
                         self._rt_n_rays
                     )
                     src_dirs_f32 = np.ascontiguousarray(src_dirs, dtype=np.float32)
+                    src_energies_arr = np.asarray(src_energies, dtype=np.float32)
+                    if src_energies_arr.ndim == 1:
+                        src_energies_arr = src_energies_arr[:, None]
+                    if src_energies_arr.shape[1] not in (1, self._n_bands):
+                        raise ValueError(
+                            f"Source {s} directivity returned {src_energies_arr.shape[1]} "
+                            f"frequency bands, which is incompatible with the room's "
+                            f"{self._n_bands} band(s). Use multi-band wall materials "
+                            "or matching octave-band settings."
+                        )
                     src_energies_f32 = np.ascontiguousarray(
-                        np.broadcast_to(src_energies, (self._rt_n_rays, self._n_bands)),
+                        np.broadcast_to(
+                            src_energies_arr, (self._rt_n_rays, self._n_bands)
+                        ),
                         dtype=np.float32,
                     )
                     rt_res = self._cpp_geometry.ray_tracing(
@@ -508,7 +531,13 @@ class Simulator:
                     )
 
                 for m in range(n_mics):
-                    rt_histograms[m][s] = rt_res.histograms[m]
+                    if mics_inside[m]:
+                        rt_histograms[m][s] = rt_res.histograms[m]
+                    else:
+                        rt_histograms[m][s] = [
+                            np.zeros((self._n_bands, 1), dtype=np.float32)
+                            for _ in range(mic_specs[m].n_dirs)
+                        ]
 
         # --- Stage 3: RIR synthesis ---
         c = self._medium.speed_of_sound
@@ -587,8 +616,14 @@ class Simulator:
                     for r in parts:
                         rir[: r.shape[0]] += r
 
-                if self._hpf_sos is not None:
-                    rir = np.ascontiguousarray(sosfiltfilt(self._hpf_sos, rir))
+                if self._hpf_sos is not None and rir.size > 0 and np.any(rir != 0):
+                    default_padlen = 3 * (2 * self._hpf_sos.shape[0] + 1)
+                    if rir.size > default_padlen:
+                        rir = np.ascontiguousarray(sosfiltfilt(self._hpf_sos, rir))
+                    elif rir.size > 1:
+                        rir = np.ascontiguousarray(
+                            sosfiltfilt(self._hpf_sos, rir, padlen=rir.size - 1)
+                        )
 
                 rir_grid[m].append(rir)
 
@@ -596,11 +631,11 @@ class Simulator:
 
         ism_rirs = None
         if ism_grid is not None:
-            ism_rirs, _ = _pack_rirs(ism_grid)
+            ism_rirs, _ = _pack_rirs(ism_grid, min_len=rirs.shape[2])
 
         rt_rirs = None
         if rt_grid is not None:
-            rt_rirs, _ = _pack_rirs(rt_grid)
+            rt_rirs, _ = _pack_rirs(rt_grid, min_len=rirs.shape[2])
 
         source_delays = np.array([s.delay for s in src_tuple], dtype=np.float64)
 

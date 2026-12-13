@@ -426,8 +426,8 @@ PYBIND11_MODULE(libroom, m) {
           "ray_tracing",
           static_cast<RTResult (Geometry::*)(
               const Vectorf<3> &, const std::vector<MicSpec3D> &,
-              const Eigen::Matrix<float, Eigen::Dynamic, 3> &,
-              const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic> &,
+              const Eigen::Ref<const RowMatrixX3f> &,
+              const Eigen::Ref<const RowMatrixXf> &,
               const RTParams &, size_t, std::uint64_t) const>(
               &Geometry::ray_tracing),
           py::arg("source_pos"), py::arg("mics"), py::arg("unit_vectors"),

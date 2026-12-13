@@ -2693,7 +2693,7 @@ class Room(object):
         )
         rt_cfg = (
             RayTracingConfig(
-                n_rays=self.rt_args["n_rays"],
+                n_rays=max(1, int(self.rt_args["n_rays"])),
                 receiver_radius=self.rt_args["receiver_radius"],
                 energy_thres=self.rt_args["energy_thres"],
                 time_thres=self.rt_args["time_thres"],
@@ -2710,8 +2710,8 @@ class Room(object):
             hpf_enable=constants.get("rir_hpf_enable"),
             hpf_fc=constants.get("rir_hpf_fc"),
             hpf_kwargs=constants.get("rir_hpf_kwargs"),
-            octave_bands_base_freq=constants.get("octave_bands_base_freq"),
-            octave_bands_n_fft=constants.get("octave_bands_n_fft"),
+            octave_bands_base_freq=self.octave_bands.base_freq,
+            octave_bands_n_fft=self.octave_bands.n_fft,
         )
         return Simulator(
             geo,
@@ -2732,7 +2732,10 @@ class Room(object):
                 "RIRs have not been computed yet; call compute_rir() first."
             )
         rirs, lengths = _pack_rirs(self.rir)
-        delays = np.array([s.delay for s in self.sources], dtype=np.float64)
+        if len(self.sources) == rirs.shape[1]:
+            delays = np.array([s.delay for s in self.sources], dtype=np.float64)
+        else:
+            delays = None
         return RIRResult(rirs=rirs, lengths=lengths, fs=self.fs, source_delays=delays)
 
     def direct_snr(self, x, source=0):

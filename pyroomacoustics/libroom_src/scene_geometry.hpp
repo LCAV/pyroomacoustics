@@ -67,6 +67,10 @@ inline std::uint64_t splitmix64(std::uint64_t x) {
 
 }  // namespace detail
 
+using RowMatrixX3f = Eigen::Matrix<float, Eigen::Dynamic, 3, Eigen::RowMajor>;
+using RowMatrixXf =
+    Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+
 /*
  * Immutable, copyable, thread-safe 3D microphone specification for ray tracing.
  * Holds location and an optional shared KD-tree over directional bin vectors.
@@ -81,14 +85,24 @@ struct MicSpec3D {
   std::shared_ptr<const MatrixXf> directions;
   std::shared_ptr<const KDTree> kdtree;
 
-  explicit MicSpec3D(const Vectorf<3> &_loc) : loc(_loc), n_dirs(1) {}
+  explicit MicSpec3D(const Vectorf<3> &_loc) : loc(_loc), n_dirs(1) {
+    if (!loc.allFinite()) {
+      throw std::invalid_argument("MicSpec3D location must be finite.");
+    }
+  }
 
   MicSpec3D(const Vectorf<3> &_loc, const MatrixXf &_directions)
       : loc(_loc), n_dirs(1) {
+    if (!loc.allFinite()) {
+      throw std::invalid_argument("MicSpec3D location must be finite.");
+    }
+    if (_directions.size() > 0 && _directions.cols() != 3) {
+      throw std::invalid_argument(
+          "MicSpec3D directions must have shape (n_dirs, 3).");
+    }
     if (_directions.rows() > 1) {
-      if (_directions.cols() != 3) {
-        throw std::runtime_error(
-            "MicSpec3D directions must have shape (n_dirs, 3).");
+      if (!_directions.allFinite()) {
+        throw std::invalid_argument("MicSpec3D directions must be finite.");
       }
       auto dir_ptr = std::make_shared<MatrixXf>(_directions);
       auto tree_ptr = std::make_shared<KDTree>(
@@ -168,6 +182,10 @@ class Geometry {
  public:
   static constexpr int dim = 3;
 
+  // Non-copyable because MeshBVH (tinybvh::BVH4_CPU) owns raw heap allocations.
+  Geometry(const Geometry &) = delete;
+  Geometry &operator=(const Geometry &) = delete;
+
   // Constructor for general 3D polygonal/mesh rooms.
   Geometry(const std::vector<Wall<3>> &_walls,
            const std::vector<int> &_obstructing_walls)
@@ -213,14 +231,24 @@ class Geometry {
         shoebox_size_(_room_size),
         shoebox_absorption_(_absorption),
         shoebox_scattering_(_scattering) {
-    if (_room_size.minCoeff() <= 0.f) {
-      throw std::runtime_error(
-          "Error: ShoeBox dimensions must be strictly positive.");
+    if (!_room_size.allFinite() || _room_size.minCoeff() <= 0.f) {
+      throw std::invalid_argument(
+          "Error: ShoeBox dimensions must be finite and strictly positive.");
     }
     if (_absorption.rows() != _scattering.rows() || _absorption.rows() < 1) {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Error: Absorption and scattering must have the same number of "
           "frequency bands (>= 1).");
+    }
+    if (!_absorption.allFinite() || _absorption.minCoeff() < 0.f ||
+        _absorption.maxCoeff() > 1.f) {
+      throw std::invalid_argument(
+          "Error: ShoeBox absorption coefficients must be finite and in [0, 1].");
+    }
+    if (!_scattering.allFinite() || _scattering.minCoeff() < 0.f ||
+        _scattering.maxCoeff() > 1.f) {
+      throw std::invalid_argument(
+          "Error: ShoeBox scattering coefficients must be finite and in [0, 1].");
     }
     n_bands_ = static_cast<size_t>(_absorption.rows());
     make_shoebox_walls(_room_size, _absorption, _scattering);
@@ -245,6 +273,9 @@ class Geometry {
    * Thread-safe, deterministic point-in-room test (uses local RNG only).
    */
   bool contains(const Vectorf<3> &point, bool include_borders = true) const {
+    if (!point.allFinite()) {
+      return false;
+    }
     if (is_shoebox_) {
       if (include_borders) {
         return (point[0] >= 0.f && point[0] <= shoebox_size_[0] &&
@@ -262,6 +293,19 @@ class Geometry {
         point[1] < bbox_min_[1] - eps || point[1] > bbox_max_[1] + eps ||
         point[2] < bbox_min_[2] - eps || point[2] > bbox_max_[2] + eps) {
       return false;
+    }
+
+    // Exact border check: if `point` lies within `eps` of any wall polygon
+    // (face interior, edge, or vertex), resolve `include_borders` directly.
+    // Once this passes, `point` is guaranteed strictly > eps from all walls,
+    // so BVH ray casting cannot suffer t < 0 boundary misses.
+    for (const auto &w : walls_) {
+      if (std::abs((point - w.origin).dot(w.normal)) <= eps) {
+        Eigen::Vector2f flat_pt = w.basis.adjoint() * (point - w.origin);
+        if (is_inside_2d_polygon(flat_pt, w.flat_corners) >= 0) {
+          return include_borders;
+        }
+      }
     }
 
     // Local deterministic PRNG (zero global state, 100% thread-safe).
@@ -351,7 +395,7 @@ class Geometry {
    */
   ISMResult image_source_model(
       const Vectorf<3> &source,
-      const Eigen::Matrix<float, Eigen::Dynamic, 3> &mic_locs, int max_order,
+      const Eigen::Ref<const RowMatrixX3f> &mic_locs, int max_order,
       bool is_hybrid_sim) const {
     if (max_order < 0) {
       return ISMResult{};
@@ -370,18 +414,21 @@ class Geometry {
    */
   RTResult ray_tracing(
       const Vectorf<3> &source_pos, const std::vector<MicSpec3D> &mics,
-      const Eigen::Matrix<float, Eigen::Dynamic, 3> &unit_vectors,
-      const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic> &energies,
+      const Eigen::Ref<const RowMatrixX3f> &unit_vectors,
+      const Eigen::Ref<const RowMatrixXf> &energies,
       const RTParams &params, size_t num_threads = 1,
       std::uint64_t seed = 0) const {
+    if (!source_pos.allFinite()) {
+      throw std::invalid_argument("source_pos must be finite.");
+    }
     if (unit_vectors.rows() != energies.rows()) {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Error: unit_vectors and energies must have the same number of "
           "rows.");
     }
     if (energies.cols() != 1 &&
         static_cast<size_t>(energies.cols()) != n_bands_) {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Error: energies columns must be 1 or match Geometry.n_bands.");
     }
 
@@ -413,6 +460,9 @@ class Geometry {
                        const std::vector<MicSpec3D> &mics, size_t n_rays,
                        const RTParams &params, size_t num_threads = 1,
                        std::uint64_t seed = 0) const {
+    if (!source_pos.allFinite()) {
+      throw std::invalid_argument("source_pos must be finite.");
+    }
     const float energy_value =
         (n_rays > 0) ? (constants::ENERGY_0 / static_cast<float>(n_rays)) : 0.f;
     const Eigen::ArrayXf energy_0 =
@@ -620,7 +670,7 @@ class Geometry {
 
   void image_sources_dfs(
       ImageSource<3> &is, int max_order, bool is_hybrid_sim,
-      const Eigen::Matrix<float, Eigen::Dynamic, 3> &mic_locs,
+      const Eigen::Ref<const RowMatrixX3f> &mic_locs,
       std::vector<ImageSource<3>> &visible_sources) const {
     const size_t n_mics = static_cast<size_t>(mic_locs.rows());
     bool any_visible = false;
@@ -657,7 +707,7 @@ class Geometry {
 
   ISMResult image_source_general(
       const Vectorf<3> &source,
-      const Eigen::Matrix<float, Eigen::Dynamic, 3> &mic_locs, int max_order,
+      const Eigen::Ref<const RowMatrixX3f> &mic_locs, int max_order,
       bool is_hybrid_sim) const {
     const size_t n_mics = static_cast<size_t>(mic_locs.rows());
     std::vector<ImageSource<3>> visible_sources;
@@ -698,7 +748,7 @@ class Geometry {
 
   ISMResult image_source_shoebox(
       const Vectorf<3> &source,
-      const Eigen::Matrix<float, Eigen::Dynamic, 3> &mic_locs, int max_order,
+      const Eigen::Ref<const RowMatrixX3f> &mic_locs, int max_order,
       bool is_hybrid_sim) const {
     ISMResult res;
     const size_t n_image_sources =
@@ -926,11 +976,16 @@ class Geometry {
     Vectorf<3> dir = ray_direction;
     int next_wall_index = 0;
 
+    const float max_e0 = energy_0.maxCoeff();
+    if (!std::isfinite(max_e0) || max_e0 <= 0.f) {
+      return;
+    }
+
     scratch.transmitted = energy_0;
     float travel_dist = 0.f;
     int specular_counter = 0;
 
-    const float e_thres = energy_0.maxCoeff() * params.energy_thres;
+    const float e_thres = max_e0 * params.energy_thres;
     const float distance_thres = params.time_thres * params.sound_speed;
     const float hist_resolution = params.hist_bin_size * params.sound_speed;
     const double mic_radius_sq =
@@ -966,6 +1021,9 @@ class Geometry {
                              mic_radius_eps_sq) {
             const float distance = fabsf(impact_distance);
             const float travel_dist_at_mic = travel_dist + distance;
+            if (travel_dist_at_mic <= libroom_eps) {
+              continue;
+            }
 
             const double r_sq =
                 static_cast<double>(travel_dist_at_mic) * travel_dist_at_mic;
@@ -1012,25 +1070,45 @@ class Geometry {
   RTResult run_parallel_rays(const std::vector<MicSpec3D> &mics, size_t n_rays,
                              const RTParams &params, size_t num_threads,
                              std::uint64_t seed, TraceRayFn &&trace_ray) const {
-    if (params.sound_speed <= 0.f) {
-      throw std::invalid_argument("RTParams.sound_speed must be positive.");
+    if (!std::isfinite(params.sound_speed) || params.sound_speed <= 0.f) {
+      throw std::invalid_argument(
+          "RTParams.sound_speed must be finite and positive.");
     }
-    if (params.hist_bin_size <= 0.f) {
-      throw std::invalid_argument("RTParams.hist_bin_size must be positive.");
+    if (!std::isfinite(params.hist_bin_size) || params.hist_bin_size <= 0.f) {
+      throw std::invalid_argument(
+          "RTParams.hist_bin_size must be finite and positive.");
+    }
+    if (!std::isfinite(params.time_thres) || params.time_thres <= 0.f) {
+      throw std::invalid_argument(
+          "RTParams.time_thres must be finite and positive.");
+    }
+    if (!std::isfinite(params.receiver_radius) ||
+        params.receiver_radius <= 0.f) {
+      throw std::invalid_argument(
+          "RTParams.receiver_radius must be finite and positive.");
+    }
+    if (!std::isfinite(params.energy_thres) || params.energy_thres < 0.f) {
+      throw std::invalid_argument(
+          "RTParams.energy_thres must be finite and >= 0.");
+    }
+    const double n_bins_f =
+        static_cast<double>(params.time_thres) /
+            static_cast<double>(params.hist_bin_size) +
+        1.0;
+    if (!std::isfinite(n_bins_f) ||
+        n_bins_f > static_cast<double>(std::numeric_limits<int>::max() / 2)) {
+      throw std::invalid_argument(
+          "RTParams time_thres / hist_bin_size exceeds supported histogram "
+          "size.");
     }
     const size_t n_mics = mics.size();
-    const float hist_resolution = params.hist_bin_size * params.sound_speed;
-    const int init_cols_omni =
-        static_cast<int>(
-            static_cast<size_t>((params.time_thres * params.sound_speed) /
-                                hist_resolution) +
-            1);
+    const int init_cols_omni = static_cast<int>(n_bins_f);
 
-    auto make_hists = [&](bool prealloc_all) {
+    auto make_hists = [&]() {
       MicHistograms hists(n_mics);
       for (size_t m = 0; m < n_mics; ++m) {
         const size_t n_dirs = static_cast<size_t>(mics[m].n_dirs);
-        const int cols = (prealloc_all || n_dirs == 1) ? init_cols_omni : 0;
+        const int cols = (n_dirs == 1) ? init_cols_omni : 0;
         hists[m].reserve(n_dirs);
         for (size_t d = 0; d < n_dirs; ++d) {
           hists[m].emplace_back(static_cast<int>(n_bands_), cols);
@@ -1059,7 +1137,7 @@ class Geometry {
     };
 
     if (n_rays == 0 || n_mics == 0) {
-      return pack_result(make_hists(false));
+      return pack_result(make_hists());
     }
 
     // Deterministic chunked seeding: chunk c always uses the same PRNG seed
@@ -1071,7 +1149,7 @@ class Geometry {
         std::max<size_t>(1, std::min({num_threads, n_chunks}));
 
     if (n_workers == 1) {
-      MicHistograms hists = make_hists(false);
+      MicHistograms hists = make_hists();
       RayScratch scratch(n_bands_);
       for (size_t c = 0; c < n_chunks; ++c) {
         std::mt19937_64 chunk_rng(detail::splitmix64(
@@ -1087,7 +1165,7 @@ class Geometry {
 
     std::vector<MicHistograms> thread_hists(n_workers);
     for (size_t t = 0; t < n_workers; ++t) {
-      thread_hists[t] = make_hists(false);
+      thread_hists[t] = make_hists();
     }
 
     std::exception_ptr first_exc = nullptr;

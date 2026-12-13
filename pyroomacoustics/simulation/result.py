@@ -66,6 +66,27 @@ class ISMPaths:
     visible_mics: np.ndarray
     source_directions: np.ndarray
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ISMPaths):
+            return NotImplemented
+        return (
+            np.array_equal(self.images, other.images)
+            and np.array_equal(self.orders, other.orders)
+            and np.array_equal(self.orders_xyz, other.orders_xyz)
+            and np.array_equal(self.gen_walls, other.gen_walls)
+            and np.array_equal(self.attenuations, other.attenuations)
+            and np.array_equal(self.visible_mics, other.visible_mics)
+            and np.array_equal(self.source_directions, other.source_directions)
+        )
+
+
+def _opt_array_equal(a: Optional[np.ndarray], b: Optional[np.ndarray]) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return np.array_equal(a, b)
+
 
 @dataclass
 class RIRResult:
@@ -85,10 +106,11 @@ class RIRResult:
     fs : int
         Sampling frequency in Hz.
     ism_rirs : ndarray or None, shape (n_mics, n_sources, n_samples)
-        Optional ISM-only component (populated when ``return_components=True``).
+        Optional pre-HPF ISM-only component, zero-padded to ``n_samples``
+        (populated when ``return_components=True``).
     rt_rirs : ndarray or None, shape (n_mics, n_sources, n_samples)
-        Optional ray-tracing-only component (populated when
-        ``return_components=True``).
+        Optional pre-HPF ray-tracing-only component, zero-padded to
+        ``n_samples`` (populated when ``return_components=True``).
     ism_paths : list[ISMPaths] or None
         Optional per-source image source geometry (populated when
         ``return_paths=True``).
@@ -103,6 +125,19 @@ class RIRResult:
     rt_rirs: Optional[np.ndarray] = None
     ism_paths: Optional[List[ISMPaths]] = None
     source_delays: Optional[np.ndarray] = None
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, RIRResult):
+            return NotImplemented
+        return (
+            self.fs == other.fs
+            and np.array_equal(self.rirs, other.rirs)
+            and np.array_equal(self.lengths, other.lengths)
+            and _opt_array_equal(self.ism_rirs, other.ism_rirs)
+            and _opt_array_equal(self.rt_rirs, other.rt_rirs)
+            and self.ism_paths == other.ism_paths
+            and _opt_array_equal(self.source_delays, other.source_delays)
+        )
 
     @property
     def n_mics(self) -> int:
@@ -244,11 +279,29 @@ class RIRResult:
                 raise ValueError(
                     f"`delays` must have length {S} (got shape {delay_arr.shape})."
                 )
+        if not np.all(np.isfinite(delay_arr)) or np.any(delay_arr < 0.0):
+            raise ValueError(
+                f"`delays` must contain finite non-negative values (got {delay_arr})."
+            )
+
+        if sigma2_awgn is not None:
+            sig2 = float(sigma2_awgn)
+            if not np.isfinite(sig2) or sig2 < 0.0:
+                raise ValueError(
+                    f"`sigma2_awgn` must be finite and >= 0 (got {sigma2_awgn})."
+                )
+            sigma2_awgn = sig2
+
+        if snr is not None:
+            if not np.isfinite(float(snr)):
+                raise ValueError(f"`snr` must be finite (got {snr}).")
+            if not (0 <= ref_mic < M):
+                raise ValueError(f"`ref_mic` must be in [0, {M - 1}] (got {ref_mic}).")
 
         max_len_rir = int(self.lengths.max()) if self.lengths.size > 0 else 0
         max_sig_len = 0
         for s in range(S):
-            if sig_list[s] is not None:
+            if sig_list[s] is not None and sig_list[s].shape[0] > 0:
                 end_s = sig_list[s].shape[0] + int(np.floor(delay_arr[s] * self.fs))
                 if end_s > max_sig_len:
                     max_sig_len = end_s
@@ -302,9 +355,16 @@ class RIRResult:
             eff_sigma2 = None
         elif snr is not None:
             denom = np.std(premix[:, ref_mic, :], axis=1)
-            premix /= denom[:, None, None]
+            active = denom > 0.0
+            n_active = int(np.sum(active))
+            if n_active == 0:
+                raise ValueError(
+                    f"Cannot normalize for snr={snr}: all sources have zero "
+                    f"energy at ref_mic={ref_mic}."
+                )
+            premix[active] /= denom[active, None, None]
             mixed = np.sum(premix, axis=0)
-            eff_sigma2 = (10.0 ** (-snr / 10.0)) * S
+            eff_sigma2 = (10.0 ** (-snr / 10.0)) * n_active
         else:
             mixed = np.sum(premix, axis=0)
 

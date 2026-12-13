@@ -23,6 +23,7 @@
 # not, see <https://opensource.org/licenses/MIT>.
 """Immutable configuration dataclasses for stateless room acoustics simulation."""
 
+import math
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping, Optional
@@ -60,11 +61,13 @@ class ISMConfig:
             )
         object.__setattr__(self, "max_order", int(self.max_order))
         object.__setattr__(self, "use_rand_ism", bool(self.use_rand_ism))
-        if self.max_rand_disp < 0.0:
+        disp = float(self.max_rand_disp)
+        if not math.isfinite(disp) or disp < 0.0:
             raise ValueError(
-                f"ISMConfig.max_rand_disp must be >= 0 (got {self.max_rand_disp})."
+                "ISMConfig.max_rand_disp must be finite and >= 0 "
+                f"(got {self.max_rand_disp})."
             )
-        object.__setattr__(self, "max_rand_disp", float(self.max_rand_disp))
+        object.__setattr__(self, "max_rand_disp", disp)
 
 
 @dataclass(frozen=True)
@@ -112,23 +115,28 @@ class RayTracingConfig:
                     f"RayTracingConfig.n_rays must be > 0 (got {self.n_rays})."
                 )
             object.__setattr__(self, "n_rays", n_val)
-        if self.receiver_radius <= 0.0:
+        rr = float(self.receiver_radius)
+        if not math.isfinite(rr) or rr <= 0.0:
             raise ValueError(
-                "RayTracingConfig.receiver_radius must be > 0 "
+                "RayTracingConfig.receiver_radius must be finite and > 0 "
                 f"(got {self.receiver_radius})."
             )
-        if self.energy_thres < 0.0:
+        et = float(self.energy_thres)
+        if not math.isfinite(et) or et < 0.0:
             raise ValueError(
-                "RayTracingConfig.energy_thres must be >= 0 "
+                "RayTracingConfig.energy_thres must be finite and >= 0 "
                 f"(got {self.energy_thres})."
             )
-        if self.time_thres <= 0.0:
+        tt = float(self.time_thres)
+        if not math.isfinite(tt) or tt <= 0.0:
             raise ValueError(
-                f"RayTracingConfig.time_thres must be > 0 (got {self.time_thres})."
+                "RayTracingConfig.time_thres must be finite and > 0 "
+                f"(got {self.time_thres})."
             )
-        if self.hist_bin_size <= 0.0:
+        hbs = float(self.hist_bin_size)
+        if not math.isfinite(hbs) or hbs <= 0.0:
             raise ValueError(
-                "RayTracingConfig.hist_bin_size must be > 0 "
+                "RayTracingConfig.hist_bin_size must be finite and > 0 "
                 f"(got {self.hist_bin_size})."
             )
         if int(self.receiver_n_directions) <= 0:
@@ -136,10 +144,10 @@ class RayTracingConfig:
                 "RayTracingConfig.receiver_n_directions must be > 0 "
                 f"(got {self.receiver_n_directions})."
             )
-        object.__setattr__(self, "receiver_radius", float(self.receiver_radius))
-        object.__setattr__(self, "energy_thres", float(self.energy_thres))
-        object.__setattr__(self, "time_thres", float(self.time_thres))
-        object.__setattr__(self, "hist_bin_size", float(self.hist_bin_size))
+        object.__setattr__(self, "receiver_radius", rr)
+        object.__setattr__(self, "energy_thres", et)
+        object.__setattr__(self, "time_thres", tt)
+        object.__setattr__(self, "hist_bin_size", hbs)
         object.__setattr__(
             self, "receiver_n_directions", int(self.receiver_n_directions)
         )
@@ -175,8 +183,6 @@ class RIRConfig:
         Center frequency (Hz) of the lowest octave band. Default: ``125.0``.
     octave_bands_n_fft : int, optional
         FFT size used to build the octave-band filterbank. Default: ``512``.
-    octave_bands_keep_dc : bool, optional
-        If ``True``, extend the lowest band down to DC. Default: ``False``.
     """
 
     min_phase: bool = False
@@ -187,12 +193,12 @@ class RIRConfig:
     hpf_kwargs: Mapping[str, Any] = field(default_factory=lambda: _DEFAULT_HPF_KWARGS)
     octave_bands_base_freq: float = 125.0
     octave_bands_n_fft: int = 512
-    octave_bands_keep_dc: bool = False
 
     def __post_init__(self):
-        if int(self.frac_delay_length) < 1:
+        fdl = int(self.frac_delay_length)
+        if fdl < 1 or fdl % 2 == 0:
             raise ValueError(
-                "RIRConfig.frac_delay_length must be >= 1 "
+                "RIRConfig.frac_delay_length must be a positive odd integer "
                 f"(got {self.frac_delay_length})."
             )
         if int(self.sinc_lut_granularity) < 1:
@@ -200,11 +206,15 @@ class RIRConfig:
                 "RIRConfig.sinc_lut_granularity must be >= 1 "
                 f"(got {self.sinc_lut_granularity})."
             )
-        if self.hpf_fc <= 0.0:
-            raise ValueError(f"RIRConfig.hpf_fc must be > 0 (got {self.hpf_fc}).")
-        if self.octave_bands_base_freq <= 0.0:
+        hpf_fc = float(self.hpf_fc)
+        if not math.isfinite(hpf_fc) or hpf_fc <= 0.0:
             raise ValueError(
-                "RIRConfig.octave_bands_base_freq must be > 0 "
+                f"RIRConfig.hpf_fc must be finite and > 0 (got {self.hpf_fc})."
+            )
+        base_f = float(self.octave_bands_base_freq)
+        if not math.isfinite(base_f) or base_f <= 0.0:
+            raise ValueError(
+                "RIRConfig.octave_bands_base_freq must be finite and > 0 "
                 f"(got {self.octave_bands_base_freq})."
             )
         if int(self.octave_bands_n_fft) < 2:
@@ -213,15 +223,24 @@ class RIRConfig:
                 f"(got {self.octave_bands_n_fft})."
             )
         object.__setattr__(self, "min_phase", bool(self.min_phase))
-        object.__setattr__(self, "frac_delay_length", int(self.frac_delay_length))
+        object.__setattr__(self, "frac_delay_length", fdl)
         object.__setattr__(self, "sinc_lut_granularity", int(self.sinc_lut_granularity))
         object.__setattr__(self, "hpf_enable", bool(self.hpf_enable))
-        object.__setattr__(self, "hpf_fc", float(self.hpf_fc))
+        object.__setattr__(self, "hpf_fc", hpf_fc)
         object.__setattr__(self, "hpf_kwargs", MappingProxyType(dict(self.hpf_kwargs)))
-        object.__setattr__(
-            self, "octave_bands_base_freq", float(self.octave_bands_base_freq)
-        )
+        object.__setattr__(self, "octave_bands_base_freq", base_f)
         object.__setattr__(self, "octave_bands_n_fft", int(self.octave_bands_n_fft))
-        object.__setattr__(
-            self, "octave_bands_keep_dc", bool(self.octave_bands_keep_dc)
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.min_phase,
+                self.frac_delay_length,
+                self.sinc_lut_granularity,
+                self.hpf_enable,
+                self.hpf_fc,
+                tuple(sorted(self.hpf_kwargs.items())),
+                self.octave_bands_base_freq,
+                self.octave_bands_n_fft,
+            )
         )

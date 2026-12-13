@@ -205,7 +205,7 @@ def plot_scene(
             and i < len(result.ism_paths)
         ):
             paths = result.ism_paths[i]
-            mask = paths.orders <= img_order
+            mask = (paths.orders > 0) & (paths.orders <= img_order)
             if np.any(mask):
                 has_drawn_img = True
                 att_mean = np.maximum(np.mean(paths.attenuations, axis=0)[mask], 1e-6)
@@ -309,9 +309,14 @@ def plot_rir(
     else:
         raise ValueError('Invalid type for "select".')
 
+    if len(pairs) == 0:
+        raise ValueError("`select` cannot be empty.")
+
     rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
 
     def plot_func(ax, h):
+        if len(h) == 0:
+            return
         if kind == "ir":
             ax.plot(np.arange(len(h)) / float(result.fs / 1000.0), h)
         elif kind == "tf":

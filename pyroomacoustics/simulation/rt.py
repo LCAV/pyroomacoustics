@@ -183,7 +183,8 @@ def directional_sequence(
     # Compute the delta binary sequency first to compute local energy average
     # for each sequence bin.
     seq_bp = binary_sequence(times, fs, rng=rng)
-    seq_power = seq_rolling_power(seq_bp, int(hist_bin_size * fs), filter_length_mult=2)
+    hbss_local = max(1, int(round(hist_bin_size * fs)))
+    seq_power = seq_rolling_power(seq_bp, hbss_local, filter_length_mult=2)
     nonzero = seq_power > 1e-10
     seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
 

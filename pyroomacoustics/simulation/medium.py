@@ -114,7 +114,63 @@ class Medium:
 
         if self.air_absorption_center_freqs is not None:
             freqs = tuple(float(f) for f in self.air_absorption_center_freqs)
+            if len(freqs) == 0 or any(not np.isfinite(f) or f <= 0.0 for f in freqs):
+                raise ValueError(
+                    "`air_absorption_center_freqs` must contain finite positive frequencies."
+                )
+            if (
+                isinstance(self.air_absorption, np.ndarray)
+                and self.air_absorption.size > 1
+                and len(freqs) != self.air_absorption.size
+            ):
+                raise ValueError(
+                    "`air_absorption_center_freqs` length must match explicit "
+                    "`air_absorption` length."
+                )
             object.__setattr__(self, "air_absorption_center_freqs", freqs)
+
+        if not np.isfinite(self.speed_of_sound) or self.speed_of_sound <= 0.0:
+            raise ValueError(
+                "Effective speed of sound must be finite and positive "
+                f"(got {self.speed_of_sound} from temperature={self.temperature}, "
+                f"humidity={self.humidity})."
+            )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Medium):
+            return NotImplemented
+        if (
+            self.c != other.c
+            or self.temperature != other.temperature
+            or self.humidity != other.humidity
+            or self.air_absorption_center_freqs != other.air_absorption_center_freqs
+            or self.air_absorption_interp_kind != other.air_absorption_interp_kind
+        ):
+            return False
+        a_bool = isinstance(self.air_absorption, (bool, np.bool_))
+        b_bool = isinstance(other.air_absorption, (bool, np.bool_))
+        if a_bool != b_bool:
+            return False
+        if a_bool:
+            return bool(self.air_absorption) == bool(other.air_absorption)
+        return np.array_equal(self.air_absorption, other.air_absorption)
+
+    def __hash__(self) -> int:
+        air_key = (
+            ("bool", bool(self.air_absorption))
+            if isinstance(self.air_absorption, (bool, np.bool_))
+            else ("arr", tuple(self.air_absorption.tolist()))
+        )
+        return hash(
+            (
+                self.c,
+                self.temperature,
+                self.humidity,
+                air_key,
+                self.air_absorption_center_freqs,
+                self.air_absorption_interp_kind,
+            )
+        )
 
     @property
     def resolved_humidity(self) -> float:
@@ -184,7 +240,7 @@ class Medium:
 
         return np.asarray(
             octave_bands(
-                coeffs=self.air_absorption,
+                coeffs=self.air_absorption.tolist(),
                 center_freqs=(
                     list(self.air_absorption_center_freqs)
                     if self.air_absorption_center_freqs is not None

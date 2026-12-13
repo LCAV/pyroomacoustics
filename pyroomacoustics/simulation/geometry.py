@@ -58,29 +58,19 @@ def _polygon_normal_and_area_3d(corners: np.ndarray) -> Tuple[np.ndarray, float]
     Compute unit outward normal and area of a planar 3D polygon with vertices
     ordered counter-clockwise when viewed from outside.
 
+    Uses the translation-invariant Newell/Stokes cross-product sum so normals
+    and areas are exact even for non-convex polygons starting at a reflex vertex.
+
     Parameters
     ----------
     corners : ndarray, shape (K, 3)
     """
-    v0 = corners[0]
-    e1 = corners[1] - v0
-    e2 = corners[2] - v0
-    cross_sum = np.zeros(3, dtype=np.float64)
-    n_verts = corners.shape[0]
-    for i in range(n_verts):
-        cross_sum += np.cross(corners[i - 1], corners[i])
-    normal = np.cross(e1, e2)
-    norm_len = np.linalg.norm(normal)
+    rel = corners - corners[0]
+    cross_sum = np.sum(np.cross(rel[:-1], rel[1:]), axis=0)
+    norm_len = float(np.linalg.norm(cross_sum))
     if norm_len < 1e-12:
-        # Degenerate first triplet; fall back to Newell sum direction.
-        norm_len = np.linalg.norm(cross_sum)
-        if norm_len < 1e-12:
-            return np.array([0.0, 0.0, 1.0], dtype=np.float64), 0.0
-        normal = cross_sum / norm_len
-    else:
-        normal = normal / norm_len
-    area = 0.5 * abs(float(np.dot(normal, cross_sum)))
-    return normal, area
+        return np.array([0.0, 0.0, 1.0], dtype=np.float64), 0.0
+    return cross_sum / norm_len, 0.5 * norm_len
 
 
 def _find_non_convex_wall_indices(wall_corners: Sequence[np.ndarray]) -> list:
@@ -174,29 +164,40 @@ class RoomGeometry:
                     f"Wall {idx} corners must have row-major shape (K, 3) "
                     f"with K >= 3 (got {arr.shape})."
                 )
+            if not np.all(np.isfinite(arr)):
+                raise ValueError(f"Wall {idx} corners must contain only finite values.")
             arr = arr.copy()
             arr.setflags(write=False)
             cleaned_corners.append(arr)
 
         self._wall_corners: Tuple[np.ndarray, ...] = tuple(cleaned_corners)
 
+        # Deduplicate cloned materials by original object identity so shared
+        # materials are only resampled once in compile() / rt60_theory().
         if materials is None:
-            default_mat = Material(0.0, 0.0)
-            mats = tuple(_clone_material(default_mat) for _ in range(n_walls))
+            default_mat = _clone_material(Material(0.0, 0.0))
+            mats = tuple(default_mat for _ in range(n_walls))
         elif isinstance(materials, Material):
-            mats = tuple(_clone_material(materials) for _ in range(n_walls))
+            shared_mat = _clone_material(materials)
+            mats = tuple(shared_mat for _ in range(n_walls))
         else:
             mat_list = list(materials)
             if len(mat_list) != n_walls:
                 raise ValueError(
                     f"Expected {n_walls} materials (one per wall), got {len(mat_list)}."
                 )
+            cloned_by_id = {}
+            deduped = []
             for mat in mat_list:
                 if not isinstance(mat, Material):
                     raise TypeError(
                         f"Expected Material instances (got {type(mat).__name__})."
                     )
-            mats = tuple(_clone_material(m) for m in mat_list)
+                mid = id(mat)
+                if mid not in cloned_by_id:
+                    cloned_by_id[mid] = _clone_material(mat)
+                deduped.append(cloned_by_id[mid])
+            mats = tuple(deduped)
         self._materials: Tuple[Material, ...] = mats
 
         if wall_names is None:
@@ -273,6 +274,8 @@ class RoomGeometry:
                 "`vertices` must have shape (n_vertices, 3) with n_vertices >= 3 "
                 f"(got {verts.shape})."
             )
+        if not np.all(np.isfinite(verts)):
+            raise ValueError("`vertices` must contain only finite values.")
 
         faces_arr = np.asarray(faces)
         if not np.issubdtype(faces_arr.dtype, np.integer):
@@ -338,6 +341,8 @@ class RoomGeometry:
                 "`corners_2d` must have row-major shape (N, 2) with N >= 3 "
                 f"(got {pts.shape})."
             )
+        if not np.all(np.isfinite(pts)):
+            raise ValueError("`corners_2d` must contain only finite values.")
         height_val = float(height)
         if not np.isfinite(height_val) or height_val <= 0.0:
             raise ValueError(f"`height` must be positive (got {height}).")
@@ -346,8 +351,12 @@ class RoomGeometry:
             v_arr = np.array([0.0, 0.0, 1.0], dtype=np.float64)
         else:
             v_arr = np.asarray(v_vec, dtype=np.float64)
-            if v_arr.shape != (3,) or np.linalg.norm(v_arr) <= 0.0:
-                raise ValueError("`v_vec` must be a non-zero 3D vector of shape (3,).")
+            if v_arr.shape != (3,) or not np.all(np.isfinite(v_arr)) or v_arr[2] <= 0.0:
+                raise ValueError(
+                    "`v_vec` must be a finite 3D vector of shape (3,) with "
+                    "positive z component (`v_vec[2] > 0`)."
+                )
+            v_arr = v_arr / float(np.linalg.norm(v_arr))
 
         n_sides = pts.shape[0]
 
@@ -881,10 +890,34 @@ class AnechoicGeometry(RoomGeometry):
         if pts.ndim == 1:
             if pts.shape != (3,):
                 raise ValueError(f"Point must have shape (3,) (got {pts.shape}).")
-            return True
+            return bool(np.all(np.isfinite(pts)))
         if pts.ndim == 2 and pts.shape[1] == 3:
-            return np.ones(pts.shape[0], dtype=bool)
+            return np.all(np.isfinite(pts), axis=1)
         raise ValueError(f"`points` must have shape (3,) or (N, 3) (got {pts.shape}).")
 
-    def rt60_theory(self, *args, **kwargs):
+    def rt60_theory(
+        self,
+        formula: str = "sabine",
+        *,
+        medium: Optional[Medium] = None,
+        per_band: bool = False,
+        fs: int = 16000,
+        rir_config: Optional[RIRConfig] = None,
+    ) -> Union[float, np.ndarray]:
+        if formula not in ("sabine", "eyring"):
+            raise ValueError(
+                f"Only 'sabine' and 'eyring' formulas are supported (got {formula!r})."
+            )
+        if per_band:
+            med = Medium() if medium is None else medium
+            if med.has_air_absorption:
+                cfg = RIRConfig() if rir_config is None else rir_config
+                octave_bands = AntoniOctaveFilterBank(
+                    fs=fs,
+                    n_fft=cfg.octave_bands_n_fft,
+                    base_frequency=cfg.octave_bands_base_freq,
+                    slope=0,
+                )
+                return np.zeros(octave_bands.n_bands, dtype=np.float64)
+            return np.zeros(1, dtype=np.float64)
         return 0.0

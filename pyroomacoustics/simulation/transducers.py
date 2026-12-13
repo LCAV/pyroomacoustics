@@ -91,6 +91,21 @@ class Source:
         object.__setattr__(self, "position", pos)
         object.__setattr__(self, "delay", delay_val)
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Source):
+            return NotImplemented
+        return (
+            np.array_equal(self.position, other.position)
+            and self.directivity == other.directivity
+            and self.delay == other.delay
+            and self.name == other.name
+        )
+
+    def __hash__(self) -> int:
+        return hash(
+            (tuple(self.position.tolist()), self.directivity, self.delay, self.name)
+        )
+
 
 @dataclass(frozen=True)
 class Microphone:
@@ -116,6 +131,18 @@ class Microphone:
         _validate_directivity(self.directivity, "Microphone")
         object.__setattr__(self, "position", pos)
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Microphone):
+            return NotImplemented
+        return (
+            np.array_equal(self.position, other.position)
+            and self.directivity == other.directivity
+            and self.name == other.name
+        )
+
+    def __hash__(self) -> int:
+        return hash((tuple(self.position.tolist()), self.directivity, self.name))
+
 
 SourcesInput = Union[Source, Sequence[Source], np.ndarray, Sequence[Sequence[float]]]
 MicrophonesInput = Union[
@@ -123,14 +150,22 @@ MicrophonesInput = Union[
 ]
 
 
-def _normalize_transducers(items, cls, plural_name: str):
+def _normalize_transducers(items, cls, other_cls, plural_name: str):
     if isinstance(items, cls):
         return (items,)
+    if isinstance(items, other_cls):
+        raise TypeError(
+            f"Expected {cls.__name__} for `{plural_name}`, got {other_cls.__name__}."
+        )
 
-    # Check if sequence of cls objects (all elements must be cls if any is).
+    # Handle sequences (including mixed sequences of `cls` and 3D coordinate array-likes).
     if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
         if len(items) == 0:
             raise ValueError(f"`{plural_name}` cannot be empty.")
+        if any(isinstance(x, other_cls) for x in items):
+            raise TypeError(
+                f"`{plural_name}` cannot contain {other_cls.__name__} instances."
+            )
         if any(isinstance(x, cls) for x in items):
             out = []
             for x in items:
@@ -172,7 +207,7 @@ def normalize_sources(sources: SourcesInput) -> Tuple[Source, ...]:
     objects, a single 3D point of shape ``(3,)``, or a row-major array of shape
     ``(N, 3)``.
     """
-    return _normalize_transducers(sources, Source, "sources")
+    return _normalize_transducers(sources, Source, Microphone, "sources")
 
 
 def normalize_microphones(mics: MicrophonesInput) -> Tuple[Microphone, ...]:
@@ -183,4 +218,4 @@ def normalize_microphones(mics: MicrophonesInput) -> Tuple[Microphone, ...]:
     :py:class:`Microphone` objects, a single 3D point of shape ``(3,)``, or a
     row-major array of shape ``(N, 3)``.
     """
-    return _normalize_transducers(mics, Microphone, "mics")
+    return _normalize_transducers(mics, Microphone, Source, "mics")
