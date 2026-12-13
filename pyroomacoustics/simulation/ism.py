@@ -120,6 +120,8 @@ def compute_ism_rir(
     octave_bands,
     min_phase=True,
     air_abs_coeffs=None,
+    sinc_lut_granularity=None,
+    num_threads=None,
 ):
     """
     Compute the image source method part of the room impulse response
@@ -240,6 +242,13 @@ def compute_ism_rir(
 
     n_bands = oct_band_amplitude.shape[0]
 
+    lut_gran = (
+        constants.get("sinc_lut_granularity")
+        if sinc_lut_granularity is None
+        else sinc_lut_granularity
+    )
+    n_threads = constants.get("num_threads") if num_threads is None else num_threads
+
     if len(full_band_imp_resp) > 0:
         # Case 3) Full band RIR construction
         sample_frac = time * fs
@@ -251,8 +260,8 @@ def compute_ism_rir(
         libroom.fractional_delay(
             frac_delays,
             time_fp,
-            constants.get("sinc_lut_granularity"),
-            constants.get("num_threads"),
+            lut_gran,
+            n_threads,
         )
         full_band_imp_resp.append(frac_delays)
 
@@ -269,14 +278,12 @@ def compute_ism_rir(
         # now overlap-add all the short impulse responses
         n_max = int(time_ip.max() + irs.shape[1])
         rir = np.zeros(n_max, dtype=np.float32)
-        libroom.delay_sum(
-            irs.astype(np.float32), time_ip, rir, constants.get("num_threads")
-        )
+        libroom.delay_sum(irs.astype(np.float32), time_ip, rir, n_threads)
 
         if n_bands > 1 and not min_phase:
             # we want to trim the extra samples introduced by the octave
             # band filters
-            s = (constants.get("octave_bands_n_fft")) // 2
+            s = octave_bands.n_fft // 2
             rir = rir[s:]
 
     else:
@@ -305,8 +312,6 @@ def compute_ism_rir(
 
         n_bands = oct_band_amplitude.shape[0]
         time_f32 = time.astype(np.float32, copy=False)
-        lut_gran = constants.get("sinc_lut_granularity")
-        num_threads = constants.get("num_threads")
         if n_bands == 1:
             rir = np.zeros(N, dtype=np.float32)
             libroom.rir_builder(
@@ -316,7 +321,7 @@ def compute_ism_rir(
                 fs,
                 fdl,
                 lut_gran,
-                num_threads,
+                n_threads,
             )
         else:
             ir_bands = np.zeros((n_bands, N), dtype=np.float32)
@@ -327,7 +332,7 @@ def compute_ism_rir(
                 fs,
                 fdl,
                 lut_gran,
-                num_threads,
+                n_threads,
             )
             rir = octave_bands.combine_bands(ir_bands)
 

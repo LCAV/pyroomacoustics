@@ -29,6 +29,8 @@ import abc
 import dataclasses
 import itertools
 import math
+import threading
+from collections import OrderedDict
 from typing import List
 
 import numpy as np
@@ -332,12 +334,12 @@ class BaseOctaveFilterBank(metaclass=abc.ABCMeta):
             interpolator to use. Default is ‘linear’.
         """
 
-        if not isinstance(coeffs, (list, np.ndarray)):
+        if not isinstance(coeffs, (list, tuple, np.ndarray)):
             # when the parameter is a scalar just do flat extrapolation
-            ret = [coeffs] * self.n_bands
+            ret = [coeffs] * int(self.n_bands)
 
-        if len(coeffs) == 1:
-            ret = coeffs * int(self.n_bands)
+        elif len(coeffs) == 1:
+            ret = [float(coeffs[0])] * int(self.n_bands)
 
         else:
             # by default infer the center freq to be the low ones
@@ -623,8 +625,10 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             fc=self.base_freq, n=n_octaves, third=third
         )
         self.n_bands = self.centers.shape[0]
-        self._window_cache = {}
-        self._window_sq_cache = {}
+        self._cache_lock = threading.Lock()
+        self._cache_max_entries = 64
+        self._window_cache = OrderedDict()
+        self._window_sq_cache = OrderedDict()
 
         G, *_ = self._make_window_function(self.n_fft)
         self.filters = G.T.copy()
@@ -650,25 +654,43 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         https://github.com/pyfar/pyfar/blob/main/pyfar/dsp/filter/fractional_octaves.py#L339
         MIT License.
         """
-        cached = self._window_cache.get(n_fft)
-        if cached is None:
-            G, n_freq, k1, km, k2 = antoni_magnitude_octave_filter_response(
-                n_fft, self.centers, self.bands, self.fs, self.overlap_ratio, self.slope
-            )
-            for arr in (G, k1, km, k2):
-                arr.setflags(write=False)
-            cached = (G, n_freq, k1, km, k2)
+        with self._cache_lock:
+            cached = self._window_cache.get(n_fft)
+            if cached is not None:
+                self._window_cache.move_to_end(n_fft)
+                return cached
+
+        G, n_freq, k1, km, k2 = antoni_magnitude_octave_filter_response(
+            n_fft, self.centers, self.bands, self.fs, self.overlap_ratio, self.slope
+        )
+        for arr in (G, k1, km, k2):
+            arr.setflags(write=False)
+        cached = (G, n_freq, k1, km, k2)
+
+        with self._cache_lock:
             self._window_cache[n_fft] = cached
+            self._window_cache.move_to_end(n_fft)
+            while len(self._window_cache) > self._cache_max_entries:
+                self._window_cache.popitem(last=False)
         return cached
 
     def _get_window_sq(self, n_fft, dtype=np.float64):
         key = (n_fft, np.dtype(dtype))
-        G_sq = self._window_sq_cache.get(key)
-        if G_sq is None:
-            G, *_ = self._make_window_function(n_fft)
-            G_sq = np.asarray(G * G, dtype=dtype)
-            G_sq.setflags(write=False)
+        with self._cache_lock:
+            G_sq = self._window_sq_cache.get(key)
+            if G_sq is not None:
+                self._window_sq_cache.move_to_end(key)
+                return G_sq
+
+        G, *_ = self._make_window_function(n_fft)
+        G_sq = np.asarray(G * G, dtype=dtype)
+        G_sq.setflags(write=False)
+
+        with self._cache_lock:
             self._window_sq_cache[key] = G_sq
+            self._window_sq_cache.move_to_end(key)
+            while len(self._window_sq_cache) > self._cache_max_entries:
+                self._window_sq_cache.popitem(last=False)
         return G_sq
 
     def wavelet_analysis(self, x, band=None, oversampling=2):
