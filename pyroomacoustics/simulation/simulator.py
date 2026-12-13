@@ -637,8 +637,6 @@ class Simulator:
         if rt_grid is not None:
             rt_rirs, _ = _pack_rirs(rt_grid, min_len=rirs.shape[2])
 
-        source_delays = np.array([s.delay for s in src_tuple], dtype=np.float64)
-
         return RIRResult(
             rirs=rirs,
             lengths=lengths,
@@ -646,7 +644,6 @@ class Simulator:
             ism_rirs=ism_rirs,
             rt_rirs=rt_rirs,
             ism_paths=ism_paths_list,
-            source_delays=source_delays,
         )
 
 

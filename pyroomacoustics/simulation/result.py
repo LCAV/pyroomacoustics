@@ -114,8 +114,6 @@ class RIRResult:
     ism_paths : list[ISMPaths] or None
         Optional per-source image source geometry (populated when
         ``return_paths=True``).
-    source_delays : ndarray or None, shape (n_sources,)
-        Default per-source onset delays in seconds copied from ``Source.delay``.
     """
 
     rirs: np.ndarray
@@ -124,7 +122,6 @@ class RIRResult:
     ism_rirs: Optional[np.ndarray] = None
     rt_rirs: Optional[np.ndarray] = None
     ism_paths: Optional[List[ISMPaths]] = None
-    source_delays: Optional[np.ndarray] = None
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, RIRResult):
@@ -136,7 +133,6 @@ class RIRResult:
             and _opt_array_equal(self.ism_rirs, other.ism_rirs)
             and _opt_array_equal(self.rt_rirs, other.rt_rirs)
             and self.ism_paths == other.ism_paths
-            and _opt_array_equal(self.source_delays, other.source_delays)
         )
 
     @property
@@ -236,8 +232,7 @@ class RIRResult:
             arrays (which may have different lengths or ``None`` for silent
             sources).
         delays : sequence of float, optional
-            Per-source onset delays in seconds. Defaults to
-            ``self.source_delays`` (from ``Source.delay``) or zeros.
+            Per-source onset delays in seconds. Defaults to zeros.
         snr : float, optional
             Target SNR in dB at ``ref_mic``. Normalizes each source's premix
             signal to unit std at ``ref_mic`` and adds AWGN with variance
@@ -269,10 +264,7 @@ class RIRResult:
         S = self.n_sources
 
         if delays is None:
-            if self.source_delays is not None:
-                delay_arr = np.asarray(self.source_delays, dtype=np.float64)
-            else:
-                delay_arr = np.zeros(S, dtype=np.float64)
+            delay_arr = np.zeros(S, dtype=np.float64)
         else:
             delay_arr = np.asarray(delays, dtype=np.float64)
             if delay_arr.shape != (S,):

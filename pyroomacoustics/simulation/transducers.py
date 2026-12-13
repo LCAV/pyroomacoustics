@@ -59,8 +59,8 @@ class Source:
     """
     Immutable 3D acoustic source specification (pure geometry + directivity).
 
-    Audio waveforms are intentionally decoupled from ``Source`` and supplied at
-    auralization time via :py:meth:`RIRResult.render`.
+    Audio waveforms and onset delays are intentionally decoupled from ``Source``
+    and supplied at auralization time via :py:meth:`RIRResult.render`.
 
     Parameters
     ----------
@@ -68,28 +68,18 @@ class Source:
         3D Cartesian coordinates ``[x, y, z]`` in meters.
     directivity : Directivity, optional
         Source directivity pattern (``None`` for omnidirectional).
-    delay : float, optional
-        Default onset delay in seconds applied during ``RIRResult.render``.
-        Default: ``0.0``.
     name : str, optional
         Optional human-readable label.
     """
 
     position: np.ndarray
     directivity: Optional[Directivity] = None
-    delay: float = 0.0
     name: Optional[str] = None
 
     def __post_init__(self):
         pos = _validate_position_3d(self.position, "Source")
         _validate_directivity(self.directivity, "Source")
-        delay_val = float(self.delay)
-        if not np.isfinite(delay_val) or delay_val < 0.0:
-            raise ValueError(
-                f"Source.delay must be finite and >= 0 (got {self.delay})."
-            )
         object.__setattr__(self, "position", pos)
-        object.__setattr__(self, "delay", delay_val)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Source):
@@ -97,14 +87,11 @@ class Source:
         return (
             np.array_equal(self.position, other.position)
             and self.directivity == other.directivity
-            and self.delay == other.delay
             and self.name == other.name
         )
 
     def __hash__(self) -> int:
-        return hash(
-            (tuple(self.position.tolist()), self.directivity, self.delay, self.name)
-        )
+        return hash((tuple(self.position.tolist()), self.directivity, self.name))
 
 
 @dataclass(frozen=True)

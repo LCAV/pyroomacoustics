@@ -2732,11 +2732,7 @@ class Room(object):
                 "RIRs have not been computed yet; call compute_rir() first."
             )
         rirs, lengths = _pack_rirs(self.rir)
-        if len(self.sources) == rirs.shape[1]:
-            delays = np.array([s.delay for s in self.sources], dtype=np.float64)
-        else:
-            delays = None
-        return RIRResult(rirs=rirs, lengths=lengths, fs=self.fs, source_delays=delays)
+        return RIRResult(rirs=rirs, lengths=lengths, fs=self.fs)
 
     def direct_snr(self, x, source=0):
         """Computes the direct Signal-to-Noise Ratio"""

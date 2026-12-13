@@ -395,7 +395,7 @@ def test_render_parity_and_features():
     s0 = rng.standard_normal(4000)
     s1 = rng.standard_normal(3000)
 
-    srcs = [Source([1.0, 1.5, 1.2], delay=0.05), Source([4.5, 3.5, 1.8], delay=0.0)]
+    srcs = [Source([1.0, 1.5, 1.2]), Source([4.5, 3.5, 1.8])]
     mics = [[2.5, 2.5, 1.5], [3.5, 2.0, 1.5]]
 
     # Legacy reference
@@ -407,9 +407,9 @@ def test_render_parity_and_features():
     legacy.add_microphone_array(np.array(mics).T)
     legacy_premix = legacy.simulate(return_premix=True)
 
-    # New stateless API
+    # New stateless API (delays supplied at render time)
     res = compute_rir(geo, srcs, mics, fs=fs, ism=ISMConfig(max_order=2))
-    mixed, premix = res.render([s0, s1], return_premix=True)
+    mixed, premix = res.render([s0, s1], delays=[0.05, 0.0], return_premix=True)
 
     np.testing.assert_allclose(premix, legacy_premix, rtol=1e-6, atol=1e-7)
     np.testing.assert_allclose(mixed, legacy.mic_array.signals, rtol=1e-6, atol=1e-7)
@@ -420,7 +420,9 @@ def test_render_parity_and_features():
     np.testing.assert_array_equal(noisy_a, noisy_b)
 
     # Custom callback_mix
-    cb_out = res.render([s0, s1], callback_mix=lambda pm: np.sum(pm, axis=0) * 2.0)
+    cb_out = res.render(
+        [s0, s1], delays=[0.05, 0.0], callback_mix=lambda pm: np.sum(pm, axis=0) * 2.0
+    )
     np.testing.assert_allclose(cb_out, mixed * 2.0)
 
     # Single-source 1D signal shortcut
@@ -636,9 +638,9 @@ def test_medium_single_element_air_absorption_and_validation():
 
 
 def test_dataclass_equality_and_hashing():
-    s1 = Source([1.0, 2.0, 3.0], delay=0.1, name="s")
-    s2 = Source([1.0, 2.0, 3.0], delay=0.1, name="s")
-    s3 = Source([1.0, 2.0, 3.5], delay=0.1, name="s")
+    s1 = Source([1.0, 2.0, 3.0], name="s")
+    s2 = Source([1.0, 2.0, 3.0], name="s")
+    s3 = Source([1.0, 2.0, 3.5], name="s")
     assert s1 == s2
     assert s1 != s3
     assert hash(s1) == hash(s2)
