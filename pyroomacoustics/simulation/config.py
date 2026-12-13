@@ -91,8 +91,10 @@ class RayTracingConfig:
         down to an integer number of samples at the simulator sampling rate.
         Default: ``0.004``.
     receiver_n_directions : int, optional
-        Number of spherical directions used to discretize analytic (non-SOFA)
-        microphone directivities during ray tracing. Default: ``720``.
+        Number of spherical directions used to bin incoming directional energy
+        for continuous/analytic microphone directivities during ray tracing.
+        Measured directivities (e.g., SOFA) use their own direction grid
+        instead. Default: ``720``.
     """
 
     n_rays: Optional[int] = None
