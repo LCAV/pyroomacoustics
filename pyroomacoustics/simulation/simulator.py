@@ -26,7 +26,7 @@
 import math
 import warnings
 from types import SimpleNamespace
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 from scipy.signal import sosfiltfilt
@@ -37,7 +37,7 @@ from ..directivities import MeasuredDirectivity
 from ..doa import fibonacci_spherical_sampling
 from ..parameters import get_num_threads
 from ..utilities import design_highpass_filter_sos
-from .config import ISMConfig, RayTracingConfig, RIRConfig
+from .config import ISMConfig, RayTracingConfig, RIRConfig, SeedLike
 from .geometry import AnechoicGeometry, RoomGeometry
 from .ism import compute_ism_rir
 from .medium import Medium
@@ -98,7 +98,7 @@ class Simulator:
     geometry : RoomGeometry
         Immutable 3D room geometry (``RoomGeometry``, ``ShoeBoxGeometry``, or
         ``AnechoicGeometry``).
-    fs : int, optional
+    fs : int or float, optional
         Sampling frequency in Hz (default: ``16000``).
     medium : Medium, optional
         Acoustic medium properties (default: ``Medium()``).
@@ -117,7 +117,7 @@ class Simulator:
     def __init__(
         self,
         geometry: RoomGeometry,
-        fs: int = 16000,
+        fs: Union[int, float] = 16000,
         *,
         medium: Optional[Medium] = None,
         ism: Optional[ISMConfig] = ISMConfig(),
@@ -129,9 +129,14 @@ class Simulator:
             raise TypeError(
                 f"`geometry` must be a RoomGeometry instance (got {type(geometry).__name__})."
             )
-        fs_val = int(fs)
-        if fs_val <= 0:
-            raise ValueError(f"`fs` must be positive (got {fs}).")
+        if isinstance(fs, (bool, np.bool_)):
+            raise TypeError(f"`fs` must be an int or float (got {type(fs).__name__}).")
+        fs_float = float(fs)
+        if not math.isfinite(fs_float) or fs_float <= 0.0:
+            raise ValueError(f"`fs` must be finite and positive (got {fs}).")
+        fs_val: Union[int, float] = (
+            int(fs) if isinstance(fs, (int, np.integer)) else fs_float
+        )
 
         if isinstance(geometry, AnechoicGeometry):
             if rt is not None:
@@ -150,7 +155,7 @@ class Simulator:
             )
 
         self._geometry: RoomGeometry = geometry
-        self._fs: int = fs_val
+        self._fs: Union[int, float] = fs_val
         self._medium: Medium = Medium() if medium is None else medium
         self._ism: Optional[ISMConfig] = ism
         self._rt: Optional[RayTracingConfig] = rt
@@ -248,7 +253,7 @@ class Simulator:
         return self._geometry
 
     @property
-    def fs(self) -> int:
+    def fs(self) -> Union[int, float]:
         return self._fs
 
     @property
@@ -374,7 +379,7 @@ class Simulator:
         sources: SourcesInput,
         mics: MicrophonesInput,
         *,
-        seed=None,
+        seed: SeedLike = None,
         return_components: bool = False,
         return_paths: bool = False,
     ) -> RIRResult:
@@ -652,13 +657,13 @@ def compute_rir(
     sources: SourcesInput,
     mics: MicrophonesInput,
     *,
-    fs: int = 16000,
+    fs: Union[int, float] = 16000,
     medium: Optional[Medium] = None,
     ism: Optional[ISMConfig] = ISMConfig(),
     rt: Optional[RayTracingConfig] = None,
     rir: Optional[RIRConfig] = None,
     num_threads: Optional[int] = None,
-    seed=None,
+    seed: SeedLike = None,
     return_components: bool = False,
     return_paths: bool = False,
 ) -> RIRResult:

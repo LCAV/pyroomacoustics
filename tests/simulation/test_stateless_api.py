@@ -871,3 +871,40 @@ def test_room_to_simulator_rt_44100_and_inward_mesh():
     assert not geo_l.compile().is_convex
     raw_cpp = pra.libroom.Geometry(geo_l.compile().walls)
     assert not raw_cpp.is_convex
+
+
+def test_fractional_fs_and_seed_types():
+    geo = ShoeBoxGeometry([6.0, 5.0, 3.0], materials=pra.Material("hard_surface", 0.15))
+    fs_frac = 16000.5
+    med = Medium(temperature=20.0, humidity=50.0, air_absorption=True)
+
+    sim = Simulator(
+        geo,
+        fs=fs_frac,
+        medium=med,
+        ism=ISMConfig(max_order=2),
+        rt=RayTracingConfig(n_rays=400, time_thres=0.5),
+    )
+    assert sim.fs == fs_frac
+
+    ss = np.random.SeedSequence(1234)
+    res_a = sim.compute_rir([1.5, 2.0, 1.2], [[4.0, 3.0, 1.5]], seed=ss)
+    res_b = sim.compute_rir(
+        [1.5, 2.0, 1.2], [[4.0, 3.0, 1.5]], seed=np.random.default_rng(ss)
+    )
+    assert res_a.fs == fs_frac
+    assert res_a == res_b
+    assert np.all(np.isfinite(res_a.rirs))
+    assert np.any(res_a.rirs != 0.0)
+
+    # Render works cleanly with fractional fs
+    dry = np.random.default_rng(0).standard_normal(1000)
+    out = res_a.render(dry, delays=[0.01], seed=np.random.SeedSequence(9))
+    assert np.all(np.isfinite(out))
+
+    # Reject non-finite / non-positive / bool fs
+    for bad_fs in (0, -8000, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="fs"):
+            Simulator(geo, fs=bad_fs)
+    with pytest.raises(TypeError, match="fs"):
+        Simulator(geo, fs=True)

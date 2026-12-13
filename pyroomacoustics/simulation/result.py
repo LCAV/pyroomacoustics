@@ -31,6 +31,7 @@ import numpy as np
 from scipy import fft as sp_fft
 
 from ..experimental import measure_rt60 as _measure_rt60
+from .config import SeedLike
 
 
 @dataclass
@@ -103,7 +104,7 @@ class RIRResult:
         Zero-padded room impulse responses.
     lengths : ndarray, shape (n_mics, n_sources)
         Exact unpadded length (in samples) for each ``(mic, source)`` pair.
-    fs : int
+    fs : int or float
         Sampling frequency in Hz.
     ism_rirs : ndarray or None, shape (n_mics, n_sources, n_samples)
         Optional pre-HPF ISM-only component, zero-padded to ``n_samples``
@@ -118,7 +119,7 @@ class RIRResult:
 
     rirs: np.ndarray
     lengths: np.ndarray
-    fs: int
+    fs: Union[int, float]
     ism_rirs: Optional[np.ndarray] = None
     rt_rirs: Optional[np.ndarray] = None
     ism_paths: Optional[List[ISMPaths]] = None
@@ -215,7 +216,7 @@ class RIRResult:
         callback_mix: Optional[Callable] = None,
         callback_mix_kwargs: Optional[dict] = None,
         return_premix: bool = False,
-        seed=None,
+        seed: SeedLike = None,
     ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
         """
         Convolve dry source signals with the computed RIRs and mix at the
@@ -406,7 +407,7 @@ class RIRResult:
         select=None,
         FD: bool = False,
         kind: Optional[str] = None,
-        seed=None,
+        seed: SeedLike = None,
     ):
         """Plot RIRs, transfer functions, or spectrograms via :py:func:`plot_rir`."""
         from .plotting import plot_rir

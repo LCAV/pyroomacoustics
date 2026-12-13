@@ -24,9 +24,21 @@
 """Immutable configuration dataclasses for stateless room acoustics simulation."""
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Union
+
+import numpy as np
+
+SeedLike = Union[
+    None,
+    int,
+    Sequence[int],
+    np.random.SeedSequence,
+    np.random.BitGenerator,
+    np.random.Generator,
+]
 
 _DEFAULT_HPF_KWARGS = MappingProxyType(
     {"n": 2, "rp": 5.0, "rs": 60.0, "type": "butter"}

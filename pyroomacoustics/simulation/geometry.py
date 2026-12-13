@@ -626,7 +626,7 @@ class RoomGeometry:
         *,
         medium: Optional[Medium] = None,
         per_band: bool = False,
-        fs: int = 16000,
+        fs: Union[int, float] = 16000,
         rir_config: Optional[RIRConfig] = None,
     ) -> Union[float, np.ndarray]:
         """
@@ -644,8 +644,8 @@ class RoomGeometry:
             If ``True``, return a 1D array of per-band RT60 values. If
             ``False`` (default), return a single broadband scalar (computed via
             the exact theoretical multiband Schroeder EDC for multiband rooms).
-        fs : int, optional
-            Sampling frequency used to define octave bands when multiband
+        fs : int or float, optional
+            Sampling frequency in Hz used to define octave bands when multiband
             materials or air absorption are active (default: ``16000``).
         rir_config : RIRConfig, optional
             Provides octave-band filterbank settings when multiband.
@@ -912,7 +912,7 @@ class AnechoicGeometry(RoomGeometry):
         *,
         medium: Optional[Medium] = None,
         per_band: bool = False,
-        fs: int = 16000,
+        fs: Union[int, float] = 16000,
         rir_config: Optional[RIRConfig] = None,
     ) -> Union[float, np.ndarray]:
         if formula not in ("sabine", "eyring"):

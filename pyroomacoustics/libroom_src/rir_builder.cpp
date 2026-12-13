@@ -256,7 +256,9 @@ void threaded_rir_builder_impl(
     py::array_t<T> rir,
     const py::array_t<T, py::array::c_style | py::array::forcecast> &time,
     const py::array_t<T, py::array::c_style | py::array::forcecast> &alpha,
-    int fs, size_t fdl, size_t lut_gran, size_t num_threads) {
+    double fs, size_t fdl, size_t lut_gran, size_t num_threads) {
+  if (!std::isfinite(fs) || fs <= 0.0)
+    throw std::runtime_error("sampling frequency fs must be finite and positive");
   if (fdl == 0 || fdl % 2 != 1)
     throw std::runtime_error(
         "the fractional filter length should be positive and odd");
@@ -393,7 +395,7 @@ void threaded_rir_builder_impl(
 }
 
 void rir_builder(py::buffer rir, const py::buffer &time, const py::buffer &alpha,
-                 int fs, size_t fdl, size_t lut_gran, size_t num_threads) {
+                 double fs, size_t fdl, size_t lut_gran, size_t num_threads) {
   // dispatch to correct implementation depending on input type
   auto buf = pybind11::array::ensure(rir);
   if (!buf) throw std::runtime_error("wrong type array for rir builder");

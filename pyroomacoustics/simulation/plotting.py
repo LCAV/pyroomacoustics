@@ -28,6 +28,7 @@ from typing import Optional
 
 import numpy as np
 
+from .config import SeedLike
 from .geometry import RoomGeometry
 from .result import RIRResult
 from .transducers import (
@@ -265,7 +266,7 @@ def plot_rir(
     select=None,
     FD: bool = False,
     kind: Optional[str] = None,
-    seed=None,
+    seed: SeedLike = None,
 ):
     """
     Plot impulse responses, transfer functions, or spectrograms from ``RIRResult``.
