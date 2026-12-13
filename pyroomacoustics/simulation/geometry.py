@@ -73,24 +73,26 @@ def _polygon_normal_and_area_3d(corners: np.ndarray) -> Tuple[np.ndarray, float]
     return cross_sum / norm_len, 0.5 * norm_len
 
 
-def _find_non_convex_wall_indices(wall_corners: Sequence[np.ndarray]) -> list:
-    """Return indices of walls whose centroids do not lie on the 3D convex hull."""
+def _is_convex_3d(wall_corners: Sequence[np.ndarray]) -> bool:
+    """Return True if every wall centroid lies on the 3D convex hull."""
     all_pts = np.concatenate(wall_corners, axis=0)
-    convex_hull = spatial.ConvexHull(all_pts)
+    try:
+        convex_hull = spatial.ConvexHull(all_pts)
+    except spatial.QhullError:
+        return False
     normals = convex_hull.equations[:, :-1]
     offsets = convex_hull.equations[:, -1]
 
     centers = np.array([np.mean(c, axis=0, dtype=np.float64) for c in wall_corners])
     n_walls = centers.shape[0]
-    in_convex_hull = np.zeros(n_walls, dtype=bool)
 
     chunk_size = 2048
     for start in range(0, n_walls, chunk_size):
         end = min(start + chunk_size, n_walls)
         distances = np.abs(centers[start:end] @ normals.T + offsets)
-        in_convex_hull[start:end] = np.any(distances < eps, axis=1)
-
-    return np.flatnonzero(~in_convex_hull).tolist()
+        if not np.all(np.any(distances < eps, axis=1)):
+            return False
+    return True
 
 
 def _shoebox_wall_corners(dims: np.ndarray) -> Tuple[np.ndarray, ...]:
@@ -241,9 +243,10 @@ class RoomGeometry:
         bbox.setflags(write=False)
         self._bbox: np.ndarray = bbox
 
-        # Lazy thread-safe cache for spatial containment queries (is_inside).
+        # Lazy thread-safe cache for spatial containment queries (is_inside) and convexity.
         self._query_lock = threading.Lock()
         self._query_cpp_geo: Optional[libroom.Geometry] = None
+        self._is_convex: Optional[bool] = None
 
     @classmethod
     def from_mesh(
@@ -517,6 +520,13 @@ class RoomGeometry:
         return self._bbox
 
     @property
+    def is_convex(self) -> bool:
+        """True if the room geometry is convex (allows skipping occlusion tests)."""
+        if self._is_convex is None:
+            self._is_convex = _is_convex_3d(self._wall_corners)
+        return self._is_convex
+
+    @property
     def is_multi_band(self) -> bool:
         """True if any wall has frequency-dependent absorption or scattering."""
         return any(not m.is_freq_flat() for m in self._materials)
@@ -573,8 +583,7 @@ class RoomGeometry:
                     )
                 )
 
-        obstructing = _find_non_convex_wall_indices(self._wall_corners)
-        return libroom.Geometry(walls, obstructing)
+        return libroom.Geometry(walls, self.is_convex)
 
     def is_inside(
         self, points, include_borders: bool = True
@@ -800,6 +809,7 @@ class ShoeBoxGeometry(RoomGeometry):
         corners = _shoebox_wall_corners(dims_ro)
         super().__init__(corners, materials=mat_seq, wall_names=SHOEBOX_WALL_NAMES)
         self._volume = float(np.prod(dims_ro))
+        self._is_convex = True
 
     @property
     def dims(self) -> np.ndarray:
@@ -879,6 +889,7 @@ class AnechoicGeometry(RoomGeometry):
         self._bbox = bbox
         self._query_lock = threading.Lock()
         self._query_cpp_geo = None
+        self._is_convex = True
 
     def compile(self, octave_bands=None):
         return None

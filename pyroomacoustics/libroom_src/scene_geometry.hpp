@@ -187,10 +187,9 @@ class Geometry {
   Geometry &operator=(const Geometry &) = delete;
 
   // Constructor for general 3D polygonal/mesh rooms.
-  Geometry(const std::vector<Wall<3>> &_walls,
-           const std::vector<int> &_obstructing_walls)
+  Geometry(const std::vector<Wall<3>> &_walls, bool _is_convex = false)
       : walls_(_walls),
-        obstructing_walls_(_obstructing_walls),
+        is_convex_(_is_convex),
         is_shoebox_(false),
         shoebox_size_(Vectorf<3>::Zero()) {
     if (walls_.size() < 4) {
@@ -227,7 +226,8 @@ class Geometry {
   Geometry(const Vectorf<3> &_room_size,
            const Eigen::Array<float, Eigen::Dynamic, 6> &_absorption,
            const Eigen::Array<float, Eigen::Dynamic, 6> &_scattering)
-      : is_shoebox_(true),
+      : is_convex_(true),
+        is_shoebox_(true),
         shoebox_size_(_room_size),
         shoebox_absorption_(_absorption),
         shoebox_scattering_(_scattering) {
@@ -259,9 +259,7 @@ class Geometry {
 
   // Read-only accessors
   const std::vector<Wall<3>> &walls() const { return walls_; }
-  const std::vector<int> &obstructing_walls() const {
-    return obstructing_walls_;
-  }
+  bool is_convex() const { return is_convex_; }
   bool is_shoebox() const { return is_shoebox_; }
   const Vectorf<3> &shoebox_size() const { return shoebox_size_; }
   size_t n_bands() const { return n_bands_; }
@@ -488,7 +486,7 @@ class Geometry {
 
  private:
   std::vector<Wall<3>> walls_;
-  std::vector<int> obstructing_walls_;
+  bool is_convex_ = false;
   bool is_shoebox_ = false;
   Vectorf<3> shoebox_size_;
   Eigen::Array<float, Eigen::Dynamic, 6> shoebox_absorption_;
@@ -590,7 +588,7 @@ class Geometry {
 
   bool is_segment_obstructed_bvh(const Vectorf<3> &start,
                                  const Vectorf<3> &end) const {
-    if (obstructing_walls_.empty()) return false;
+    if (is_convex_) return false;
 
     const float eps = libroom_eps;
     const Vectorf<3> delta = end - start;

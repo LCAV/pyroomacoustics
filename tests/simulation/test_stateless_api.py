@@ -853,3 +853,19 @@ def test_room_to_simulator_rt_44100_and_inward_mesh():
     assert geo_inward.volume < 0.0
     with pytest.raises(ValueError, match="volume"):
         Simulator(geo_inward, fs=16000, rt=RayTracingConfig(n_rays=100))
+
+    # Convexity flag: ShoeBox & cube mesh are convex; L-shape is non-convex;
+    # direct C++ libroom.Geometry(walls) defaults safely to is_convex=False.
+    geo_cube = RoomGeometry.from_mesh(verts, faces)
+    assert geo_cube.is_convex
+    assert geo_cube.compile().is_convex
+    assert ShoeBoxGeometry([4.0, 3.0, 2.0]).is_convex
+    assert ShoeBoxGeometry([4.0, 3.0, 2.0]).compile().is_convex
+    geo_l = RoomGeometry.from_footprint(
+        [[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [2.0, 2.0], [2.0, 4.0], [0.0, 4.0]],
+        height=3.0,
+    )
+    assert not geo_l.is_convex
+    assert not geo_l.compile().is_convex
+    raw_cpp = pra.libroom.Geometry(geo_l.compile().walls)
+    assert not raw_cpp.is_convex

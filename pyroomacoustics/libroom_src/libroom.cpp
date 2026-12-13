@@ -400,15 +400,15 @@ PYBIND11_MODULE(libroom, m) {
       .def_readonly("histograms", &RTResult::histograms);
 
   py::class_<Geometry>(m, "Geometry")
-      .def(py::init<const std::vector<Wall<3>> &, const std::vector<int> &>(),
-           py::arg("walls"), py::arg("obstructing_walls") = std::vector<int>{})
+      .def(py::init<const std::vector<Wall<3>> &, bool>(), py::arg("walls"),
+           py::arg("is_convex") = false)
       .def(py::init<const Vectorf<3> &,
                     const Eigen::Array<float, Eigen::Dynamic, 6> &,
                     const Eigen::Array<float, Eigen::Dynamic, 6> &>(),
            py::arg("room_size"), py::arg("absorption"), py::arg("scattering"))
       .def_property_readonly_static("dim", [](py::object) { return 3; })
       .def_property_readonly("walls", &Geometry::walls)
-      .def_property_readonly("obstructing_walls", &Geometry::obstructing_walls)
+      .def_property_readonly("is_convex", &Geometry::is_convex)
       .def_property_readonly("is_shoebox", &Geometry::is_shoebox)
       .def_property_readonly("shoebox_size", &Geometry::shoebox_size)
       .def_property_readonly("n_bands", &Geometry::n_bands)
