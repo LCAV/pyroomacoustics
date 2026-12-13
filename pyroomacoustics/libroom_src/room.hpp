@@ -76,10 +76,6 @@ struct MeshBVH {
   void build_from_walls(const std::vector<Wall<3>> &walls);
 };
 
-struct EmptyMeshBVH {
-  bool empty() const { return true; }
-};
-
 template<size_t D>
 struct ImageSource
 {
@@ -129,6 +125,8 @@ struct ImageSource
 template<size_t D>
 class Room
 {
+  static_assert(D == 3, "Only 3D rooms are supported.");
+
   public:
     static const int dim = D;
 
@@ -137,8 +135,8 @@ class Room
     std::vector<Microphone<D>> microphones;  // The microphones are in the room
     float sound_speed = 343.;  // the speed of sound in the room
 
-    // Flat-array BVH for 3D ray tracing and obstruction queries (empty in 2D)
-    std::conditional_t<D == 3, MeshBVH, EmptyMeshBVH> mesh_bvh;
+    // Flat-array BVH for 3D ray tracing and obstruction queries
+    MeshBVH mesh_bvh;
 
     // Simulation parameters
     int ism_order = 0.;

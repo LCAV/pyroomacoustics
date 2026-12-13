@@ -752,7 +752,7 @@ from .directivities import (
 )
 from .doa import fibonacci_spherical_sampling
 from .experimental import measure_rt60
-from .libroom import Wall, Wall2D
+from .libroom import Wall
 from .parameters import Material, Physics, constants, eps, make_materials
 from .simulation import (
     AnechoicGeometry,
@@ -773,13 +773,13 @@ from .utilities import design_highpass_filter_sos
 
 
 def wall_factory(corners, absorption, scattering, name=""):
-    """Call the correct method according to wall dimension"""
+    """Create a 3D Wall from corners of shape (3, K)."""
     if corners.shape[0] == 3:
         return Wall(corners, absorption, scattering, name)
-    elif corners.shape[0] == 2:
-        return Wall2D(corners, absorption, scattering, name)
     else:
-        raise ValueError("Rooms can only be 2D or 3D")
+        raise ValueError(
+            "2D room simulation has been removed; wall corners must be 3D (shape (3, K))."
+        )
 
 
 def find_non_convex_walls(walls):
@@ -822,22 +822,19 @@ def find_non_convex_walls(walls):
 class Room(object):
     """
     A Room object has as attributes a collection of
-    :py:obj:`pyroomacoustics.wall.Wall` objects, a
+    :py:obj:`pyroomacoustics.libroom.Wall` objects, a
     :py:obj:`pyroomacoustics.beamforming.MicrophoneArray` array, and a list of
-    :py:obj:`pyroomacoustics.soundsource.SoundSource`. The room can be two
-    dimensional (2D), in which case the walls are simply line segments. A factory method
-    :py:func:`pyroomacoustics.room.Room.from_corners`
-    can be used to create the room from a polygon. In three dimensions (3D), the
-    walls are two dimensional polygons, namely a collection of points lying on a
-    common plane. Creating rooms in 3D is more tedious and for convenience a method
-    :py:func:`pyroomacoustics.room.Room.extrude` is provided to lift a 2D room
-    into 3D space by adding vertical walls and parallel floor and ceiling.
+    :py:obj:`pyroomacoustics.soundsource.SoundSource`. Rooms are three
+    dimensional (3D), where the walls are planar polygons lying in 3D space.
+    A 2D floor polygon can be lifted into 3D space via
+    :py:func:`pyroomacoustics.room.Room.from_corners` followed by
+    :py:func:`pyroomacoustics.room.Room.extrude`.
     Arbitrary 3D triangular meshes (defined by vertex coordinates and face
     indices) can also be loaded directly with the factory method
     :py:func:`pyroomacoustics.room.Room.from_mesh`.
 
     The Room is sub-classed by :py:obj:`pyroomacoustics.room.ShoeBox` which
-    creates a rectangular (2D) or parallelepipedic (3D) room. Such rooms
+    creates a rectangular parallelepipedic 3D room. Such rooms
     benefit from an efficient algorithm for the image source method.
 
 
@@ -846,15 +843,15 @@ class Room(object):
     :attribute max_order: (int) the maximum computed order for images
     :attribute sources: (SoundSource array) list of sound sources
     :attribute mics: (MicrophoneArray) array of microphones
-    :attribute corners: (numpy.ndarray 2xN or 3xN, N=number of walls) array containing a point belonging to each wall, used for calculations
+    :attribute corners: (numpy.ndarray 3xN, N=number of walls) array containing a point belonging to each wall, used for calculations
     :attribute absorption: (numpy.ndarray size N, N=number of walls)  array containing the absorption factor for each wall, used for calculations
-    :attribute dim: (int) dimension of the room (2 or 3 meaning 2D or 3D)
+    :attribute dim: (int) dimension of the room (3)
     :attribute wallsId: (int dictionary) stores the mapping "wall name -> wall id (in the array walls)"
 
     Parameters
     ----------
-    walls: list of Wall or Wall2D objects
-        The walls forming the room.
+    walls: list of Wall objects
+        The 3D walls forming the room.
     fs: int, optional
         The sampling frequency in Hz. Default is 8000.
     t0: float, optional
@@ -916,6 +913,10 @@ class Room(object):
 
         # Get the room dimension from that of the walls
         self.dim = self.walls[0].dim
+        if self.dim != 3:
+            raise ValueError(
+                "2D room simulation has been removed; all walls must be 3D."
+            )
 
         # Create a mapping with friendly names for walls
         self._wall_mapping()
@@ -952,17 +953,17 @@ class Room(object):
 
     def _var_init(
         self,
-        fs,
-        t0,
-        max_order,
-        sigma2_awgn,
-        temperature,
-        humidity,
-        air_absorption,
-        ray_tracing,
-        use_rand_ism,
-        max_rand_disp,
-        min_phase,
+        fs=8000,
+        t0=0.0,
+        max_order=1,
+        sigma2_awgn=None,
+        temperature=None,
+        humidity=None,
+        air_absorption=False,
+        ray_tracing=False,
+        use_rand_ism=False,
+        max_rand_disp=0.08,
+        min_phase=False,
     ):
         self.fs = fs
 
@@ -1021,17 +1022,14 @@ class Room(object):
 
         self.min_phase = min_phase
 
-    def _warn_2d_deprecated(self, stacklevel=3):
-        """Emit a one-time deprecation warning when simulating in 2D."""
-        if self.dim == 2 and not getattr(self, "_warned_2d_deprecated", False):
-            self._warned_2d_deprecated = True
-            warnings.warn(
-                "2D room simulation is deprecated and will be removed in a "
-                "future release. Please use 3D rooms instead (e.g., "
-                "ShoeBox([Lx, Ly, Lz]), AnechoicRoom(dim=3), "
-                "Room.from_corners(...).extrude(height), or Room.from_mesh(...)).",
-                DeprecationWarning,
-                stacklevel=stacklevel,
+    def _require_3d(self):
+        """Ensure the room is 3D (extruded if created via Room.from_corners)."""
+        if self.dim != 3:
+            raise ValueError(
+                "2D room simulation has been removed. Call `.extrude(height)` "
+                "to lift the 2D footprint into a 3D room, or construct a 3D "
+                "room directly with `ShoeBox([Lx, Ly, Lz])`, "
+                "`Room.from_mesh(...)`, or `RoomGeometry.from_footprint(...)`."
             )
 
     def _init_room_engine(self, *args):
@@ -1058,11 +1056,8 @@ class Room(object):
             self.simulator_state["ism_needed"] and self.simulator_state["rt_needed"],
         ]
 
-        # Create the real room object
-        if self.dim == 2:
-            self.room_engine = libroom.Room2D(*args)
-        else:
-            self.room_engine = libroom.Room(*args)
+        # Create the real 3D room object
+        self.room_engine = libroom.Room(*args)
 
     def _update_room_engine_params(self):
         # Now, if it exists, set the parameters of room engine
@@ -1157,7 +1152,8 @@ class Room(object):
         )
         self.rt_args["hist_bin_size"] = self.rt_args["hist_bin_size_samples"] / self.fs
 
-        if n_rays is None:
+        self._rt_n_rays_auto = n_rays is None
+        if n_rays is None and self.dim == 3:
             # We follow Vorlaender 2008, Eq. (11.12) to set the default number of rays
             # It depends on the mean hit rate we want to target
             target_mean_hit_count = 20
@@ -1287,12 +1283,16 @@ class Room(object):
         **kwargs,
     ):
         """
-        Creates a 2D room by giving an array of corners.
+        Creates an unextruded 2D room footprint from an array of floor corners.
+
+        Because 2D room simulation has been removed, call :py:meth:`extrude`
+        on the returned object to lift the footprint into a 3D room before
+        adding sources/microphones or running a simulation.
 
         Parameters
         ----------
         corners: (np.array dim 2xN, N>2)
-            list of corners, must be antiClockwise oriented
+            list of corners, must be counter-clockwise oriented
         fs: int, optional
             The sampling frequency in Hz. Default is 8000.
         t0: float, optional
@@ -1303,27 +1303,31 @@ class Room(object):
         sigma2_awgn: float, optional
             The variance of the additive white Gaussian noise added during
             simulation. By default, none is added.
-        sources: list of SoundSource objects, optional
-            Sources to place in the room. Sources can be added after room creating
-            with the `add_source` method by providing coordinates.
-        mics: MicrophoneArray object, optional
-            The microphone array to place in the room. A single microphone or
-            microphone array can be added after room creation with the
-            `add_microphone_array` method.
+        sources: None, optional
+            Not supported before extrusion; add 3D sources after calling ``extrude``.
+        mics: None, optional
+            Not supported before extrusion; add 3D microphones after calling ``extrude``.
+        materials: Material or list of Material, optional
+            Acoustic material for the side walls (single Material or one per wall).
         kwargs: key, value mappings
             Other keyword arguments accepted by the :py:class:`~pyroomacoustics.room.Room` class
 
         Returns
         -------
-        Instance of a 2D room
+        Room
+            Unextruded room footprint; call ``.extrude(height, ...)`` to build the 3D room.
         """
         # make sure the corners are wrapped in an ndarray
-        corners = np.array(corners)
+        corners = np.array(corners, dtype=np.float64)
+        if corners.ndim != 2 or corners.shape[0] != 2 or corners.shape[1] < 3:
+            raise ValueError("Arg corners must be more than two 2D points.")
         n_walls = corners.shape[1]
 
-        corners = np.array(corners)
-        if corners.shape[0] != 2 or n_walls < 3:
-            raise ValueError("Arg corners must be more than two 2D points.")
+        if sources is not None or mics is not None:
+            raise ValueError(
+                "2D room simulation has been removed. Add 3D sources and "
+                "microphones after calling `.extrude(height)`."
+            )
 
         # We want to make sure the corners are ordered counter-clockwise
         if libroom.area_2d_polygon(corners) <= 0:
@@ -1346,39 +1350,22 @@ class Room(object):
             # walls, no scattering
             materials = [Material(0.0, 0.0)] * n_walls
 
-        # Resample material properties at octave bands
-        octave_bands = AntoniOctaveFilterBank(
-            fs=fs,
-            n_fft=constants.get("octave_bands_n_fft"),
-            # keep_dc=constants.get("octave_bands_keep_dc"),
-            base_frequency=constants.get("octave_bands_base_freq"),
-        )
-        if not Material.all_flat(materials):
-            for mat in materials:
-                mat.resample(octave_bands)
-
-        # Create the walls
-        walls = []
-        for i in range(n_walls):
-            walls.append(
-                wall_factory(
-                    np.array([corners[:, i], corners[:, (i + 1) % n_walls]]).T,
-                    materials[i].absorption_coeffs,
-                    materials[i].scattering_coeffs,
-                    "wall_" + str(i),
-                )
-            )
-
-        return cls(
-            walls,
+        room = cls.__new__(cls)
+        room.walls = []
+        room.dim = 2
+        room.wallsId = {}
+        room._var_init(
             fs=fs,
             t0=t0,
             max_order=max_order,
             sigma2_awgn=sigma2_awgn,
-            sources=sources,
-            mics=mics,
             **kwargs,
         )
+        room.sources = []
+        room.mic_array = None
+        room._footprint_corners = corners.copy()
+        room._footprint_materials = list(materials)
+        return room
 
     @classmethod
     def from_mesh(
@@ -1511,9 +1498,9 @@ class Room(object):
 
     def extrude(self, height, v_vec=None, materials=None):
         """
-        Creates a 3D room by extruding a 2D polygon.
+        Creates a 3D room by extruding a 2D polygon footprint.
         The polygon is typically the floor of the room and will have
-        z-coordinate zero. The ceiling
+        z-coordinate zero.
 
         Parameters
         ----------
@@ -1523,38 +1510,30 @@ class Room(object):
             A unit vector. An orientation for the extrusion direction. The
             ceiling will be placed as a translation of the floor with respect
             to this vector (The default is [0,0,1]).
-        materials : dict[str, pyroomacoustics.Material]
+        materials : Material or dict[str, pyroomacoustics.Material], optional
             Material properties of the floor and ceiling.
             A single Material object will be repeated for both floor and ceiling.
             Otherwise, a dict with keys 'floor' and 'ceiling' is expected.
             (Default: {"floor": pra.Material(0, 0), "ceiling": pra.Material(0, 0)})
-        """
 
-        if self.dim != 2:
-            raise ValueError("Can only extrude a 2D room.")
+        Returns
+        -------
+        Room
+            The extruded 3D room (``self``).
+        """
+        if self.dim != 2 or not hasattr(self, "_footprint_corners"):
+            raise ValueError(
+                "Can only extrude an unextruded 2D footprint created with Room.from_corners."
+            )
 
         # default orientation vector is pointing up
         if v_vec is None:
             v_vec = np.array([0.0, 0.0, 1.0])
+        else:
+            v_vec = np.asarray(v_vec, dtype=np.float64)
 
-        # check that the walls are ordered counterclock wise
-        # that should be the case if created from from_corners function
-        nw = len(self.walls)
-        floor_corners = np.zeros((2, nw))
-        floor_corners[:, 0] = self.walls[0].corners[:, 0]
-        ordered = True
-        for iw, wall in enumerate(self.walls[1:]):
-            if not np.allclose(self.walls[iw].corners[:, 1], wall.corners[:, 0]):
-                ordered = False
-            floor_corners[:, iw + 1] = wall.corners[:, 0]
-        if not np.allclose(self.walls[-1].corners[:, 1], self.walls[0].corners[:, 0]):
-            ordered = False
-
-        if not ordered:
-            raise ValueError(
-                "The wall list should be ordered counter-clockwise, which is the case \
-                if the room is created with Room.from_corners"
-            )
+        floor_corners = self._footprint_corners
+        nw = floor_corners.shape[1]
 
         # make sure the floor_corners are ordered anti-clockwise (for now)
         if libroom.area_2d_polygon(floor_corners) <= 0:
@@ -1572,33 +1551,7 @@ class Room(object):
                     np.r_[floor_corners[:, i], 0] + height * v_vec,
                 ]
             ).T
-
-            if len(self.walls[i].absorption) == 1:
-                # Single band
-                wall_materials[name] = Material(
-                    energy_absorption=float(self.walls[i].absorption.item()),
-                    scattering=float(self.walls[i].scatter.item()),
-                )
-            elif len(self.walls[i].absorption) == self.octave_bands.n_bands:
-                # Multi-band
-                abs_dict = {
-                    "coeffs": self.walls[i].absorption,
-                    "center_freqs": self.octave_bands.centers,
-                    "description": "",
-                }
-                sca_dict = {
-                    "coeffs": self.walls[i].scatter,
-                    "center_freqs": self.octave_bands.centers,
-                    "description": "",
-                }
-                wall_materials[name] = Material(
-                    energy_absorption=abs_dict,
-                    scattering=sca_dict,
-                )
-            else:
-                raise ValueError(
-                    "Encountered a material with inconsistent number of bands."
-                )
+            wall_materials[name] = self._footprint_materials[i]
 
         if materials is not None:
             if not isinstance(materials, dict):
@@ -1636,8 +1589,9 @@ class Room(object):
 
         # If some of the materials used are multi-band, we need to resample
         # all of them to have the same number of values
-        if not Material.all_flat(wall_materials):
-            for name, mat in wall_materials.items():
+        unique_materials = list({id(m): m for m in wall_materials.values()}.values())
+        if not Material.all_flat(unique_materials):
+            for mat in unique_materials:
                 mat.resample(self.octave_bands)
 
         walls = []
@@ -1653,9 +1607,27 @@ class Room(object):
 
         self.walls = walls
         self.dim = 3
+        del self._footprint_corners
+        del self._footprint_materials
 
-        # Update the real room object
+        # Update wall mapping, compute volume-dependent default n_rays if needed,
+        # and initialize the C++ room engine
+        self._wall_mapping()
+        if (
+            getattr(self, "_rt_n_rays_auto", False)
+            or self.rt_args.get("n_rays") is None
+        ):
+            self._set_ray_tracing_options(
+                use_ray_tracing=self.simulator_state["rt_needed"],
+                n_rays=None,
+                receiver_radius=self.rt_args["receiver_radius"],
+                energy_thres=self.rt_args["energy_thres"],
+                time_thres=self.rt_args["time_thres"],
+                hist_bin_size=self.rt_args["hist_bin_size"],
+                receiver_n_directions=self.rt_args["receiver_n_directions"],
+            )
         self._init_room_engine()
+        return self
 
     def plot(
         self,
@@ -1669,13 +1641,13 @@ class Room(object):
         plot_walls=True,
         **kwargs,
     ):
-        """Plots the room with its walls, microphones, sources and images"""
+        """Plots the 3D room with its walls, microphones, sources and images"""
+        self._require_3d()
 
         try:
-            import matplotlib
+            import matplotlib.colors as colors
             import matplotlib.pyplot as plt
-            from matplotlib.collections import PatchCollection
-            from matplotlib.patches import Polygon
+            import mpl_toolkits.mplot3d as a3
         except ImportError:
             import warnings
 
@@ -1684,274 +1656,108 @@ class Room(object):
 
         fig = None
 
-        if self.dim == 2:
+        if ax is None:
             fig = plt.figure(figsize=figsize)
+            ax = a3.Axes3D(fig, auto_add_to_figure=False)
+            fig.add_axes(ax)
 
-            if no_axis is True:
-                if ax is None:
-                    ax = fig.add_axes([0, 0, 1, 1], aspect="equal", **kwargs)
-                ax.axis("off")
-                rect = fig.patch
-                rect.set_facecolor("gray")
-                rect.set_alpha(0.15)
-            else:
-                if ax is None:
-                    ax = fig.add_subplot(111, aspect="equal", **kwargs)
+        # plot the walls
+        if plot_walls:
+            for w in self.walls:
+                tri = a3.art3d.Poly3DCollection([w.corners.T], alpha=0.5)
+                rng = random.get_rng()
+                tri.set_color(colors.rgb2hex(rng.uniform(size=3)))
+                tri.set_edgecolor("k")
+                ax.add_collection3d(tri)
 
-            # draw room
-            if plot_walls:
-                corners = np.array([wall.corners[:, 0] for wall in self.walls]).T
-                polygons = [Polygon(xy=corners.T, closed=True)]
-                p = PatchCollection(
-                    polygons,
-                    cmap=matplotlib.cm.jet,
-                    facecolor=np.array([1, 1, 1]),
-                    edgecolor=np.array([0, 0, 0]),
+        # define some markers for different sources and colormap for damping
+        markers = ["o", "s", "v", "."]
+        cmap = plt.get_cmap("YlGnBu")
+
+        # use this to check some image sources were drawn
+        has_drawn_img = False
+
+        # draw the scatter of images
+        for i, source in enumerate(self.sources):
+            # draw source
+            ax.scatter(
+                source.position[0],
+                source.position[1],
+                source.position[2],
+                c=[cmap(1.0)],
+                s=20,
+                marker=markers[i % len(markers)],
+                edgecolor=cmap(1.0),
+            )
+
+            if plot_directivity and source.directivity is not None:
+                azimuth_plot = np.linspace(start=0, stop=360, num=361, endpoint=True)
+                colatitude_plot = np.linspace(start=0, stop=180, num=180, endpoint=True)
+                ax = source.directivity.plot_response(
+                    azimuth=azimuth_plot,
+                    colatitude=colatitude_plot,
+                    degrees=True,
+                    ax=ax,
+                    offset=source.position,
                 )
-                ax.add_collection(p)
 
-            if self.mic_array is not None:
-                for i in range(self.mic_array.nmic):
-                    ax.scatter(
-                        self.mic_array.R[0][i],
-                        self.mic_array.R[1][i],
-                        marker="x",
-                        linewidth=0.5,
-                        s=mic_marker_size,
-                        c="k",
-                    )
+            # draw images
+            if img_order is None:
+                img_order = self.max_order
 
-                    if plot_directivity and self.mic_array.directivity[i] is not None:
-                        azimuth_plot = np.linspace(
-                            start=0, stop=360, num=361, endpoint=True
-                        )
-                        ax = self.mic_array.directivity[i].plot_response(
-                            azimuth=azimuth_plot,
-                            degrees=True,
-                            ax=ax,
-                            offset=self.mic_array.R[:, i],
-                        )
+            I = source.orders <= img_order
+            if len(I) > 0:
+                has_drawn_img = True
 
-                # draw the beam pattern of the beamformer if requested (and available)
-                if (
-                    freq is not None
-                    and isinstance(self.mic_array, bf.Beamformer)
-                    and (
-                        self.mic_array.weights is not None
-                        or self.mic_array.filters is not None
-                    )
-                ):
-                    freq = np.array(freq)
-                    if freq.ndim == 0:
-                        freq = np.array([freq])
+            val = (np.log2(np.mean(source.damping, axis=0)[I]) + 10.0) / 10.0
+            # plot the images
+            ax.scatter(
+                source.images[0, I],
+                source.images[1, I],
+                source.images[2, I],
+                c=cmap(val),
+                s=20,
+                marker=markers[i % len(markers)],
+                edgecolor=cmap(val),
+            )
 
-                    # define a new set of colors for the beam patterns
-                    newmap = plt.get_cmap("autumn")
-                    desat = 0.7
-                    try:
-                        # this is for matplotlib >= 2.0.0
-                        ax.set_prop_cycle(
-                            color=[
-                                newmap(k) for k in desat * np.linspace(0, 1, len(freq))
-                            ]
-                        )
-                    except:
-                        # keep this for backward compatibility
-                        ax.set_color_cycle(
-                            [newmap(k) for k in desat * np.linspace(0, 1, len(freq))]
-                        )
+        # When no image source has been drawn, we need to use the bounding box
+        # to set correctly the limits of the plot
+        if not has_drawn_img or img_order == 0:
+            bbox = self.get_bbox()
+            ax.set_xlim3d(bbox[0, :])
+            ax.set_ylim3d(bbox[1, :])
+            ax.set_zlim3d(bbox[2, :])
 
-                    phis = np.arange(360) * 2 * np.pi / 360.0
-                    newfreq = np.zeros(freq.shape)
-                    H = np.zeros((len(freq), len(phis)), dtype=complex)
-                    for i, f in enumerate(freq):
-                        newfreq[i], H[i] = self.mic_array.response(phis, f)
-
-                    # normalize max amplitude to one
-                    H = np.abs(H) ** 2 / np.abs(H).max() ** 2
-
-                    # a normalization factor according to room size
-                    norm = np.linalg.norm(
-                        (corners - self.mic_array.center), axis=0
-                    ).max()
-
-                    # plot all the beam patterns
-                    for f, h in zip(newfreq, H):
-                        x = np.cos(phis) * h * norm + self.mic_array.center[0, 0]
-                        y = np.sin(phis) * h * norm + self.mic_array.center[1, 0]
-                        ax.plot(x, y, "-", linewidth=0.5)
-
-            # define some markers for different sources and colormap for damping
-            markers = ["o", "s", "v", "."]
-            cmap = plt.get_cmap("YlGnBu")
-
-            # use this to check some image sources were drawn
-            has_drawn_img = False
-
-            # draw the scatter of images
-            for i, source in enumerate(self.sources):
-                # draw source
+        # draw the microphones
+        if self.mic_array is not None:
+            for i in range(self.mic_array.nmic):
                 ax.scatter(
-                    source.position[0],
-                    source.position[1],
-                    c=[cmap(1.0)],
-                    s=20,
-                    marker=markers[i % len(markers)],
-                    edgecolor=cmap(1.0),
+                    self.mic_array.R[0][i],
+                    self.mic_array.R[1][i],
+                    self.mic_array.R[2][i],
+                    marker="x",
+                    linewidth=0.5,
+                    s=mic_marker_size,
+                    c="k",
                 )
 
-                if plot_directivity and source.directivity is not None:
-                    azimuth_plot = np.linspace(
-                        start=0, stop=360, num=361, endpoint=True
-                    )
-                    ax = source.directivity.plot_response(
-                        azimuth=azimuth_plot,
-                        degrees=True,
-                        ax=ax,
-                        offset=source.position,
-                    )
-
-                # draw images
-                if img_order is None:
-                    img_order = 0
-                elif img_order == "max":
-                    img_order = self.max_order
-
-                I = source.orders <= img_order
-                if len(I) > 0:
-                    has_drawn_img = True
-
-                val = (np.log2(np.mean(source.damping, axis=0)[I]) + 10.0) / 10.0
-                # plot the images
-                ax.scatter(
-                    source.images[0, I],
-                    source.images[1, I],
-                    c=cmap(val),
-                    s=20,
-                    marker=markers[i % len(markers)],
-                    edgecolor=cmap(val),
-                )
-
-            # When no image source has been drawn, we need to use the bounding box
-            # to set correctly the limits of the plot
-            if not has_drawn_img or img_order == 0:
-                bbox = self.get_bbox()
-                ax.set_xlim(bbox[0, :])
-                ax.set_ylim(bbox[1, :])
-
-            return fig, ax
-
-        if self.dim == 3:
-            import matplotlib.colors as colors
-            import matplotlib.pyplot as plt
-            import mpl_toolkits.mplot3d as a3
-
-            if ax is None:
-                fig = plt.figure(figsize=figsize)
-                ax = a3.Axes3D(fig, auto_add_to_figure=False)
-                fig.add_axes(ax)
-
-            # plot the walls
-            if plot_walls:
-                for w in self.walls:
-                    tri = a3.art3d.Poly3DCollection([w.corners.T], alpha=0.5)
-                    rng = random.get_rng()
-                    tri.set_color(colors.rgb2hex(rng.uniform(size=3)))
-                    tri.set_edgecolor("k")
-                    ax.add_collection3d(tri)
-
-            # define some markers for different sources and colormap for damping
-            markers = ["o", "s", "v", "."]
-            cmap = plt.get_cmap("YlGnBu")
-
-            # use this to check some image sources were drawn
-            has_drawn_img = False
-
-            # draw the scatter of images
-            for i, source in enumerate(self.sources):
-                # draw source
-                ax.scatter(
-                    source.position[0],
-                    source.position[1],
-                    source.position[2],
-                    c=[cmap(1.0)],
-                    s=20,
-                    marker=markers[i % len(markers)],
-                    edgecolor=cmap(1.0),
-                )
-
-                if plot_directivity and source.directivity is not None:
+                if plot_directivity and self.mic_array.directivity[i] is not None:
                     azimuth_plot = np.linspace(
                         start=0, stop=360, num=361, endpoint=True
                     )
                     colatitude_plot = np.linspace(
                         start=0, stop=180, num=180, endpoint=True
                     )
-                    ax = source.directivity.plot_response(
+                    ax = self.mic_array.directivity[i].plot_response(
                         azimuth=azimuth_plot,
                         colatitude=colatitude_plot,
                         degrees=True,
                         ax=ax,
-                        offset=source.position,
+                        offset=self.mic_array.R[:, i],
                     )
 
-                # draw images
-                if img_order is None:
-                    img_order = self.max_order
-
-                I = source.orders <= img_order
-                if len(I) > 0:
-                    has_drawn_img = True
-
-                val = (np.log2(np.mean(source.damping, axis=0)[I]) + 10.0) / 10.0
-                # plot the images
-                ax.scatter(
-                    source.images[0, I],
-                    source.images[1, I],
-                    source.images[2, I],
-                    c=cmap(val),
-                    s=20,
-                    marker=markers[i % len(markers)],
-                    edgecolor=cmap(val),
-                )
-
-            # When no image source has been drawn, we need to use the bounding box
-            # to set correctly the limits of the plot
-            if not has_drawn_img or img_order == 0:
-                bbox = self.get_bbox()
-                ax.set_xlim3d(bbox[0, :])
-                ax.set_ylim3d(bbox[1, :])
-                ax.set_zlim3d(bbox[2, :])
-
-            # draw the microphones
-            if self.mic_array is not None:
-                for i in range(self.mic_array.nmic):
-                    ax.scatter(
-                        self.mic_array.R[0][i],
-                        self.mic_array.R[1][i],
-                        self.mic_array.R[2][i],
-                        marker="x",
-                        linewidth=0.5,
-                        s=mic_marker_size,
-                        c="k",
-                    )
-
-                    if plot_directivity and self.mic_array.directivity[i] is not None:
-                        azimuth_plot = np.linspace(
-                            start=0, stop=360, num=361, endpoint=True
-                        )
-                        colatitude_plot = np.linspace(
-                            start=0, stop=180, num=180, endpoint=True
-                        )
-                        ax = self.mic_array.directivity[i].plot_response(
-                            azimuth=azimuth_plot,
-                            colatitude=colatitude_plot,
-                            degrees=True,
-                            ax=ax,
-                            offset=self.mic_array.R[:, i],
-                        )
-
-            return fig, ax
+        return fig, ax
 
     def plot_rir(self, select=None, FD=False, kind=None):
         """
@@ -2123,6 +1929,7 @@ class Room(object):
         :py:obj:`~pyroomacoustics.room.Room`
             The room is returned for further tweaking.
         """
+        self._require_3d()
 
         if isinstance(obj, SoundSource):
             if obj.dim != self.dim:
@@ -2183,8 +1990,7 @@ class Room(object):
             The room is returned for further tweaking.
         """
 
-        if self.dim != 3 and directivity is not None:
-            raise NotImplementedError("Directivity is only supported for 3D rooms.")
+        self._require_3d()
 
         # make sure this is a
         loc = np.array(loc)
@@ -2225,11 +2031,10 @@ class Room(object):
             The room is returned for further tweaking.
         """
 
+        self._require_3d()
+
         if self.simulator_state["rt_needed"] and directivity is not None:
             raise NotImplementedError("Directivity not supported with ray tracing.")
-
-        if self.dim != 3 and directivity is not None:
-            raise NotImplementedError("Directivity is only supported for 3D rooms.")
 
         if not isinstance(mic_array, MicrophoneArray):
             # if the type is not a microphone array, try to parse a numpy array
@@ -2269,8 +2074,7 @@ class Room(object):
             The room is returned for further tweaking.
         """
 
-        if self.dim != 3 and directivity is not None:
-            raise NotImplementedError("Directivity is only supported for 3D rooms.")
+        self._require_3d()
 
         if isinstance(position, SoundSource):
             if directivity is not None:
@@ -2311,7 +2115,7 @@ class Room(object):
         return self.add(sndsrc)
 
     def image_source_model(self):
-        self._warn_2d_deprecated(stacklevel=3)
+        self._require_3d()
         if not self.simulator_state["ism_needed"]:
             return
 
@@ -2378,18 +2182,13 @@ class Room(object):
         self.simulator_state["ism_done"] = True
 
     def ray_tracing(self):
-        self._warn_2d_deprecated(stacklevel=3)
+        self._require_3d()
         if not self.simulator_state["rt_needed"]:
             return
 
         n_rays = self.rt_args["n_rays"]
         n_dirs = self.rt_args["receiver_n_directions"]
         n_bands = len(self.octave_bands.get_bw()) if self.is_multi_band else 1
-
-        # Check if all sources/receivers are omnidirectional.
-        mic_all_omni = all([d is None for d in self.mic_array.directivity])
-        src_all_omni = all([s.directivity is None for s in self.sources])
-        is_all_omni = mic_all_omni and src_all_omni
 
         # For directive sources, we need to define directions.
         default_source_directions = fibonacci_spherical_sampling(n_rays).T
@@ -2440,22 +2239,12 @@ class Room(object):
             num_threads = constants.get("num_threads")
 
             # Run the ray tracing.
-            if self.dim == 3:
-                self.room_engine.ray_tracing(
-                    source_directions,
-                    source_energies,
-                    src.position,
-                    num_threads,
-                )
-            elif self.dim == 2:
-                if is_all_omni:
-                    self.room_engine.ray_tracing(n_rays, src.position, num_threads)
-                else:
-                    raise NotImplementedError(
-                        "Only omnidirectional sources are supported in 2D."
-                    )
-            else:
-                raise ValueError(f"Dimension must 2 or 3 (got {self.dim}).")
+            self.room_engine.ray_tracing(
+                source_directions,
+                source_energies,
+                src.position,
+                num_threads,
+            )
 
             # There is one histogram for each mic/source pair.
             for r in range(self.mic_array.M):
@@ -2473,7 +2262,7 @@ class Room(object):
         """
         Compute the room impulse response between every source and microphone.
         """
-        self._warn_2d_deprecated(stacklevel=3)
+        self._require_3d()
 
         if self.simulator_state["ism_needed"] and not self.simulator_state["ism_done"]:
             self.image_source_model()
@@ -2615,7 +2404,7 @@ class Room(object):
             Depends on the value of ``return_premix`` option
         """
 
-        self._warn_2d_deprecated(stacklevel=3)
+        self._require_3d()
 
         # Throw an error if we are missing some hardware in the room
         if len(self.sources) == 0:
@@ -2659,10 +2448,9 @@ class Room(object):
         Raises
         ------
         ValueError
-            If the room is 2D (the stateless API is 3D-only).
+            If the room has not been extruded into 3D.
         """
-        if self.dim != 3:
-            raise ValueError("RoomGeometry is 3D-only; cannot convert a 2D Room.")
+        self._require_3d()
         return RoomGeometry.from_walls(
             self.walls,
             center_freqs=(self.octave_bands.centers if self.is_multi_band else None),
@@ -2774,6 +2562,7 @@ class Room(object):
 
     def get_bbox(self):
         """Returns a bounding box for the room"""
+        self._require_3d()
 
         lower = np.amin(np.concatenate([w.corners for w in self.walls], axis=1), axis=1)
         upper = np.amax(np.concatenate([w.corners for w in self.walls], axis=1), axis=1)
@@ -2786,7 +2575,7 @@ class Room(object):
 
         Parameters
         ----------
-        p: array_like, length 2 or 3
+        p: array_like, length 3
             point to be tested
         include_borders: bool, optional
             set true if a point on the wall must be considered inside the room
@@ -2795,6 +2584,7 @@ class Room(object):
         -------
             True if the given point is inside the room, False otherwise.
         """
+        self._require_3d()
 
         p = np.array(p)
         if self.dim != p.shape[0]:
@@ -2907,6 +2697,7 @@ class Room(object):
         float
             the volume of the room
         """
+        self._require_3d()
         wall_sum = 0.0
 
         for w in self.walls:
@@ -2951,7 +2742,7 @@ class Room(object):
             Theoretical RT60 in seconds (scalar if ``per_band=False``,
             1D array if ``per_band=True``).
         """
-        self._warn_2d_deprecated(stacklevel=3)
+        self._require_3d()
         use_multi_band = self.is_multi_band or self.air_absorption is not None
         if use_multi_band:
             bandwidths = np.asarray(self.octave_bands.get_bw(), dtype=float)
@@ -3069,13 +2860,12 @@ class Room(object):
 
 class ShoeBox(Room):
     """
-    This class provides an API for creating a ShoeBox room in 2D or 3D.
+    This class provides an API for creating a 3D ShoeBox room.
 
     Parameters
     ----------
     p : array_like
-        Length 2 (width, length) or 3 (width, length, height) depending on
-        the desired dimension of the room.
+        Length 3 ``(width, length, height)`` specifying the 3D dimensions of the room.
     fs: int, optional
         The sampling frequency in Hz. Default is 8000.
     t0: float, optional
@@ -3137,11 +2927,12 @@ class ShoeBox(Room):
     ):
         p = np.array(p, dtype=np.float32)
 
-        if len(p.shape) > 1 and (len(p) != 2 or len(p) != 3):
-            raise ValueError("`p` must be a vector of length 2 or 3.")
+        if p.ndim != 1 or p.shape[0] != 3:
+            raise ValueError(
+                "2D room simulation has been removed; `p` must be a 1D vector of length 3."
+            )
 
-        self.dim = p.shape[0]
-        self._warn_2d_deprecated(stacklevel=3)
+        self.dim = 3
 
         # record shoebox dimension in object
         self.shoebox_dim = np.array(p)
@@ -3164,9 +2955,7 @@ class ShoeBox(Room):
         # Keep the correctly ordered naming of walls
         # This is the correct order for the shoebox computation later
         # W/E is for axis x, S/N for y-axis, F/C for z-axis
-        self.wall_names = ["west", "east", "south", "north"]
-        if self.dim == 3:
-            self.wall_names += ["floor", "ceiling"]
+        self.wall_names = ["west", "east", "south", "north", "floor", "ceiling"]
 
         n_walls = len(self.wall_names)
 
@@ -3227,17 +3016,6 @@ class ShoeBox(Room):
         else:
             self.mic_array = None
 
-    def extrude(self, height):
-        """Overload the extrude method from 3D rooms"""
-
-        if height < 0.0:
-            raise ValueError("Room height must be positive")
-
-        Room.extrude(self, np.array([0.0, 0.0, height]))
-
-        # update the shoebox dim
-        self.shoebox_dim = np.append(self.shoebox_dim, height)
-
     def get_volume(self):
         """
         Computes the volume of a room
@@ -3265,8 +3043,6 @@ class ShoeBox(Room):
 
     def to_geometry(self):
         """Convert this 3D ``ShoeBox`` into an immutable :py:class:`ShoeBoxGeometry`."""
-        if self.dim != 3:
-            raise ValueError("ShoeBoxGeometry is 3D-only; cannot convert a 2D ShoeBox.")
         center_freqs = self.octave_bands.centers if self.is_multi_band else None
         mats = {}
         for name in self.wall_names:
@@ -3294,12 +3070,12 @@ class ShoeBox(Room):
 
 class AnechoicRoom(ShoeBox):
     """
-    This class provides an API for creating an Anechoic "room" in 2D or 3D.
+    This class provides an API for creating an Anechoic "room" in 3D.
 
     Parameters
     ----------
-    dim: int
-        Dimension of the room (2 or 3).
+    dim: int, optional
+        Dimension of the room. Must be 3 (default).
     fs: int, optional
         The sampling frequency in Hz. Default is 8000.
     t0: float, optional
@@ -3337,11 +3113,12 @@ class AnechoicRoom(ShoeBox):
         humidity=None,
         air_absorption=False,
     ):
-        if not dim in [2, 3]:
-            raise ValueError("Anechoic room dimension has to be either 2 or 3.")
+        if dim != 3:
+            raise ValueError(
+                "2D room simulation has been removed; AnechoicRoom only supports dim=3."
+            )
 
-        self.dim = dim
-        self._warn_2d_deprecated(stacklevel=3)
+        self.dim = 3
 
         # Setting max_order to 0 emulates an anechoic room.
         max_order = 0
@@ -3382,10 +3159,6 @@ class AnechoicRoom(ShoeBox):
 
     def to_geometry(self):
         """Convert this 3D ``AnechoicRoom`` into an immutable :py:class:`AnechoicGeometry`."""
-        if self.dim != 3:
-            raise ValueError(
-                "AnechoicGeometry is 3D-only; cannot convert a 2D AnechoicRoom."
-            )
         return AnechoicGeometry()
 
     def get_bbox(self):

@@ -92,13 +92,6 @@ void MeshBVH::build_from_walls(const std::vector<Wall<3>> &walls) {
   built = true;
 }
 
-size_t number_image_sources_2(size_t max_order) {
-  /*
-  ¦* The number of image sources for a given maximum order in 2D
-  ¦*/
-  return 1 + 2 * max_order * (max_order + 1);
-}
-
 size_t number_image_sources_3(size_t max_order) {
   /*
   ¦* The number of image sources for a given maximum order in 3D
@@ -170,27 +163,6 @@ Room<D>::Room(const Vectorf<D> &_room_size,
 }
 
 template <>
-void Room<2>::make_shoebox_walls(
-    const Vectorf<2> &rs,  // room_size
-    const Eigen::Array<float, Eigen::Dynamic, 4> &abs,
-    const Eigen::Array<float, Eigen::Dynamic, 4> &scat) {
-  Eigen::Matrix<float, 2, Eigen::Dynamic> corners;
-  corners.resize(2, 2);
-
-  corners << 0.f, rs[0], 0.f, 0.f;
-  walls.push_back(Wall<2>(corners, abs.col(2), scat.col(2), "south"));
-
-  corners << rs[0], rs[0], 0.f, rs[1];
-  walls.push_back(Wall<2>(corners, abs.col(1), scat.col(1), "east"));
-
-  corners << rs[0], 0.f, rs[1], rs[1];
-  walls.push_back(Wall<2>(corners, abs.col(3), scat.col(3), "north"));
-
-  corners << 0.f, 0.f, rs[1], 0.f;
-  walls.push_back(Wall<2>(corners, abs.col(0), scat.col(0), "west"));
-}
-
-template <>
 void Room<3>::make_shoebox_walls(
     const Vectorf<3> &rs,  // room_size
     const Eigen::Array<float, Eigen::Dynamic, 6> &abs,
@@ -233,13 +205,7 @@ void Room<D>::init() {
             "Error: All walls should have the same number of frequency bands");
       }
   } else {
-    if (D == 2)
-      throw std::runtime_error("Error: The minimum number of walls is 3");
-    else if (D == 3)
-      throw std::runtime_error("Error: The minimum number of walls is 4");
-    else
-      throw std::runtime_error(
-          "Rooms of dimension other than 2 and 3 not supported");
+    throw std::runtime_error("Error: The minimum number of walls is 4");
   }
 
   // Useful for ray tracing
@@ -430,8 +396,7 @@ int Room<D>::image_source_shoebox(const Vectorf<D> &source) {
   if (ism_order < 0) return 0;
 
   const size_t n_image_sources =
-      (D == 2) ? number_image_sources_2(static_cast<size_t>(ism_order))
-               : number_image_sources_3(static_cast<size_t>(ism_order));
+      number_image_sources_3(static_cast<size_t>(ism_order));
   if (n_image_sources == 0) return 0;
 
   // Precompute powers of the wall transmission coefficients:
@@ -512,19 +477,15 @@ int Room<D>::image_source_shoebox(const Vectorf<D> &source) {
   float *dir_ptr = source_directions.data();
 
   size_t idx = 0;
-  const int z_max = (D == 2) ? 0 : ism_order;
 
   // Walk all points of the discrete L1 ball of radius ism_order.
-  for (int pz = -z_max; pz <= z_max; ++pz) {
+  for (int pz = -ism_order; pz <= ism_order; ++pz) {
     const int abs_z = std::abs(pz);
     const int iz = pz + ism_order;
-    float loc_z = 0.f;
-    if constexpr (D == 3) {
-      loc_z = axis_pos[2][iz];
-      const float sign_z = axis_sign[2][iz];
-      for (size_t m = 0; m < n_mics; ++m) {
-        dz_mic[m] = sign_z * (loc_z - mic_z[m]);
-      }
+    const float loc_z = axis_pos[2][iz];
+    const float sign_z = axis_sign[2][iz];
+    for (size_t m = 0; m < n_mics; ++m) {
+      dz_mic[m] = sign_z * (loc_z - mic_z[m]);
     }
 
     const int y_max = ism_order - abs_z;
@@ -535,20 +496,11 @@ int Room<D>::image_source_shoebox(const Vectorf<D> &source) {
       const float sign_y = axis_sign[1][iy];
       const int ord_yz = abs_z + abs_y;
 
-      if constexpr (D == 3) {
-        att_yz = axis_att[1].col(iy) * axis_att[2].col(iz);
-        for (size_t m = 0; m < n_mics; ++m) {
-          const float dy = sign_y * (loc_y - mic_y[m]);
-          dy_mic[m] = dy;
-          dyz_sq[m] = dy * dy + dz_mic[m] * dz_mic[m];
-        }
-      } else {
-        att_yz = axis_att[1].col(iy);
-        for (size_t m = 0; m < n_mics; ++m) {
-          const float dy = sign_y * (loc_y - mic_y[m]);
-          dy_mic[m] = dy;
-          dyz_sq[m] = dy * dy;
-        }
+      att_yz = axis_att[1].col(iy) * axis_att[2].col(iz);
+      for (size_t m = 0; m < n_mics; ++m) {
+        const float dy = sign_y * (loc_y - mic_y[m]);
+        dy_mic[m] = dy;
+        dyz_sq[m] = dy * dy + dz_mic[m] * dz_mic[m];
       }
 
       const int x_max = y_max - abs_y;
@@ -561,12 +513,10 @@ int Room<D>::image_source_shoebox(const Vectorf<D> &source) {
         int *o_col = oxyz_ptr + idx * D;
         s_col[0] = loc_x;
         s_col[1] = loc_y;
+        s_col[2] = loc_z;
         o_col[0] = px;
         o_col[1] = py;
-        if constexpr (D == 3) {
-          s_col[2] = loc_z;
-          o_col[2] = pz;
-        }
+        o_col[2] = pz;
         ord_ptr[idx] = ord_yz + std::abs(px);
 
         // Attenuation: att_yz * axis_att[0].col(ix)
@@ -586,9 +536,7 @@ int Room<D>::image_source_shoebox(const Vectorf<D> &source) {
           float *d_col = d_base + m * D;
           d_col[0] = dx * inv_n;
           d_col[1] = dy_mic[m] * inv_n;
-          if constexpr (D == 3) {
-            d_col[2] = dz_mic[m] * inv_n;
-          }
+          d_col[2] = dz_mic[m] * inv_n;
         }
 
         ++idx;
@@ -631,16 +579,8 @@ float Room<D>::get_max_distance() {
   for (size_t i(0); i < n_walls; ++i) {
     const Wall<D> &wi = walls[i];
 
-    Eigen::Vector3f max_coord(0, 0, 0);
-    Eigen::Vector3f min_coord(0, 0, 0);
-
-    if (D == 2) {
-      max_coord.head(2) = wi.corners.topRows(D).rowwise().maxCoeff();
-      min_coord.head(2) = wi.corners.topRows(D).rowwise().minCoeff();
-    } else {
-      max_coord = wi.corners.topRows(D).rowwise().maxCoeff();
-      min_coord = wi.corners.topRows(D).rowwise().minCoeff();
-    }
+    Eigen::Vector3f max_coord = wi.corners.topRows(D).rowwise().maxCoeff();
+    Eigen::Vector3f min_coord = wi.corners.topRows(D).rowwise().minCoeff();
 
     // For the first wall, we have nothing to compare to
     if (i == 0) {
@@ -773,14 +713,8 @@ std::tuple<Vectorf<D>, int, float> Room<D>::intersect_ray_shoebox(
       best_t = t;
       best_axis = d;
       best_pos = pos;
-      if constexpr (D == 2) {
-        // Room<2>::make_shoebox_walls: 0=south(y=0), 1=east(x=Lx), 2=north(y=Ly), 3=west(x=0)
-        constexpr int kWallMap2D[2][2] = {{3, 1}, {0, 2}};
-        best_wall = kWallMap2D[d][pos ? 1 : 0];
-      } else {
-        // Room<3>::make_shoebox_walls: 0=west, 1=east, 2=south, 3=north, 4=floor, 5=ceiling
-        best_wall = 2 * static_cast<int>(d) + (pos ? 1 : 0);
-      }
+      // Room<3>::make_shoebox_walls: 0=west, 1=east, 2=south, 3=north, 4=floor, 5=ceiling
+      best_wall = 2 * static_cast<int>(d) + (pos ? 1 : 0);
     }
   }
 
@@ -1038,12 +972,7 @@ void Room<D>::simul_ray_angles_impl(float phi, float theta,
                                     MicHistograms *local_hists,
                                     RayScratch &scratch) {
   // the direction of the ray (unit vector)
-  Vectorf<D> dir;
-  if (D == 2)
-    dir.head(2) = Eigen::Vector2f(cos(phi), sin(phi));
-  else if (D == 3)
-    dir.head(3) = Eigen::Vector3f(sin(theta) * cos(phi), sin(theta) * sin(phi),
-                                  cos(theta));
+  Vectorf<D> dir(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
 
   simul_ray_impl(dir, source_pos, energy_0, rng_engine, local_hists, scratch);
 }
@@ -1098,14 +1027,9 @@ void Room<D>::simul_ray_impl(const Vectorf<D> &ray_direction,
     if (is_shoebox) {
       std::tie(hit_point, next_wall_index, hit_distance) =
           intersect_ray_shoebox(start, dir);
-    } else if constexpr (D == 3) {
-      if (!mesh_bvh.empty()) {
-        std::tie(hit_point, next_wall_index, hit_distance) =
-            intersect_ray_bvh(start, dir, max_dist);
-      } else {
-        std::tie(hit_point, next_wall_index, hit_distance) =
-            next_wall_hit(start, start + dir * max_dist, false);
-      }
+    } else if (!mesh_bvh.empty()) {
+      std::tie(hit_point, next_wall_index, hit_distance) =
+          intersect_ray_bvh(start, dir, max_dist);
     } else {
       std::tie(hit_point, next_wall_index, hit_distance) =
           next_wall_hit(start, start + dir * max_dist, false);
@@ -1343,19 +1267,17 @@ void Room<D>::ray_tracing(size_t nb_phis, size_t nb_thetas,
 
   float energy_value = constants::ENERGY_0 / (nb_phis * nb_thetas);
   Eigen::ArrayXf energy_0 = Eigen::ArrayXf::Ones(n_bands) * energy_value;
-  const size_t total_rays = (D == 2) ? nb_phis : (nb_phis * nb_thetas);
+  const size_t total_rays = nb_phis * nb_thetas;
 
   run_parallel_rays(
       total_rays, num_threads,
       [&](size_t r, std::mt19937_64 &engine, MicHistograms *local_hists,
           RayScratch &scratch) {
-        size_t i = (D == 2) ? r : (r / nb_thetas);
-        size_t j = (D == 2) ? 0 : (r % nb_thetas);
+        size_t i = r / nb_thetas;
+        size_t j = r % nb_thetas;
         float phi = constants::TWO_PI * static_cast<float>(i) / nb_phis;
         float theta =
-            (D == 2) ? constants::HALF_PI
-                     : std::acos(2.f * (static_cast<float>(j) / nb_thetas) -
-                                 1.f);
+            std::acos(2.f * (static_cast<float>(j) / nb_thetas) - 1.f);
         simul_ray_angles_impl(phi, theta, source_pos, energy_0, engine,
                               local_hists, scratch);
       });
@@ -1369,31 +1291,19 @@ void Room<D>::ray_tracing(size_t n_rays, const Vectorf<D> &source_pos,
   float energy_value = constants::ENERGY_0 / n_rays;
   Eigen::ArrayXf energy_0 = Eigen::ArrayXf::Ones(n_bands) * energy_value;
 
-  if constexpr (D == 3) {
-    const float offset = 2.f / n_rays;
-    const float increment = constants::PI * (3.f - std::sqrt(5.f));
+  const float offset = 2.f / n_rays;
+  const float increment = constants::PI * (3.f - std::sqrt(5.f));
 
-    run_parallel_rays(
-        n_rays, num_threads,
-        [&](size_t i, std::mt19937_64 &engine, MicHistograms *local_hists,
-            RayScratch &scratch) {
-          const float z = (i * offset - 1.f) + offset * 0.5f;
-          const float rho = std::sqrt(std::max(0.f, 1.f - z * z));
-          const float phi = i * increment;
-          const Vectorf<3> dir(std::cos(phi) * rho, std::sin(phi) * rho, z);
-          simul_ray_impl(dir, source_pos, energy_0, engine, local_hists,
-                         scratch);
-        });
-  } else if constexpr (D == 2) {
-    const float offset = constants::TWO_PI / n_rays;
-    run_parallel_rays(
-        n_rays, num_threads,
-        [&](size_t i, std::mt19937_64 &engine, MicHistograms *local_hists,
-            RayScratch &scratch) {
-          simul_ray_angles_impl(i * offset, 0.f, source_pos, energy_0, engine,
-                                local_hists, scratch);
-        });
-  }
+  run_parallel_rays(
+      n_rays, num_threads,
+      [&](size_t i, std::mt19937_64 &engine, MicHistograms *local_hists,
+          RayScratch &scratch) {
+        const float z = (i * offset - 1.f) + offset * 0.5f;
+        const float rho = std::sqrt(std::max(0.f, 1.f - z * z));
+        const float phi = i * increment;
+        const Vectorf<3> dir(std::cos(phi) * rho, std::sin(phi) * rho, z);
+        simul_ray_impl(dir, source_pos, energy_0, engine, local_hists, scratch);
+      });
 }
 
 template <size_t D>

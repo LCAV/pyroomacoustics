@@ -128,80 +128,6 @@ PYBIND11_MODULE(libroom, m) {
       .def_readonly("microphones", &Room<3>::microphones)
       .def_readonly("max_dist", &Room<3>::max_dist);
 
-  // The 2D Room class
-  py::class_<Room<2>>(m, "Room2D")
-      //.def(py::init<py::list, py::list, const Eigen::MatrixXf &>())
-      .def(py::init<const std::vector<Wall<2>> &, const std::vector<int> &,
-                    const std::vector<Microphone<2>> &, float, int, float,
-                    float, float, float, bool>())
-      .def(py::init<const Vectorf<2> &,
-                    const Eigen::Array<float, Eigen::Dynamic, 4> &,
-                    const Eigen::Array<float, Eigen::Dynamic, 4> &,
-                    const std::vector<Microphone<2>> &, float, int, float,
-                    float, float, float, bool>())
-      .def("set_params", &Room<2>::set_params)
-      .def("add_mic", &Room<2>::add_mic)
-      .def("reset_mics", &Room<2>::reset_mics)
-      .def("broadcast_bands_to", &Room<2>::broadcast_bands_to)
-      .def("image_source_model", &Room<2>::image_source_model)
-      .def("get_wall", &Room<2>::get_wall)
-      .def("get_max_distance", &Room<2>::get_max_distance)
-      .def("next_wall_hit", &Room<2>::next_wall_hit)
-      .def("scat_ray", &Room<2>::scat_ray)
-      .def("simul_ray",
-           (void (Room<2>::*)(float phi, float theta,
-                              const Vectorf<2> &source_pos, const Eigen::ArrayXf &energy_0)) &
-               Room<2>::simul_ray)
-      .def("simul_ray",
-           (void (Room<2>::*)(const Vectorf<2> &ray_direction,
-                              const Vectorf<2> &source_pos, const Eigen::ArrayXf &energy_0)) &
-               Room<2>::simul_ray)
-      .def("ray_tracing",
-           (void (Room<2>::*)(
-               const Eigen::Matrix<float, 1, Eigen::Dynamic> &angles,
-               const Vectorf<2> &source_pos, size_t num_threads)) &
-               Room<2>::ray_tracing,
-           py::arg("angles"), py::arg("source_pos"), py::arg("num_threads") = 1,
-           py::call_guard<py::gil_scoped_release>())
-      .def("ray_tracing",
-           (void (Room<2>::*)(
-               const Eigen::Matrix<float, Eigen::Dynamic, 2> &vectors,
-               const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic> &energies,
-               const Vectorf<2> &source_pos, size_t num_threads)) &
-               Room<2>::ray_tracing,
-           py::arg("vectors"), py::arg("energies"), py::arg("source_pos"),
-           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
-      .def("ray_tracing",
-           (void (Room<2>::*)(size_t nb_phis, size_t nb_thetas,
-                              const Vectorf<2> &source_pos,
-                              size_t num_threads)) &
-               Room<2>::ray_tracing,
-           py::arg("nb_phis"), py::arg("nb_thetas"), py::arg("source_pos"),
-           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
-      .def("ray_tracing",
-           (void (Room<2>::*)(size_t n_rays, const Vectorf<2> &source_pos,
-                              size_t num_threads)) &
-               Room<2>::ray_tracing,
-           py::arg("n_rays"), py::arg("source_pos"),
-           py::arg("num_threads") = 1, py::call_guard<py::gil_scoped_release>())
-      .def("contains", &Room<2>::contains)
-      .def_property_readonly_static("dim",
-                                    [](py::object /* self */) { return 2; })
-      .def_property("is_hybrid_sim", &Room<2>::get_is_hybrid_sim,
-                    &Room<2>::set_is_hybrid_sim)
-      .def_readonly("walls", &Room<2>::walls)
-      .def_readonly("sources", &Room<2>::sources)
-      .def_readonly("orders", &Room<2>::orders)
-      .def_readonly("orders_xyz", &Room<2>::orders_xyz)
-      .def_readonly("source_directions", &Room<2>::source_directions)
-      .def_readonly("attenuations", &Room<2>::attenuations)
-      .def_readonly("gen_walls", &Room<2>::gen_walls)
-      .def_readonly("visible_mics", &Room<2>::visible_mics)
-      .def_readonly("walls", &Room<2>::walls)
-      .def_readonly("obstructing_walls", &Room<2>::obstructing_walls)
-      .def_readonly("microphones", &Room<2>::microphones)
-      .def_readonly("max_dist", &Room<2>::max_dist);
-
   // The Wall class
   py::class_<Wall<3>> wall_cls(m, "Wall");
 
@@ -246,43 +172,6 @@ PYBIND11_MODULE(libroom, m) {
       .value("BNDRY", Wall<3>::Isect::BNDRY)
       .export_values();
 
-  // The Wall class
-  py::class_<Wall<2>> wall2d_cls(m, "Wall2D");
-
-  wall2d_cls
-      .def(py::init<const Eigen::Matrix<float, 2, Eigen::Dynamic> &,
-                    const Eigen::ArrayXf &, const Eigen::ArrayXf &,
-                    std::string &>(),
-           py::arg("corners"), py::arg("absorption") = Eigen::ArrayXf::Zero(1),
-           py::arg("scattering") = Eigen::ArrayXf::Zero(1),
-           py::arg("name") = "")
-      .def("area", &Wall<2>::area)
-      .def("intersection", &Wall<2>::intersection)
-      .def("intersects", &Wall<2>::intersects)
-      .def("side", &Wall<2>::side)
-      .def("reflect", &Wall<2>::reflect)
-      .def("normal_reflect",
-           (Vectorf<2>(Wall<2>::*)(const Vectorf<2> &, const Vectorf<2> &,
-                                   float) const) &
-               Wall<2>::normal_reflect)
-      .def("normal_reflect",
-           (Vectorf<2>(Wall<2>::*)(const Vectorf<2> &) const) &
-               Wall<2>::normal_reflect)
-      .def("sample_lambertian_reflection",
-           py::overload_cast<>(&Wall<2>::sample_lambertian_reflection,
-                               py::const_))
-      .def("same_as", &Wall<2>::same_as)
-      .def_property_readonly_static("dim",
-                                    [](py::object /* self */) { return 2; })
-      .def_readwrite("absorption", &Wall<2>::absorption)
-      .def_readwrite("scatter", &Wall<2>::scatter)
-      .def_readwrite("name", &Wall<2>::name)
-      .def_readonly("corners", &Wall<2>::corners)
-      .def_readonly("origin", &Wall<2>::origin)
-      .def_readonly("normal", &Wall<2>::normal)
-      .def_readonly("basis", &Wall<2>::basis)
-      .def_readonly("flat_corners", &Wall<2>::flat_corners);
-
   // The different wall intersection cases
   m.attr("WALL_ISECT_NONE") = WALL_ISECT_NONE;
   m.attr("WALL_ISECT_VALID") = WALL_ISECT_VALID;
@@ -297,15 +186,6 @@ PYBIND11_MODULE(libroom, m) {
     .def("log_histogram", (void(Microphone<3>::*)(float, const Eigen::ArrayXf &, const Vectorf<3> &))&Microphone<3>::log_histogram)
     .def_readonly("loc", &Microphone<3>::loc)
     .def_readonly("histograms", &Microphone<3>::histograms)
-    ;
-
-  py::class_<Microphone<2>>(m, "Microphone2D")
-    .def(py::init<const Vectorf<2> &, int, float, float>())
-    .def("set_directions", &Microphone<2>::set_directions)
-    .def("make_omnidirectional", &Microphone<2>::make_omni)
-    .def("log_histogram", (void(Microphone<2>::*)(float, const Eigen::ArrayXf &, const Vectorf<2> &))&Microphone<2>::log_histogram)
-    .def_readonly("loc", &Microphone<2>::loc)
-    .def_readonly("histograms", &Microphone<2>::histograms)
     ;
 
   // The 2D histogram class

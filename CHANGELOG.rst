@@ -33,14 +33,16 @@ Added
   ``Room.to_rir_result()`` bridge methods for 3D legacy rooms, and unified
   ``Room.simulate()`` rendering through ``RIRResult.render()``.
 
-Deprecated
-~~~~~~~~~~
+Removed
+~~~~~~~
 
-- 2D room simulation is now deprecated and emits a ``DeprecationWarning``
-  (when creating 2D ``ShoeBox`` / ``AnechoicRoom`` instances or running 2D
-  simulations on ``Room`` / ``Room.from_corners``). 3D extrusion via
-  ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
-  room simulation will be removed in a future release.
+- Removed 2D room simulation support from both the C++ engine
+  (``libroom.Room2D``, ``libroom.Wall2D``, ``libroom.Microphone2D``) and the
+  Python API (2D ``ShoeBox``, ``AnechoicRoom(dim=2)``, ``wall_factory`` with 2D
+  corners, and 2D room plotting/simulation paths). Creating a 3D room from a 2D
+  floor polygon via ``Room.from_corners(...).extrude(height)`` (and the new
+  ``RoomGeometry.from_footprint(...)``) continues to work, as do 2D microphone
+  array geometry helpers for DOA and beamforming.
 
 
 `0.11.0`_ - 2026-12-12

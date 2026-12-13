@@ -56,10 +56,10 @@ def test_record_at_same_rate():
 
 def test_room_simulation_with_different_microphone_rate(resample_backend):
     pra.constants.set("resample_backend", "scipy")
-    room = pra.ShoeBox([4, 5], fs=16000, max_order=1)
-    room.add_source([1, 1], signal=np.random.default_rng(0).normal(size=1600))
+    room = pra.ShoeBox([4, 5, 3], fs=16000, max_order=1)
+    room.add_source([1, 1, 1.5], signal=np.random.default_rng(0).normal(size=1600))
     room.add_microphone_array(
-        pra.MicrophoneArray(np.array([[2.0, 3.0], [2.0, 2.0]]), fs=8000)
+        pra.MicrophoneArray(np.array([[2.0, 3.0], [2.0, 2.0], [1.5, 1.5]]), fs=8000)
     )
     premix = room.simulate(return_premix=True)
     expected = resample_poly(premix.sum(axis=0), 1, 2, axis=-1)

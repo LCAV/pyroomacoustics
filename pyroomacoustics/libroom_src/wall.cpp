@@ -33,12 +33,6 @@
 #include "random.hpp"
 
 template<>
-float Wall<2>::area() const
-{
-  return (corners.col(1) - corners.col(0)).norm();
-}
-
-template<>
 float Wall<3>::area() const
 {
   return area_2d_polygon(flat_corners);
@@ -69,26 +63,6 @@ void Wall<D>::init()
   {
     throw std::runtime_error("The number of absorption and scattering coefficients is different");
   }
-}
-
-template<>
-Wall<2>::Wall(
-    const Eigen::Matrix<float,2,Eigen::Dynamic> &_corners,
-    const Eigen::ArrayXf &_absorption,
-    const Eigen::ArrayXf &_scatter,
-    const std::string &_name
-    )
-  : absorption(_absorption), scatter(_scatter), name(_name), corners(_corners)
-{
-  init();
-
-  // Pick one of the corners as the origin of the wall
-  origin = corners.col(0);
-
-  // compute normal (difference of 2 corners, swap x-y, change 1 sign)
-  normal.coeffRef(0) = corners.coeff(1,1) - corners.coeff(1,0);
-  normal.coeffRef(1) = corners.coeff(0,0) - corners.coeff(0,1);
-  normal = normal.normalized();
 }
 
 template<>
@@ -141,16 +115,6 @@ Wall<3>::Wall(
 
   // Now the normal is computed as the normalized cross product of the two basis vectors
   normal = cross(basis.col(0), basis.col(1)).normalized();
-}
-
-template<>
-int Wall<2>::intersection(
-    const Eigen::Matrix<float,2,1> &p1,
-    const Eigen::Matrix<float,2,1> &p2,
-    Eigen::Ref<Eigen::Matrix<float,2,1>> intersection
-    ) const
-{
-  return intersection_2d_segments(p1, p2, corners.col(0), corners.col(1), intersection);
 }
 
 template<>

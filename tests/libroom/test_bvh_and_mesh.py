@@ -360,31 +360,5 @@ def test_multithreaded_ray_tracing_equivalence_and_determinism():
 
         for a, b in zip(h_run1, h_run2):
             assert np.array_equal(a, b)
-
-        # 4. 2D non-convex room specular equivalence (Room<2> parallel path).
-        corners_2d = np.array(
-            [[0, 5, 5, 3, 3, 2, 2, 0], [0, 0, 5, 5, 2, 2, 5, 5]], dtype=float
-        )
-        room_2d = pra.Room.from_corners(
-            corners_2d,
-            fs=16000,
-            materials=pra.Material(0.25, 0.0),
-            max_order=1,
-            ray_tracing=True,
-        )
-        room_2d.add_source([1.0, 4.0])
-        room_2d.add_microphone_array(np.array([[4.0, 2.5], [4.0, 1.0]]))
-        room_2d.set_ray_tracing(n_rays=2000, receiver_radius=0.5, time_thres=1.0)
-
-        pra.constants.set("num_threads", 1)
-        room_2d.ray_tracing()
-        h2d_1t = [h[0][0].copy() for h in room_2d.rt_histograms]
-
-        pra.constants.set("num_threads", 4)
-        room_2d.ray_tracing()
-        h2d_4t = [h[0][0].copy() for h in room_2d.rt_histograms]
-
-        for h1, h4 in zip(h2d_1t, h2d_4t):
-            assert np.allclose(h1, h4, rtol=1e-5, atol=1e-5)
     finally:
         pra.constants.set("num_threads", old_threads)
