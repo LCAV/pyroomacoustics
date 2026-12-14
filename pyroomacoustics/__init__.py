@@ -143,6 +143,7 @@ from .simulation import (
     Medium,
     Microphone,
     RayTracingConfig,
+    ReflectionPath,
     RIRConfig,
     RIRResult,
     RoomGeometry,

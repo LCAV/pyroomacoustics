@@ -2200,7 +2200,13 @@ class Room(object):
                 # the attenuation coefficient associated with the image source
                 source.damping = self.room_engine.attenuations.copy()
                 # --deprecated--
-                source.generators = -np.ones(source.walls.shape)
+                source.generators = -np.ones(source.walls.shape, dtype=np.int32)
+                if len(self.room_engine.wall_seq_offsets) > 0:
+                    source._wall_seq_data = self.room_engine.wall_seq_data.copy()
+                    source._wall_seq_offsets = self.room_engine.wall_seq_offsets.copy()
+                else:
+                    source._wall_seq_data = None
+                    source._wall_seq_offsets = None
 
                 # if randomized image method is selected, add a small random
                 # displacement to the image sources
@@ -2232,6 +2238,8 @@ class Room(object):
                 source.directions = np.zeros(
                     (self.mic_array.M, self.dim, 1), dtype=np.float32
                 )
+                source._wall_seq_data = None
+                source._wall_seq_offsets = None
 
         # Update the state
         self.simulator_state["ism_done"] = True

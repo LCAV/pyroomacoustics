@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -162,6 +163,10 @@ struct ISMResult {
   Eigen::MatrixXf attenuations;
   MatrixXb visible_mics;
   Eigen::Matrix<float, 3, Eigen::Dynamic> source_directions;
+  // Flat CSR reflection wall sequences in source->mic propagation order
+  // (populated for general rooms; empty for shoebox rooms).
+  Eigen::VectorXi wall_seq_data;
+  Eigen::VectorXi wall_seq_offsets;
 };
 
 /*
@@ -669,7 +674,9 @@ class Geometry {
   void image_sources_dfs(
       ImageSource &is, int max_order, bool is_hybrid_sim,
       const Eigen::Ref<const RowMatrixX3f> &mic_locs,
-      std::vector<ImageSource> &visible_sources) const {
+      std::vector<ImageSource> &visible_sources,
+      std::vector<int> &wall_seq_data,
+      std::vector<int> &wall_seq_offsets) const {
     const size_t n_mics = static_cast<size_t>(mic_locs.rows());
     bool any_visible = false;
     for (size_t m = 0; m < n_mics; ++m) {
@@ -681,6 +688,19 @@ class Geometry {
 
     if (any_visible) {
       visible_sources.push_back(is);
+      const size_t start = wall_seq_data.size();
+      for (const ImageSource *cur = &is; cur->parent != nullptr;
+           cur = cur->parent) {
+        wall_seq_data.push_back(cur->gen_wall);
+      }
+      if (wall_seq_data.size() >
+          static_cast<size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error(
+            "ISM wall_seq_data exceeds 32-bit offset limit.");
+      }
+      std::reverse(wall_seq_data.begin() + static_cast<std::ptrdiff_t>(start),
+                   wall_seq_data.end());
+      wall_seq_offsets.push_back(static_cast<int>(wall_seq_data.size()));
     }
 
     if (max_order == 0) return;
@@ -699,7 +719,7 @@ class Geometry {
       new_is.parent = &is;
 
       image_sources_dfs(new_is, max_order - 1, is_hybrid_sim, mic_locs,
-                        visible_sources);
+                        visible_sources, wall_seq_data, wall_seq_offsets);
     }
   }
 
@@ -709,9 +729,12 @@ class Geometry {
       bool is_hybrid_sim) const {
     const size_t n_mics = static_cast<size_t>(mic_locs.rows());
     std::vector<ImageSource> visible_sources;
+    std::vector<int> wall_seq_data;
+    std::vector<int> wall_seq_offsets;
+    wall_seq_offsets.push_back(0);
     ImageSource real_source(source, n_bands_, n_mics);
     image_sources_dfs(real_source, max_order, is_hybrid_sim, mic_locs,
-                      visible_sources);
+                      visible_sources, wall_seq_data, wall_seq_offsets);
 
     ISMResult res;
     const size_t n_sources = visible_sources.size();
@@ -727,6 +750,15 @@ class Geometry {
     res.attenuations.resize(n_bands_, n_sources);
     res.visible_mics.resize(n_mics, n_sources);
     res.source_directions.resize(3, n_mics * n_sources);
+    if (!wall_seq_data.empty()) {
+      res.wall_seq_data = Eigen::Map<const Eigen::VectorXi>(
+          wall_seq_data.data(), static_cast<Eigen::Index>(wall_seq_data.size()));
+    } else {
+      res.wall_seq_data.resize(0);
+    }
+    res.wall_seq_offsets = Eigen::Map<const Eigen::VectorXi>(
+        wall_seq_offsets.data(),
+        static_cast<Eigen::Index>(wall_seq_offsets.size()));
 
     // Match Room::fill_sources() ordering (which popped a LIFO stack from
     // index n_sources - 1 down to 0, yielding push order 0 .. n_sources - 1).

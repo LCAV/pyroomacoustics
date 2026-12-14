@@ -21,17 +21,110 @@
 #
 # You should have received a copy of the MIT License along with this program. If
 # not, see <https://opensource.org/licenses/MIT>.
-"""Simulation result containers (`RIRResult`, `ISMPaths`) and signal rendering."""
+"""Simulation result containers (`RIRResult`, `ISMPaths`, `ReflectionPath`) and signal rendering."""
 
+import math
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple, Union
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Callable, List, Optional, Tuple, Union
 
 import numpy as np
 from scipy import fft as sp_fft
 
 from ..experimental import measure_rt60 as _measure_rt60
 from .config import SeedLike
+
+if TYPE_CHECKING:
+    from .geometry import RoomGeometry
+
+
+def _polygon_plane(corners: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Return ``(origin, unit_normal)`` for a 3D planar polygon ``(K, 3)``."""
+    rel = corners - corners[0]
+    cross_sum = np.sum(np.cross(rel[:-1], rel[1:]), axis=0)
+    norm = float(np.linalg.norm(cross_sum))
+    if norm <= 1e-12:
+        return corners[0], np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    return corners[0], cross_sum / norm
+
+
+def _check_index(name: str, idx: int, limit: int) -> int:
+    if isinstance(idx, bool) or not isinstance(idx, (int, np.integer)):
+        raise TypeError(f"`{name}` must be an integer (got {type(idx).__name__}).")
+    val = int(idx)
+    if limit <= 0:
+        raise IndexError(f"`{name}` index {val} out of range (empty).")
+    if not (0 <= val < limit):
+        raise IndexError(f"`{name}` must be in [0, {limit - 1}] (got {val}).")
+    return val
+
+
+@dataclass(frozen=True)
+class ReflectionPath:
+    """
+    Reconstructed 3D specular reflection path for a single ``(mic, image)`` pair.
+
+    All sequences and bounce coordinates are ordered in physical sound
+    propagation order from the real source to the microphone (first reflection
+    to last reflection).
+
+    Attributes
+    ----------
+    source_position : ndarray, shape (3,)
+        Real 3D source coordinates.
+    mic_position : ndarray, shape (3,)
+        3D microphone coordinates.
+    image_index : int
+        Index of the image source in :py:class:`ISMPaths`.
+    mic_index : int
+        Index of the microphone in :py:class:`ISMPaths`.
+    order : int
+        Total number of wall reflections (``len(wall_indices)``).
+    wall_indices : ndarray, shape (order,), dtype int32
+        Ordered indices of the walls hit from source to microphone (empty for
+        the order-0 direct path).
+    wall_names : tuple of str
+        Ordered names of the walls hit (e.g., ``("west", "ceiling")``).
+    bounce_points : ndarray, shape (order, 3), dtype float64
+        3D specular reflection points on each wall in source-to-microphone
+        order (shape ``(0, 3)`` for the direct path).
+    points : ndarray, shape (order + 2, 3), dtype float64
+        Complete 3D polyline ``[source_position, *bounce_points, mic_position]``.
+    path_length : float
+        Total Euclidean propagation distance in meters.
+    """
+
+    source_position: np.ndarray
+    mic_position: np.ndarray
+    image_index: int
+    mic_index: int
+    order: int
+    wall_indices: np.ndarray
+    wall_names: Tuple[str, ...]
+    bounce_points: np.ndarray
+    points: np.ndarray
+    path_length: float
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ReflectionPath):
+            return NotImplemented
+        return (
+            self.image_index == other.image_index
+            and self.mic_index == other.mic_index
+            and self.order == other.order
+            and self.wall_names == other.wall_names
+            and self.path_length == other.path_length
+            and np.array_equal(self.source_position, other.source_position)
+            and np.array_equal(self.mic_position, other.mic_position)
+            and np.array_equal(self.wall_indices, other.wall_indices)
+            and np.array_equal(self.bounce_points, other.bounce_points)
+            and np.array_equal(self.points, other.points)
+        )
+
+
+def _make_readonly(arr: np.ndarray) -> np.ndarray:
+    arr.setflags(write=False)
+    return arr
 
 
 @dataclass
@@ -40,6 +133,10 @@ class ISMPaths:
     Image source method (ISM) geometric paths for a single source.
 
     All coordinate arrays use the canonical row-major ``(..., 3)`` layout.
+
+    Use :py:meth:`reconstruct_path`, :py:meth:`reconstruct_paths`, or
+    :py:meth:`wall_sequence` to compute ordered wall sequences and 3D bounce
+    points on demand for any visible ``(mic, image)`` pair.
 
     Attributes
     ----------
@@ -57,6 +154,10 @@ class ISMPaths:
         Boolean visibility mask for each microphone and image source.
     source_directions : ndarray, shape (n_mics, n_images, 3)
         Unit departure vectors from the real source toward each microphone path.
+    source_position : ndarray or None, shape (3,)
+        Real 3D source coordinates (populated by :py:class:`Simulator`).
+    mic_positions : ndarray or None, shape (n_mics, 3)
+        3D microphone coordinates (populated by :py:class:`Simulator`).
     """
 
     images: np.ndarray
@@ -66,6 +167,19 @@ class ISMPaths:
     attenuations: np.ndarray
     visible_mics: np.ndarray
     source_directions: np.ndarray
+    source_position: Optional[np.ndarray] = None
+    mic_positions: Optional[np.ndarray] = None
+    _geometry: Optional["RoomGeometry"] = field(default=None, repr=False, compare=False)
+    _wall_seq_data: Optional[np.ndarray] = field(default=None, repr=False)
+    _wall_seq_offsets: Optional[np.ndarray] = field(default=None, repr=False)
+
+    @property
+    def n_images(self) -> int:
+        return int(self.images.shape[0])
+
+    @property
+    def n_mics(self) -> int:
+        return int(self.visible_mics.shape[0])
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ISMPaths):
@@ -78,7 +192,337 @@ class ISMPaths:
             and np.array_equal(self.attenuations, other.attenuations)
             and np.array_equal(self.visible_mics, other.visible_mics)
             and np.array_equal(self.source_directions, other.source_directions)
+            and _opt_array_equal(self.source_position, other.source_position)
+            and _opt_array_equal(self.mic_positions, other.mic_positions)
+            and _opt_array_equal(self._wall_seq_data, other._wall_seq_data)
+            and _opt_array_equal(self._wall_seq_offsets, other._wall_seq_offsets)
         )
+
+    def _require_context(self) -> Tuple["RoomGeometry", np.ndarray, np.ndarray]:
+        if (
+            self._geometry is None
+            or self.source_position is None
+            or self.mic_positions is None
+        ):
+            raise RuntimeError(
+                "Path reconstruction requires geometry, source_position, and "
+                "mic_positions context (obtain ISMPaths from "
+                "Simulator.compute_rir(..., return_paths=True))."
+            )
+        return self._geometry, self.source_position, self.mic_positions
+
+    def _shoebox_path_arrays(
+        self,
+        src_pos: np.ndarray,
+        mic_pos: np.ndarray,
+        order_xyz: np.ndarray,
+        dims: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Analytical slab back-tracing for an axis-aligned shoebox room.
+
+        Returns ``(wall_indices, bounce_points)`` ordered from source to mic.
+        """
+        img_pos = np.empty(3, dtype=np.float64)
+        for d in range(3):
+            p = int(order_xyz[d])
+            L = float(dims[d])
+            s = float(src_pos[d])
+            img_pos[d] = p * L + ((L - s) if (abs(p) & 1) else s)
+
+        crossings: List[Tuple[float, int, int, int]] = []
+        for d in range(3):
+            p = int(order_xyz[d])
+            if p == 0:
+                continue
+            L = float(dims[d])
+            m_d = float(mic_pos[d])
+            delta_d = float(img_pos[d]) - m_d
+            k_iter = range(1, p + 1) if p > 0 else range(0, p, -1)
+            for k in k_iter:
+                plane_coord = k * L
+                if abs(delta_d) < 1e-15:
+                    t = 0.0
+                else:
+                    t = (plane_coord - m_d) / delta_d
+                    if t < 0.0:
+                        t = 0.0
+                    elif t > 1.0:
+                        t = 1.0
+                wall_idx = 2 * d + (1 if (k & 1) else 0)
+                crossings.append((t, d, k, wall_idx))
+
+        # Sort by t descending (1 -> 0 = source to microphone propagation order);
+        # deterministic tie-break on (axis, wall_idx) for exact edge/corner hits.
+        crossings.sort(key=lambda item: (-item[0], item[1], item[3]))
+
+        k_total = len(crossings)
+        wall_indices = np.empty(k_total, dtype=np.int32)
+        bounce_points = np.empty((k_total, 3), dtype=np.float64)
+
+        for idx, (t, cross_axis, k, wall_idx) in enumerate(crossings):
+            wall_indices[idx] = wall_idx
+            for a in range(3):
+                L_a = float(dims[a])
+                if a == cross_axis:
+                    bounce_points[idx, a] = L_a if (k & 1) else 0.0
+                else:
+                    q = float(mic_pos[a]) + t * (float(img_pos[a]) - float(mic_pos[a]))
+                    cell = math.floor(q / L_a)
+                    rem = q - cell * L_a
+                    folded = (L_a - rem) if (cell & 1) else rem
+                    if folded < 0.0:
+                        folded = 0.0
+                    elif folded > L_a:
+                        folded = L_a
+                    bounce_points[idx, a] = folded
+
+        return wall_indices, bounce_points
+
+    def _general_wall_indices(self, image: int) -> np.ndarray:
+        if self._wall_seq_data is None or self._wall_seq_offsets is None:
+            raise RuntimeError(
+                "Wall-sequence data is unavailable on this ISMPaths instance."
+            )
+        off0 = int(self._wall_seq_offsets[image])
+        off1 = int(self._wall_seq_offsets[image + 1])
+        return np.asarray(self._wall_seq_data[off0:off1], dtype=np.int32)
+
+    def _general_path_arrays(
+        self,
+        geometry: "RoomGeometry",
+        src_pos: np.ndarray,
+        mic_pos: np.ndarray,
+        image: int,
+        plane_cache: Optional[dict] = None,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Forward-reflect ``src_pos`` through the recorded wall sequence and
+        back-trace exact bounce intersections from ``mic_pos``.
+        """
+        wall_indices = self._general_wall_indices(image).copy()
+        k_total = wall_indices.shape[0]
+        if k_total == 0:
+            return wall_indices, np.zeros((0, 3), dtype=np.float64)
+
+        planes: List[Tuple[np.ndarray, np.ndarray]] = []
+        img_chain: List[np.ndarray] = []
+        s_cur = src_pos
+        for w_idx in wall_indices.tolist():
+            if plane_cache is not None and w_idx in plane_cache:
+                o_w, n_w = plane_cache[w_idx]
+            else:
+                o_w, n_w = _polygon_plane(geometry.wall_corners[w_idx])
+                if plane_cache is not None:
+                    plane_cache[w_idx] = (o_w, n_w)
+            planes.append((o_w, n_w))
+            s_cur = s_cur - 2.0 * float(np.dot(s_cur - o_w, n_w)) * n_w
+            img_chain.append(s_cur)
+
+        bounce_points = np.empty((k_total, 3), dtype=np.float64)
+        p_cur = mic_pos
+        for r in range(k_total - 1, -1, -1):
+            o_w, n_w = planes[r]
+            d = img_chain[r] - p_cur
+            denom = float(np.dot(d, n_w))
+            if abs(denom) > 1e-12:
+                t = float(np.dot(o_w - p_cur, n_w)) / denom
+                if t < 0.0:
+                    t = 0.0
+                elif t > 1.0:
+                    t = 1.0
+            else:
+                t = 0.5
+            bounce = p_cur + t * d
+            bounce_points[r] = bounce
+            p_cur = bounce
+
+        return wall_indices, bounce_points
+
+    def wall_sequence(
+        self, image: int, *, mic: Optional[int] = None
+    ) -> Tuple[int, ...]:
+        """
+        Return the ordered wall indices hit by image source ``image``, in sound
+        propagation order (from real source to microphone).
+
+        For general 3D rooms, each image source has a unique reflection sequence
+        independent of the microphone, so ``mic`` is optional (if provided,
+        visibility from ``mic`` is verified).
+
+        For shoebox rooms, multi-axis reflections (e.g., bouncing off both an
+        x-wall and a y-wall) have a microphone-dependent wall order, so ``mic``
+        is required whenever reflections occur on more than one axis.
+
+        Parameters
+        ----------
+        image : int
+            Image source index in ``[0, n_images - 1]``.
+        mic : int, optional
+            Keyword-only microphone index in ``[0, n_mics - 1]``. Required for
+            multi-axis shoebox reflections.
+
+        Returns
+        -------
+        tuple of int
+            Wall indices in propagation order (empty tuple ``()`` for order 0).
+        """
+        img_i = _check_index("image", image, self.n_images)
+        if mic is not None:
+            mic_i = _check_index("mic", mic, self.n_mics)
+            if not bool(self.visible_mics[mic_i, img_i]):
+                raise ValueError(
+                    f"Image source {img_i} is not visible from microphone {mic_i}."
+                )
+        else:
+            mic_i = None
+
+        order = int(self.orders[img_i])
+        if order == 0:
+            return ()
+
+        # General room: recorded wall sequence is independent of mic.
+        if self._wall_seq_data is not None and self._wall_seq_offsets is not None:
+            return tuple(int(w) for w in self._general_wall_indices(img_i).tolist())
+
+        # Shoebox room: single-axis reflections have a unique order regardless of mic;
+        # multi-axis reflections require a microphone position to resolve wall order.
+        if self._geometry is not None and self._geometry.is_shoebox:
+            order_xyz = self.orders_xyz[img_i]
+            nonzero_axes = [d for d in range(3) if int(order_xyz[d]) != 0]
+            if len(nonzero_axes) == 1:
+                d = nonzero_axes[0]
+                p = int(order_xyz[d])
+                k_src_to_mic = range(p, 0, -1) if p > 0 else range(p + 1, 1)
+                return tuple(2 * d + (1 if (k & 1) else 0) for k in k_src_to_mic)
+            if mic_i is None:
+                raise ValueError(
+                    "Wall sequence for a multi-axis ShoeBox reflection depends on "
+                    "the microphone location; pass `mic=<index>` (e.g. "
+                    "`paths.wall_sequence(image, mic=0)`)."
+                )
+            path = self.reconstruct_path(mic_i, img_i)
+            return tuple(int(w) for w in path.wall_indices.tolist())
+
+        if self._geometry is None:
+            raise RuntimeError(
+                "Wall-sequence reconstruction requires geometry context (obtain "
+                "ISMPaths from Simulator.compute_rir(..., return_paths=True))."
+            )
+        raise RuntimeError(
+            "Wall-sequence data is unavailable on this ISMPaths instance."
+        )
+
+    def _reconstruct_path_impl(
+        self, mic_i: int, img_i: int, plane_cache: Optional[dict] = None
+    ) -> ReflectionPath:
+        geometry, src_pos, mic_positions = self._require_context()
+        src_p = np.asarray(src_pos, dtype=np.float64).copy()
+        mic_p = np.asarray(mic_positions[mic_i], dtype=np.float64).copy()
+        order = int(self.orders[img_i])
+
+        if order == 0 or geometry.is_anechoic:
+            wall_indices = np.zeros(0, dtype=np.int32)
+            bounce_points = np.zeros((0, 3), dtype=np.float64)
+        elif geometry.is_shoebox:
+            wall_indices, bounce_points = self._shoebox_path_arrays(
+                src_p, mic_p, self.orders_xyz[img_i], geometry.dims
+            )
+        else:
+            wall_indices, bounce_points = self._general_path_arrays(
+                geometry, src_p, mic_p, img_i, plane_cache=plane_cache
+            )
+
+        wall_names = tuple(geometry.wall_names[int(w)] for w in wall_indices.tolist())
+        if bounce_points.shape[0] > 0:
+            points = np.vstack([src_p[None, :], bounce_points, mic_p[None, :]])
+        else:
+            points = np.vstack([src_p[None, :], mic_p[None, :]])
+        path_length = float(np.sum(np.linalg.norm(np.diff(points, axis=0), axis=1)))
+
+        return ReflectionPath(
+            source_position=_make_readonly(src_p),
+            mic_position=_make_readonly(mic_p),
+            image_index=img_i,
+            mic_index=mic_i,
+            order=int(wall_indices.shape[0]),
+            wall_indices=_make_readonly(wall_indices),
+            wall_names=wall_names,
+            bounce_points=_make_readonly(bounce_points),
+            points=_make_readonly(points),
+            path_length=path_length,
+        )
+
+    def reconstruct_path(self, mic: int, image: int) -> ReflectionPath:
+        """
+        Reconstruct the exact unperturbed 3D specular reflection path (ordered
+        walls and 3D bounce points) on demand for a visible ``(mic, image)`` pair.
+
+        Note that when randomized ISM (``ISMConfig(use_rand_ism=True)``) is
+        enabled, ``ISMPaths.images`` stores the randomly displaced coordinates
+        used for RIR delay synthesis, whereas ``reconstruct_path`` always
+        reconstructs the exact unperturbed geometric reflection path from
+        ``source_position`` to ``mic_positions[mic]``.
+
+        Parameters
+        ----------
+        mic : int
+            Microphone index in ``[0, n_mics - 1]``.
+        image : int
+            Image source index in ``[0, n_images - 1]``.
+
+        Returns
+        -------
+        ReflectionPath
+            Immutable path container ordered from real source to microphone.
+        """
+        mic_i = _check_index("mic", mic, self.n_mics)
+        img_i = _check_index("image", image, self.n_images)
+        if not bool(self.visible_mics[mic_i, img_i]):
+            raise ValueError(
+                f"Image source {img_i} is not visible from microphone {mic_i}."
+            )
+        return self._reconstruct_path_impl(mic_i, img_i)
+
+    def reconstruct_paths(
+        self, mic: int, *, max_order: Optional[int] = None
+    ) -> List[ReflectionPath]:
+        """
+        Reconstruct all visible reflection paths for microphone ``mic``,
+        optionally filtered to reflection order ``<= max_order``.
+
+        Parameters
+        ----------
+        mic : int
+            Microphone index in ``[0, n_mics - 1]``.
+        max_order : int, optional
+            Maximum reflection order to include (default: all orders).
+
+        Returns
+        -------
+        list of ReflectionPath
+        """
+        mic_i = _check_index("mic", mic, self.n_mics)
+        if max_order is not None:
+            if isinstance(max_order, bool) or not isinstance(
+                max_order, (int, np.integer)
+            ):
+                raise TypeError("`max_order` must be a non-negative integer or None.")
+            max_ord_i = int(max_order)
+            if max_ord_i < 0:
+                raise ValueError(f"`max_order` must be >= 0 (got {max_ord_i}).")
+        else:
+            max_ord_i = None
+
+        self._require_context()
+        mask = self.visible_mics[mic_i].astype(bool)
+        if max_ord_i is not None:
+            mask = mask & (self.orders <= max_ord_i)
+        plane_cache: dict = {}
+        return [
+            self._reconstruct_path_impl(mic_i, int(img_i), plane_cache=plane_cache)
+            for img_i in np.flatnonzero(mask).tolist()
+        ]
 
 
 def _opt_array_equal(a: Optional[np.ndarray], b: Optional[np.ndarray]) -> bool:
