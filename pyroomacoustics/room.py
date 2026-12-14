@@ -768,6 +768,7 @@ from .simulation import (
     compute_rt_rir,
 )
 from .simulation.simulator import _pack_rirs
+from .simulation.validation import _orient_and_validate_mesh
 from .soundsource import SoundSource
 from .utilities import design_highpass_filter_sos
 
@@ -1401,6 +1402,9 @@ class Room(object):
         sources=None,
         mics=None,
         wall_names=None,
+        validate=True,
+        auto_orient=False,
+        tol=1e-5,
         **kwargs,
     ):
         """
@@ -1434,6 +1438,16 @@ class Room(object):
         wall_names: list of str, optional
             Optional per-face names of length ``n_faces``. Defaults to
             ``"wall_0"``, ``"wall_1"``, etc.
+        validate: bool, optional
+            If ``True`` (default), validate that the mesh is watertight,
+            manifold, non-degenerate, and has outward-pointing normals with
+            positive enclosed volume.
+        auto_orient: bool, optional
+            If ``True``, automatically orient triangle winding so face normals
+            point outward before validation. Default is ``False``.
+        tol: float, optional
+            Geometric tolerance in meters used by validation and orientation.
+            Default is ``1e-5``.
         kwargs: key, value mappings
             Other keyword arguments accepted by the
             :py:class:`~pyroomacoustics.room.Room` class.
@@ -1443,11 +1457,13 @@ class Room(object):
         Room
             Instance of a 3D room built from the provided triangular mesh.
         """
-        vertices = np.ascontiguousarray(vertices, dtype=np.float32)
-        if vertices.ndim != 2 or vertices.shape[1] != 3 or vertices.shape[0] < 3:
+        verts_f64 = np.ascontiguousarray(vertices, dtype=np.float64)
+        if verts_f64.ndim != 2 or verts_f64.shape[1] != 3 or verts_f64.shape[0] < 3:
             raise ValueError(
                 "Arg vertices must be an array of shape (n_vertices, 3) with n_vertices >= 3."
             )
+        if not np.all(np.isfinite(verts_f64)):
+            raise ValueError("Arg vertices must contain only finite values.")
 
         faces = np.asarray(faces)
         if not np.issubdtype(faces.dtype, np.integer):
@@ -1457,12 +1473,12 @@ class Room(object):
                 "Arg faces must be an array of shape (n_faces, 3) with n_faces >= 4."
             )
 
-        if faces.min() < 0 or faces.max() >= vertices.shape[0]:
+        if faces.min() < 0 or faces.max() >= verts_f64.shape[0]:
             raise ValueError("Arg faces contains out-of-range vertex indices.")
-        faces = np.ascontiguousarray(faces, dtype=np.int32)
 
         n_faces = faces.shape[0]
 
+        # Validate cheap metadata arguments before running mesh orientation/validation.
         if materials is None:
             materials = [Material(0.0, 0.0)] * n_faces
         elif isinstance(materials, Material):
@@ -1477,6 +1493,23 @@ class Room(object):
                 if not isinstance(mat, Material):
                     raise TypeError(f"Expected Material instances (got {type(mat)}).")
 
+        if wall_names is None:
+            wall_names = [f"wall_{i}" for i in range(n_faces)]
+        else:
+            wall_names = list(wall_names)
+            if len(wall_names) != n_faces:
+                raise ValueError("Arg wall_names must have one entry per face.")
+
+        faces = _orient_and_validate_mesh(
+            verts_f64, faces, auto_orient=auto_orient, validate=validate, tol=tol
+        )
+
+        vertices = np.ascontiguousarray(verts_f64, dtype=np.float32)
+        if not np.all(np.isfinite(vertices)):
+            raise ValueError(
+                "Arg vertices overflows float32 precision (must remain finite in float32)."
+            )
+
         # Resample multi-band materials once per unique Material instance.
         unique_materials = list({id(m): m for m in materials}.values())
         if not Material.all_flat(unique_materials):
@@ -1487,13 +1520,6 @@ class Room(object):
             )
             for mat in unique_materials:
                 mat.resample(octave_bands)
-
-        if wall_names is None:
-            wall_names = [f"wall_{i}" for i in range(n_faces)]
-        else:
-            wall_names = list(wall_names)
-            if len(wall_names) != n_faces:
-                raise ValueError("Arg wall_names must have one entry per face.")
 
         tri_corners = vertices[faces]  # shape (n_faces, 3, 3)
         walls = [

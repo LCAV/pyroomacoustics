@@ -9,9 +9,17 @@ from .result import ISMPaths, RIRResult
 from .rt import compute_rt_rir
 from .simulator import Simulator, compute_rir
 from .transducers import Microphone, Source, normalize_microphones, normalize_sources
+from .validation import (
+    GeometryValidationReport,
+    orient_mesh,
+    orient_walls,
+    validate_mesh,
+    validate_walls,
+)
 
 __all__ = [
     "AnechoicGeometry",
+    "GeometryValidationReport",
     "ISMConfig",
     "ISMPaths",
     "Medium",
@@ -28,6 +36,10 @@ __all__ = [
     "compute_rt_rir",
     "normalize_microphones",
     "normalize_sources",
+    "orient_mesh",
+    "orient_walls",
     "plot_rir",
     "plot_scene",
+    "validate_mesh",
+    "validate_walls",
 ]
