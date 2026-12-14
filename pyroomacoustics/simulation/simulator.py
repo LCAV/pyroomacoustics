@@ -153,6 +153,12 @@ class Simulator:
             raise ValueError(
                 "At least one of `ism` or `rt` must be enabled (not None)."
             )
+        elif not np.isfinite(geometry.volume) or geometry.volume <= 0.0:
+            raise ValueError(
+                "Simulation requires a room geometry with finite positive "
+                f"volume (got volume={geometry.volume}; check outward "
+                "wall/face winding or call geometry.oriented())."
+            )
 
         self._geometry: RoomGeometry = geometry
         self._fs: Union[int, float] = fs_val
@@ -202,12 +208,6 @@ class Simulator:
         self._rt_default_mic_dirs: Optional[np.ndarray] = None
 
         if self._rt is not None:
-            if not np.isfinite(self._geometry.volume) or self._geometry.volume <= 0.0:
-                raise ValueError(
-                    "Ray tracing requires a room geometry with finite positive "
-                    f"volume (got volume={self._geometry.volume}; check outward "
-                    "wall/face winding)."
-                )
             # Small epsilon guards exact integer sample counts (e.g. k/fs * fs).
             hbss = max(1, math.floor(self._fs * self._rt.hist_bin_size + 1e-12))
             hbs = hbss / self._fs

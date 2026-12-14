@@ -766,6 +766,8 @@ from .simulation import (
     Simulator,
     compute_ism_rir,
     compute_rt_rir,
+    orient_mesh,
+    validate_mesh,
 )
 from .simulation.simulator import _pack_rirs
 from .soundsource import SoundSource
@@ -1401,6 +1403,9 @@ class Room(object):
         sources=None,
         mics=None,
         wall_names=None,
+        validate=True,
+        auto_orient=False,
+        tol=1e-5,
         **kwargs,
     ):
         """
@@ -1434,6 +1439,16 @@ class Room(object):
         wall_names: list of str, optional
             Optional per-face names of length ``n_faces``. Defaults to
             ``"wall_0"``, ``"wall_1"``, etc.
+        validate: bool, optional
+            If ``True`` (default), validate that the mesh is watertight,
+            manifold, non-degenerate, and has outward-pointing normals with
+            positive enclosed volume.
+        auto_orient: bool, optional
+            If ``True``, automatically orient triangle winding so face normals
+            point outward before validation. Default is ``False``.
+        tol: float, optional
+            Geometric tolerance in meters used by validation and orientation.
+            Default is ``1e-5``.
         kwargs: key, value mappings
             Other keyword arguments accepted by the
             :py:class:`~pyroomacoustics.room.Room` class.
@@ -1443,11 +1458,13 @@ class Room(object):
         Room
             Instance of a 3D room built from the provided triangular mesh.
         """
-        vertices = np.ascontiguousarray(vertices, dtype=np.float32)
-        if vertices.ndim != 2 or vertices.shape[1] != 3 or vertices.shape[0] < 3:
+        verts_f64 = np.ascontiguousarray(vertices, dtype=np.float64)
+        if verts_f64.ndim != 2 or verts_f64.shape[1] != 3 or verts_f64.shape[0] < 3:
             raise ValueError(
                 "Arg vertices must be an array of shape (n_vertices, 3) with n_vertices >= 3."
             )
+        if not np.all(np.isfinite(verts_f64)):
+            raise ValueError("Arg vertices must contain only finite values.")
 
         faces = np.asarray(faces)
         if not np.issubdtype(faces.dtype, np.integer):
@@ -1457,9 +1474,17 @@ class Room(object):
                 "Arg faces must be an array of shape (n_faces, 3) with n_faces >= 4."
             )
 
-        if faces.min() < 0 or faces.max() >= vertices.shape[0]:
+        if faces.min() < 0 or faces.max() >= verts_f64.shape[0]:
             raise ValueError("Arg faces contains out-of-range vertex indices.")
         faces = np.ascontiguousarray(faces, dtype=np.int32)
+
+        if auto_orient:
+            faces, _ = orient_mesh(verts_f64, faces, tol=tol)
+
+        if validate:
+            validate_mesh(verts_f64, faces, tol=tol).raise_if_invalid()
+
+        vertices = np.ascontiguousarray(verts_f64, dtype=np.float32)
 
         n_faces = faces.shape[0]
 

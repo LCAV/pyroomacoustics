@@ -853,13 +853,20 @@ def test_room_to_simulator_rt_44100_and_inward_mesh():
     sim = sb.to_simulator()
     assert sim._rt_hist_bin_size_samples == sb.rt_args["hist_bin_size_samples"]
 
-    # Inward-wound mesh (negative volume) rejected clearly when RT is enabled
+    # Inward-wound mesh rejected by default validation, auto-fixed when requested,
+    # and rejected by Simulator (both ISM and RT) when validation is bypassed.
     verts, faces = _cube_mesh(4.0, 3.0, 2.0)
     inward_faces = faces[:, ::-1]
-    geo_inward = RoomGeometry.from_mesh(verts, inward_faces)
+    with pytest.raises(ValueError, match="outward|volume"):
+        RoomGeometry.from_mesh(verts, inward_faces)
+    geo_fixed = RoomGeometry.from_mesh(verts, inward_faces, auto_orient=True)
+    assert np.isclose(geo_fixed.volume, 24.0)
+    geo_inward = RoomGeometry.from_mesh(verts, inward_faces, validate=False)
     assert geo_inward.volume < 0.0
     with pytest.raises(ValueError, match="volume"):
         Simulator(geo_inward, fs=16000, rt=RayTracingConfig(n_rays=100))
+    with pytest.raises(ValueError, match="volume"):
+        Simulator(geo_inward, fs=16000, ism=ISMConfig(max_order=1))
 
     # Convexity flag: ShoeBox & cube mesh are convex; L-shape is non-convex;
     # direct C++ libroom.Geometry(walls) defaults safely to is_convex=False.

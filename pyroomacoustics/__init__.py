@@ -137,6 +137,7 @@ from .recognition import *
 from .room import *
 from .simulation import (
     AnechoicGeometry,
+    GeometryValidationReport,
     ISMConfig,
     ISMPaths,
     Medium,
@@ -149,8 +150,12 @@ from .simulation import (
     Simulator,
     Source,
     compute_rir,
+    orient_mesh,
+    orient_walls,
     plot_rir,
     plot_scene,
+    validate_mesh,
+    validate_walls,
 )
 from .soundsource import *
 from .sync import *

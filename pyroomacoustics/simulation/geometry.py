@@ -36,6 +36,13 @@ from ..acoustics import AntoniOctaveFilterBank, rt60_eyring, rt60_sabine
 from ..parameters import Material, eps
 from .config import RIRConfig
 from .medium import Medium
+from .validation import (
+    GeometryValidationReport,
+    orient_mesh,
+    orient_walls,
+    validate_mesh,
+    validate_walls,
+)
 
 SHOEBOX_WALL_NAMES = ("west", "east", "south", "north", "floor", "ceiling")
 
@@ -151,6 +158,8 @@ class RoomGeometry:
         *,
         mesh_vertices: Optional[np.ndarray] = None,
         mesh_faces: Optional[np.ndarray] = None,
+        validate: bool = True,
+        tol: float = 1e-5,
     ):
         n_walls = len(wall_corners)
         if n_walls < 4:
@@ -229,11 +238,12 @@ class RoomGeometry:
 
         # Precompute wall areas, normals, volume, and bounding box.
         areas = np.empty(n_walls, dtype=np.float64)
+        v_ref = self._wall_corners[0][0]
         vol_acc = 0.0
         for i, corners in enumerate(self._wall_corners):
             normal, area = _polygon_normal_and_area_3d(corners)
             areas[i] = area
-            vol_acc += float(np.dot(normal, corners[0])) * area
+            vol_acc += float(np.dot(normal, corners[0] - v_ref)) * area
         areas.setflags(write=False)
         self._wall_areas: np.ndarray = areas
         self._volume: float = vol_acc / 3.0
@@ -248,6 +258,9 @@ class RoomGeometry:
         self._query_cpp_geo: Optional[libroom.Geometry] = None
         self._is_convex: Optional[bool] = None
 
+        if validate:
+            self.validate(tol=tol).raise_if_invalid()
+
     @classmethod
     def from_mesh(
         cls,
@@ -255,6 +268,10 @@ class RoomGeometry:
         faces,
         materials: Optional[Union[Material, Sequence[Material]]] = None,
         wall_names: Optional[Sequence[str]] = None,
+        *,
+        validate: bool = True,
+        auto_orient: bool = False,
+        tol: float = 1e-5,
     ) -> "RoomGeometry":
         """
         Construct a 3D ``RoomGeometry`` from a triangular surface mesh.
@@ -270,6 +287,18 @@ class RoomGeometry:
             Single material for all faces or one material per face.
         wall_names : sequence of str, optional
             Optional per-face names.
+        validate : bool, optional
+            If ``True`` (default), validate that the mesh is watertight,
+            manifold, non-degenerate, and has outward-pointing normals with
+            positive enclosed volume. Pass ``False`` to skip validation (e.g.,
+            to inspect issues with :py:meth:`validate`).
+        auto_orient : bool, optional
+            If ``True``, automatically orient triangle winding so face normals
+            point outward from the acoustic air volume before validation.
+            Default: ``False``.
+        tol : float, optional
+            Geometric tolerance in meters used by validation and orientation
+            (default: ``1e-5``).
         """
         verts = np.ascontiguousarray(vertices, dtype=np.float64)
         if verts.ndim != 2 or verts.shape[1] != 3 or verts.shape[0] < 3:
@@ -292,6 +321,12 @@ class RoomGeometry:
             raise ValueError("`faces` contains out-of-range vertex indices.")
         faces_arr = np.ascontiguousarray(faces_arr, dtype=np.int32)
 
+        if auto_orient:
+            faces_arr, _ = orient_mesh(verts, faces_arr, tol=tol)
+
+        if validate:
+            validate_mesh(verts, faces_arr, tol=tol).raise_if_invalid()
+
         tri_corners = verts[faces_arr]  # (n_faces, 3, 3)
         wall_corners = [tri_corners[i] for i in range(faces_arr.shape[0])]
         return cls(
@@ -300,6 +335,7 @@ class RoomGeometry:
             wall_names=wall_names,
             mesh_vertices=verts,
             mesh_faces=faces_arr,
+            validate=False,
         )
 
     @classmethod
@@ -422,13 +458,18 @@ class RoomGeometry:
         wall_mats.append(ceil_mat)
         wall_names.append("ceiling")
 
-        return cls(wall_corners, materials=wall_mats, wall_names=wall_names)
+        return cls(
+            wall_corners, materials=wall_mats, wall_names=wall_names, validate=False
+        )
 
     @classmethod
     def from_walls(
         cls,
         walls: Sequence[libroom.Wall],
         center_freqs: Optional[Sequence[float]] = None,
+        *,
+        validate: bool = False,
+        tol: float = 1e-5,
     ) -> "RoomGeometry":
         """
         Construct a ``RoomGeometry`` from legacy 3D ``libroom.Wall`` objects.
@@ -465,7 +506,13 @@ class RoomGeometry:
                 )
             materials.append(mat)
             wall_names.append(w.name if w.name else f"wall_{i}")
-        return cls(wall_corners, materials=materials, wall_names=wall_names)
+        return cls(
+            wall_corners,
+            materials=materials,
+            wall_names=wall_names,
+            validate=validate,
+            tol=tol,
+        )
 
     @property
     def wall_corners(self) -> Tuple[np.ndarray, ...]:
@@ -747,6 +794,82 @@ class RoomGeometry:
 
         return float(_solve_edc_db(65.0) - _solve_edc_db(5.0))
 
+    def validate(
+        self,
+        *,
+        check_watertight: bool = True,
+        check_normals: bool = True,
+        tol: float = 1e-5,
+    ) -> GeometryValidationReport:
+        """
+        Validate this geometry against acoustic simulator assumptions.
+
+        Checks non-degeneracy, planarity, duplicate walls/faces, watertightness
+        (no open leaks), manifoldness, positive enclosed volume, and outward-
+        pointing normals.
+
+        Parameters
+        ----------
+        check_watertight : bool, optional
+            If ``True`` (default), require a closed, manifold boundary.
+        check_normals : bool, optional
+            If ``True`` (default), verify outward-pointing normals on every wall.
+        tol : float, optional
+            Geometric tolerance in meters (default: ``1e-5``).
+
+        Returns
+        -------
+        GeometryValidationReport
+        """
+        if self._mesh_vertices is not None and self._mesh_faces is not None:
+            return validate_mesh(
+                self._mesh_vertices,
+                self._mesh_faces,
+                check_watertight=check_watertight,
+                check_normals=check_normals,
+                tol=tol,
+            )
+        return validate_walls(
+            self._wall_corners,
+            check_watertight=check_watertight,
+            check_normals=check_normals,
+            tol=tol,
+            cpp_geo=self._query_cpp_geo,
+        )
+
+    def oriented(self, *, tol: float = 1e-5) -> "RoomGeometry":
+        """
+        Return a ``RoomGeometry`` with all walls/faces oriented so normals
+        point outward from the enclosed acoustic air volume.
+
+        Returns ``self`` unchanged if all walls are already oriented outward.
+        """
+        if self._mesh_vertices is not None and self._mesh_faces is not None:
+            oriented_faces, flipped = orient_mesh(
+                self._mesh_vertices, self._mesh_faces, tol=tol
+            )
+            if not np.any(flipped):
+                return self
+            return RoomGeometry.from_mesh(
+                self._mesh_vertices,
+                oriented_faces,
+                materials=self._materials,
+                wall_names=self._wall_names,
+                validate=False,
+            )
+
+        oriented_corners, flipped = orient_walls(
+            self._wall_corners, tol=tol, cpp_geo=self._query_cpp_geo
+        )
+        if not np.any(flipped):
+            return self
+        return RoomGeometry(
+            oriented_corners,
+            materials=self._materials,
+            wall_names=self._wall_names,
+            validate=False,
+        )
+
     def plot(self, **kwargs):
         """Plot this geometry using :py:func:`plot_scene`."""
         from .plotting import plot_scene
@@ -807,9 +930,40 @@ class ShoeBoxGeometry(RoomGeometry):
             )
 
         corners = _shoebox_wall_corners(dims_ro)
-        super().__init__(corners, materials=mat_seq, wall_names=SHOEBOX_WALL_NAMES)
+        super().__init__(
+            corners, materials=mat_seq, wall_names=SHOEBOX_WALL_NAMES, validate=False
+        )
         self._volume = float(np.prod(dims_ro))
         self._is_convex = True
+
+    def validate(
+        self,
+        *,
+        check_watertight: bool = True,
+        check_normals: bool = True,
+        tol: float = 1e-5,
+    ) -> GeometryValidationReport:
+        return GeometryValidationReport(
+            is_valid=True,
+            is_watertight=True,
+            is_manifold=True,
+            is_oriented_outward=True,
+            volume=self._volume,
+            n_walls=6,
+            n_components=1,
+            n_boundary_edges=0,
+            n_non_manifold_edges=0,
+            degenerate_walls=(),
+            non_planar_walls=(),
+            duplicate_walls=(),
+            inward_walls=(),
+            inconsistent_edges=0,
+            errors=(),
+            warnings=(),
+        )
+
+    def oriented(self, *, tol: float = 1e-5) -> "ShoeBoxGeometry":
+        return self
 
     @property
     def dims(self) -> np.ndarray:
@@ -893,6 +1047,35 @@ class AnechoicGeometry(RoomGeometry):
 
     def compile(self, octave_bands=None):
         return None
+
+    def validate(
+        self,
+        *,
+        check_watertight: bool = True,
+        check_normals: bool = True,
+        tol: float = 1e-5,
+    ) -> GeometryValidationReport:
+        return GeometryValidationReport(
+            is_valid=True,
+            is_watertight=True,
+            is_manifold=True,
+            is_oriented_outward=True,
+            volume=float("inf"),
+            n_walls=0,
+            n_components=0,
+            n_boundary_edges=0,
+            n_non_manifold_edges=0,
+            degenerate_walls=(),
+            non_planar_walls=(),
+            duplicate_walls=(),
+            inward_walls=(),
+            inconsistent_edges=0,
+            errors=(),
+            warnings=(),
+        )
+
+    def oriented(self, *, tol: float = 1e-5) -> "AnechoicGeometry":
+        return self
 
     def is_inside(
         self, points, include_borders: bool = True
