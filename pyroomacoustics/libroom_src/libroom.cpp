@@ -123,6 +123,8 @@ PYBIND11_MODULE(libroom, m) {
       .def_readonly("attenuations", &Room::attenuations)
       .def_readonly("gen_walls", &Room::gen_walls)
       .def_readonly("visible_mics", &Room::visible_mics)
+      .def_readonly("wall_seq_data", &Room::wall_seq_data)
+      .def_readonly("wall_seq_offsets", &Room::wall_seq_offsets)
       .def_readonly("obstructing_walls", &Room::obstructing_walls)
       .def_readonly("microphones", &Room::microphones)
       .def_readonly("max_dist", &Room::max_dist);
@@ -273,7 +275,9 @@ PYBIND11_MODULE(libroom, m) {
       .def_readonly("gen_walls", &ISMResult::gen_walls)
       .def_readonly("attenuations", &ISMResult::attenuations)
       .def_readonly("visible_mics", &ISMResult::visible_mics)
-      .def_readonly("source_directions", &ISMResult::source_directions);
+      .def_readonly("source_directions", &ISMResult::source_directions)
+      .def_readonly("wall_seq_data", &ISMResult::wall_seq_data)
+      .def_readonly("wall_seq_offsets", &ISMResult::wall_seq_offsets);
 
   py::class_<RTResult>(m, "RTResult")
       .def_readonly("histograms", &RTResult::histograms);

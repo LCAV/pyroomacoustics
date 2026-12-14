@@ -286,6 +286,27 @@ class RoomGeometry:
         if validate:
             self.validate(tol=tol).raise_if_invalid()
 
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_query_lock", None)
+        state.pop("_query_cpp_geo", None)
+        state.pop("_wall_name_to_idx", None)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._query_lock = threading.Lock()
+        self._query_cpp_geo = None
+        self._wall_name_to_idx = MappingProxyType(
+            {name: i for i, name in enumerate(self._wall_names)}
+        )
+        for arr in self._wall_corners:
+            arr.setflags(write=False)
+        for attr in ("_wall_areas", "_bbox", "_mesh_vertices", "_mesh_faces", "_dims"):
+            val = getattr(self, attr, None)
+            if isinstance(val, np.ndarray):
+                val.setflags(write=False)
+
     @classmethod
     def from_mesh(
         cls,

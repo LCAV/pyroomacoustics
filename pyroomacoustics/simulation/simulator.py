@@ -292,13 +292,18 @@ class Simulator:
     def _run_ism_for_source(
         self,
         src,
+        mic_locs_f64: np.ndarray,
         mic_locs_f32: np.ndarray,
         mics_inside: np.ndarray,
         rng: np.random.Generator,
+        *,
+        return_paths: bool = False,
     ):
         """Run ISM for one source, returning (images_3xN, damping_BxN, vis_MxN, dirs_Mx3xN, paths)."""
         n_mics = mic_locs_f32.shape[0]
         src_pos_f32 = src.position.astype(np.float32)
+        wall_seq_data: Optional[np.ndarray] = None
+        wall_seq_offsets: Optional[np.ndarray] = None
 
         if self._geometry.is_anechoic:
             images = src_pos_f32[:, None].copy()  # (3, 1)
@@ -330,10 +335,29 @@ class Simulator:
             if n_images > 0:
                 images = np.array(ism_res.images, dtype=np.float32, copy=True)
                 damping = np.array(ism_res.attenuations, dtype=np.float32, copy=True)
-                orders = np.array(ism_res.orders, dtype=np.int32, copy=True)
-                orders_xyz = np.array(ism_res.orders_xyz, dtype=np.int32, copy=True)
-                gen_walls = np.array(ism_res.gen_walls, dtype=np.int32, copy=True)
+                orders = (
+                    np.array(ism_res.orders, dtype=np.int32, copy=True)
+                    if return_paths
+                    else None
+                )
+                orders_xyz = (
+                    np.array(ism_res.orders_xyz, dtype=np.int32, copy=True)
+                    if return_paths
+                    else None
+                )
+                gen_walls = (
+                    np.array(ism_res.gen_walls, dtype=np.int32, copy=True)
+                    if return_paths
+                    else None
+                )
                 visible_mics = np.array(ism_res.visible_mics, dtype=bool, copy=True)
+                if return_paths and len(ism_res.wall_seq_offsets) > 0:
+                    wall_seq_data = np.array(
+                        ism_res.wall_seq_data, dtype=np.int32, copy=True
+                    )
+                    wall_seq_offsets = np.array(
+                        ism_res.wall_seq_offsets, dtype=np.int32, copy=True
+                    )
                 src_dirs_m3n = (
                     np.asarray(ism_res.source_directions, dtype=np.float32)
                     .reshape((3, n_images, n_mics))
@@ -357,21 +381,28 @@ class Simulator:
                 visible_mics = np.zeros((n_mics, 1), dtype=bool)
                 src_dirs_m3n = np.zeros((n_mics, 3, 1), dtype=np.float32)
 
-        paths = ISMPaths(
-            images=images.T.copy(),  # (N, 3)
-            orders=orders,
-            orders_xyz=orders_xyz.T.copy(),  # (N, 3)
-            gen_walls=gen_walls,
-            attenuations=damping,
-            visible_mics=(
-                visible_mics if n_images > 0 else np.zeros((n_mics, 0), dtype=bool)
-            ),
-            source_directions=(
-                src_dirs_m3n.transpose(0, 2, 1).copy()
-                if n_images > 0
-                else np.zeros((n_mics, 0, 3), dtype=np.float32)
-            ),
-        )
+        paths: Optional[ISMPaths] = None
+        if return_paths:
+            paths = ISMPaths(
+                images=images.T.copy(),  # (N, 3)
+                orders=orders,
+                orders_xyz=orders_xyz.T.copy(),  # (N, 3)
+                gen_walls=gen_walls,
+                attenuations=damping,
+                visible_mics=(
+                    visible_mics if n_images > 0 else np.zeros((n_mics, 0), dtype=bool)
+                ),
+                source_directions=(
+                    src_dirs_m3n.transpose(0, 2, 1).copy()
+                    if n_images > 0
+                    else np.zeros((n_mics, 0, 3), dtype=np.float32)
+                ),
+                source_position=src.position.copy(),
+                mic_positions=mic_locs_f64.copy(),
+                _geometry=self._geometry,
+                _wall_seq_data=wall_seq_data,
+                _wall_seq_offsets=wall_seq_offsets,
+            )
         return images, damping, visible_mics, src_dirs_m3n, paths
 
     def compute_rir(
@@ -450,7 +481,14 @@ class Simulator:
             ism_data = []
             for src in src_tuple:
                 images, damping, vis_mics, src_dirs_m3n, paths = (
-                    self._run_ism_for_source(src, mic_locs_f32, mics_inside, rng)
+                    self._run_ism_for_source(
+                        src,
+                        mic_locs_f64,
+                        mic_locs_f32,
+                        mics_inside,
+                        rng,
+                        return_paths=return_paths,
+                    )
                 )
                 ism_data.append((images, damping, vis_mics, src_dirs_m3n))
                 if return_paths:

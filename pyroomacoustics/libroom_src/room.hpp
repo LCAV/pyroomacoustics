@@ -29,12 +29,14 @@
 #include <Eigen/Core>
 #include <Eigen/Dense>
 #include <algorithm>
+#include <cstddef>
 #include <ctime>
 #include <exception>
 #include <limits>
 #include <mutex>
 #include <random>
 #include <stack>
+#include <stdexcept>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -166,6 +168,11 @@ class Room
     // This array will get filled by visibility status
     // its size is n_microphones * n_sources
     MatrixXb visible_mics;
+
+    // Flat CSR reflection wall sequences in source->mic propagation order
+    // (populated for general rooms; empty for shoebox rooms).
+    Eigen::VectorXi wall_seq_data;
+    Eigen::VectorXi wall_seq_offsets;
 
     // Constructor for general rooms
     Room(
@@ -323,6 +330,8 @@ class Room
   private:
     // We need a stack to store the image sources during the algorithm
     std::stack<ImageSource> visible_sources;
+    std::vector<int> wall_seq_buf_;
+    std::vector<int> wall_seq_off_buf_;
 
     // A specialized method for the shoebox room case
     int image_source_shoebox(const Vectorf<3> &source);

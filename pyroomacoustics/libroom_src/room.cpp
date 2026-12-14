@@ -215,6 +215,9 @@ int Room::image_source_model(const Vectorf<3> &source_location) {
   if (is_shoebox) {
     return image_source_shoebox(source_location);
   } else {
+    wall_seq_buf_.clear();
+    wall_seq_off_buf_.clear();
+    wall_seq_off_buf_.push_back(0);
     // add the original (real) source
     ImageSource real_source(source_location, n_bands, microphones.size());
 
@@ -238,6 +241,15 @@ int Room::fill_sources() {
     attenuations.resize(n_bands, n_sources);
     visible_mics.resize(microphones.size(), n_sources);
     source_directions.resize(3, microphones.size() * n_sources);
+    if (!wall_seq_buf_.empty()) {
+      wall_seq_data = Eigen::Map<const Eigen::VectorXi>(
+          wall_seq_buf_.data(), static_cast<Eigen::Index>(wall_seq_buf_.size()));
+    } else {
+      wall_seq_data.resize(0);
+    }
+    wall_seq_offsets = Eigen::Map<const Eigen::VectorXi>(
+        wall_seq_off_buf_.data(),
+        static_cast<Eigen::Index>(wall_seq_off_buf_.size()));
 
     for (int i = n_sources - 1; i >= 0; i--) {
       ImageSource &top = visible_sources.top();  // sample top of stack
@@ -256,7 +268,14 @@ int Room::fill_sources() {
 
       visible_sources.pop();  // unstack
     }
+  } else {
+    wall_seq_data.resize(0);
+    wall_seq_offsets.resize(0);
   }
+
+  // Release temporary DFS buffers now that Eigen arrays own the data.
+  std::vector<int>().swap(wall_seq_buf_);
+  std::vector<int>().swap(wall_seq_off_buf_);
 
   return n_sources;
 }
@@ -281,8 +300,21 @@ void Room::image_sources_dfs(ImageSource &is, int max_order) {
     any_visible |= is_visible;
   }
 
-  if (any_visible)
+  if (any_visible) {
     visible_sources.push(is);  // this should push a copy onto the stack
+    const size_t start = wall_seq_buf_.size();
+    for (const ImageSource *cur = &is; cur->parent != NULL; cur = cur->parent) {
+      wall_seq_buf_.push_back(cur->gen_wall);
+    }
+    if (wall_seq_buf_.size() >
+        static_cast<size_t>(std::numeric_limits<int>::max())) {
+      throw std::overflow_error(
+          "ISM wall_seq_data exceeds 32-bit offset limit.");
+    }
+    std::reverse(wall_seq_buf_.begin() + static_cast<std::ptrdiff_t>(start),
+                 wall_seq_buf_.end());
+    wall_seq_off_buf_.push_back(static_cast<int>(wall_seq_buf_.size()));
+  }
 
   // If we reached maximal depth, stop
   if (max_order == 0) return;
@@ -441,6 +473,8 @@ int Room::image_source_shoebox(const Vectorf<3> &source) {
   attenuations.resize(n_bands, n_image_sources);
   visible_mics.setOnes(n_mics, n_image_sources);
   source_directions.resize(3, n_mics * n_image_sources);
+  wall_seq_data.resize(0);
+  wall_seq_offsets.resize(0);
 
   // Cache contiguous microphone coordinates for fast inner-loop access.
   std::vector<float> mic_x(n_mics), mic_y(n_mics), mic_z(n_mics, 0.f);

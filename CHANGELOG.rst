@@ -43,6 +43,16 @@ Added
   multi-shell rooms with inner obstacle cavities, unwelded STL vertices, and
   polygon T-junctions. ``Simulator`` now also rejects non-positive-volume
   geometries for both ISM and ray tracing.
+- Added on-demand ISM reflection wall-sequence and 3D bounce-point path
+  reconstruction (``ReflectionPath``, ``ISMPaths.reconstruct_path()``,
+  ``ISMPaths.reconstruct_paths()``, and ``ISMPaths.wall_sequence()``) using
+  analytical slab back-tracing for ``ShoeBoxGeometry`` and recorded ancestor
+  wall chains for general 3D rooms (supporting non-convex rooms with occluded
+  intermediate image sources), plus pickle/``deepcopy`` support on
+  ``RoomGeometry`` and ``RIRResult``. Also fixed legacy
+  ``SoundSource.wall_sequence()`` to return source-to-microphone wall indices
+  on general 3D rooms and raise a clear ``ValueError`` for ambiguous ShoeBox
+  reflections (`#455 <https://github.com/LCAV/pyroomacoustics/issues/455>`_).
 
 Removed
 ~~~~~~~

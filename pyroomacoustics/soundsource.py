@@ -31,6 +31,8 @@ class SoundSource(object):
         signal=None,
         delay=0,
         directivity=None,
+        wall_seq_data=None,
+        wall_seq_offsets=None,
     ):
         position = np.array(position)
         self.dim = position.shape[0]
@@ -84,6 +86,17 @@ class SoundSource(object):
             self.walls = np.array(walls, dtype=np.int32)
             self.generators = np.array(generators, dtype=np.int32)
             self.orders = np.array(orders, dtype=np.int32)
+
+        self._wall_seq_data = (
+            np.asarray(wall_seq_data, dtype=np.int32)
+            if wall_seq_data is not None
+            else None
+        )
+        self._wall_seq_offsets = (
+            np.asarray(wall_seq_offsets, dtype=np.int32)
+            if wall_seq_offsets is not None
+            else None
+        )
 
         # store the natural ordering for the images
         self.I = np.arange(self.images.shape[1])
@@ -152,6 +165,28 @@ class SoundSource(object):
         else:
             raise NameError("Ordering can be nearest, strongest, order.")
 
+    def _slice_wall_seq(self, sel):
+        """Slice CSR wall-sequence arrays for image subset selection ``sel``."""
+        if self._wall_seq_data is None or self._wall_seq_offsets is None:
+            return None, None
+        indices = np.arange(self.images.shape[1])[sel]
+        if indices.ndim == 0:
+            indices = indices.reshape(1)
+        chunks = []
+        offsets = [0]
+        for idx in indices.tolist():
+            off0 = int(self._wall_seq_offsets[idx])
+            off1 = int(self._wall_seq_offsets[idx + 1])
+            seg = self._wall_seq_data[off0:off1]
+            chunks.append(seg)
+            offsets.append(offsets[-1] + int(seg.shape[0]))
+        data = (
+            np.concatenate(chunks).astype(np.int32, copy=False)
+            if chunks
+            else np.zeros(0, dtype=np.int32)
+        )
+        return data, np.asarray(offsets, dtype=np.int32)
+
     def __getitem__(self, index):
         """Overload the bracket operator to access a subset image sources"""
 
@@ -163,6 +198,7 @@ class SoundSource(object):
                 I = np.any(
                     self.orders[:, np.newaxis] == p_orders[np.newaxis, :], axis=1
                 )
+                ws_data, ws_off = self._slice_wall_seq(I)
                 s = SoundSource(
                     self.position,
                     images=self.images[:, I],
@@ -172,19 +208,26 @@ class SoundSource(object):
                     delay=self.delay,
                     generators=self.generators[I],
                     walls=self.walls[I],
+                    wall_seq_data=ws_data,
+                    wall_seq_offsets=ws_off,
                 )
             else:
+                sel = self.I[index]
+                ws_data, ws_off = self._slice_wall_seq(sel)
                 s = SoundSource(
                     self.position,
-                    images=self.images[:, self.I[index]],
-                    damping=self.damping[:, self.I[index]],
-                    orders=self.orders[self.I[index]],
+                    images=self.images[:, sel],
+                    damping=self.damping[:, sel],
+                    orders=self.orders[sel],
                     signal=self.signal,
                     delay=self.delay,
-                    generators=self.generators[self.I[index]],
-                    walls=self.walls[self.I[index]],
+                    generators=self.generators[sel],
+                    walls=self.walls[sel],
+                    wall_seq_data=ws_data,
+                    wall_seq_offsets=ws_off,
                 )
         else:
+            ws_data, ws_off = self._slice_wall_seq(index)
             s = SoundSource(
                 self.position,
                 images=self.images[:, index],
@@ -194,6 +237,8 @@ class SoundSource(object):
                 delay=self.delay,
                 generators=self.generators[index],
                 walls=self.walls[index],
+                wall_seq_data=ws_data,
+                wall_seq_offsets=ws_off,
             )
 
         return s
@@ -235,16 +280,61 @@ class SoundSource(object):
 
     def wall_sequence(self, i):
         """
-        Print the wall sequence for the image source indexed by i
+        Return the ordered list of wall indices hit by image source ``i`` in
+        sound propagation order (from real source to microphone).
+
+        For general 3D rooms, this returns the exact reflection wall sequence
+        (empty list ``[]`` for the order-0 direct path).
+
+        For shoebox rooms, multi-axis reflection ordering depends on the
+        microphone location, so a ``ValueError`` is raised for order > 0; use
+        :py:meth:`~pyroomacoustics.simulation.ISMPaths.wall_sequence` or
+        :py:meth:`~pyroomacoustics.simulation.ISMPaths.reconstruct_path` from
+        ``Simulator.compute_rir(..., return_paths=True)`` instead.
         """
-        p = self.generators[i]
-        if np.isnan(p):
+        if isinstance(i, bool) or not isinstance(i, (int, np.integer)):
+            raise TypeError(f"`i` must be an integer (got {type(i).__name__}).")
+        idx = int(i)
+        n_images = int(self.images.shape[1])
+        if n_images <= 0:
+            raise IndexError(f"Image index {idx} out of range (empty).")
+        if not (0 <= idx < n_images):
+            raise IndexError(f"Image index {idx} out of range [0, {n_images - 1}].")
+
+        order = int(self.orders[idx])
+        if order == 0:
             return []
-        w = [self.walls[i]]
-        while not np.isnan(p):
-            w.append(self.walls[p])
-            p = self.generators[p]
-        return w
+
+        if self._wall_seq_data is not None and self._wall_seq_offsets is not None:
+            off0 = int(self._wall_seq_offsets[idx])
+            off1 = int(self._wall_seq_offsets[idx + 1])
+            return [int(w) for w in self._wall_seq_data[off0:off1].tolist()]
+
+        # Fallback for manually constructed SoundSource objects with valid parent links.
+        p = int(self.generators[idx]) if not np.isnan(self.generators[idx]) else -1
+        if int(self.walls[idx]) >= 0 and (0 <= p < n_images or order == 1):
+            w = [int(self.walls[idx])]
+            visited = {idx}
+            valid = True
+            while p >= 0:
+                if p >= n_images or p in visited:
+                    valid = False
+                    break
+                visited.add(p)
+                if int(self.walls[p]) >= 0:
+                    w.append(int(self.walls[p]))
+                p = int(self.generators[p]) if not np.isnan(self.generators[p]) else -1
+            if valid and len(w) == order:
+                w.reverse()
+                return w
+
+        raise ValueError(
+            "Wall sequence is unavailable for this image source (for ShoeBox "
+            "rooms, reflection wall order depends on the microphone position; "
+            "use `Simulator.compute_rir(..., return_paths=True)` and "
+            "`ISMPaths.wall_sequence(image, mic=...)` or "
+            "`ISMPaths.reconstruct_path(mic, image)`)."
+        )
 
 
 def build_rir_matrix(mics, sources, Lg, Fs, epsilon=5e-3, unit_damping=False):
