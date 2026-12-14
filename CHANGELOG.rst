@@ -37,11 +37,12 @@ Added
   ``orient_mesh``, ``validate_walls``, ``orient_walls``,
   ``RoomGeometry.validate()``, and ``RoomGeometry.oriented()``, plus
   ``validate=True``, ``auto_orient=False``, and ``tol=1e-5`` parameters on
-  ``RoomGeometry.from_mesh``, ``Room.from_mesh``, and ``RoomGeometry``
-  (rejecting open/non-manifold/degenerate/non-planar/inward-wound geometries by
-  default and supporting multi-shell rooms with inner obstacle cavities,
-  unwelded STL vertices, and polygon T-junctions). ``Simulator`` now also
-  rejects non-positive-volume geometries for both ISM and ray tracing.
+  ``RoomGeometry.from_mesh`` and ``Room.from_mesh`` (and ``validate=True``,
+  ``tol=1e-5`` on ``RoomGeometry``), rejecting open, non-manifold, degenerate,
+  non-planar, or inward-wound geometries by default while supporting
+  multi-shell rooms with inner obstacle cavities, unwelded STL vertices, and
+  polygon T-junctions. ``Simulator`` now also rejects non-positive-volume
+  geometries for both ISM and ray tracing.
 
 Removed
 ~~~~~~~

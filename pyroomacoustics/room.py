@@ -766,10 +766,9 @@ from .simulation import (
     Simulator,
     compute_ism_rir,
     compute_rt_rir,
-    orient_mesh,
-    validate_mesh,
 )
 from .simulation.simulator import _pack_rirs
+from .simulation.validation import _orient_and_validate_mesh
 from .soundsource import SoundSource
 from .utilities import design_highpass_filter_sos
 
@@ -1476,18 +1475,10 @@ class Room(object):
 
         if faces.min() < 0 or faces.max() >= verts_f64.shape[0]:
             raise ValueError("Arg faces contains out-of-range vertex indices.")
-        faces = np.ascontiguousarray(faces, dtype=np.int32)
-
-        if auto_orient:
-            faces, _ = orient_mesh(verts_f64, faces, tol=tol)
-
-        if validate:
-            validate_mesh(verts_f64, faces, tol=tol).raise_if_invalid()
-
-        vertices = np.ascontiguousarray(verts_f64, dtype=np.float32)
 
         n_faces = faces.shape[0]
 
+        # Validate cheap metadata arguments before running mesh orientation/validation.
         if materials is None:
             materials = [Material(0.0, 0.0)] * n_faces
         elif isinstance(materials, Material):
@@ -1502,6 +1493,23 @@ class Room(object):
                 if not isinstance(mat, Material):
                     raise TypeError(f"Expected Material instances (got {type(mat)}).")
 
+        if wall_names is None:
+            wall_names = [f"wall_{i}" for i in range(n_faces)]
+        else:
+            wall_names = list(wall_names)
+            if len(wall_names) != n_faces:
+                raise ValueError("Arg wall_names must have one entry per face.")
+
+        faces = _orient_and_validate_mesh(
+            verts_f64, faces, auto_orient=auto_orient, validate=validate, tol=tol
+        )
+
+        vertices = np.ascontiguousarray(verts_f64, dtype=np.float32)
+        if not np.all(np.isfinite(vertices)):
+            raise ValueError(
+                "Arg vertices overflows float32 precision (must remain finite in float32)."
+            )
+
         # Resample multi-band materials once per unique Material instance.
         unique_materials = list({id(m): m for m in materials}.values())
         if not Material.all_flat(unique_materials):
@@ -1512,13 +1520,6 @@ class Room(object):
             )
             for mat in unique_materials:
                 mat.resample(octave_bands)
-
-        if wall_names is None:
-            wall_names = [f"wall_{i}" for i in range(n_faces)]
-        else:
-            wall_names = list(wall_names)
-            if len(wall_names) != n_faces:
-                raise ValueError("Arg wall_names must have one entry per face.")
 
         tri_corners = vertices[faces]  # shape (n_faces, 3, 3)
         walls = [
