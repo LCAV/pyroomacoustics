@@ -1344,22 +1344,26 @@ class Room(object):
         if abs(area) <= eps:
             raise ValueError("Arg corners defines a degenerate zero-area polygon.")
 
-        if materials is not None:
-            if not isinstance(materials, list):
-                materials = [materials] * n_walls
+        if materials is None:
+            # In this case, no material is provided, use totally reflective
+            # walls, no scattering
+            materials = [Material(0.0, 0.0)] * n_walls
+        elif isinstance(materials, Material):
+            materials = [materials] * n_walls
+        else:
+            try:
+                materials = list(materials)
+            except TypeError as exc:
+                raise TypeError(
+                    f"Expected Material or sequence of Material (got {type(materials)})."
+                ) from exc
 
             if len(materials) != n_walls:
                 raise ValueError("One material per wall is necessary.")
 
-            for i in range(n_walls):
-                assert isinstance(
-                    materials[i], Material
-                ), "Material not specified using correct class"
-
-        else:
-            # In this case, no material is provided, use totally reflective
-            # walls, no scattering
-            materials = [Material(0.0, 0.0)] * n_walls
+            for mat in materials:
+                if not isinstance(mat, Material):
+                    raise TypeError(f"Expected Material instances (got {type(mat)}).")
 
         # We want to make sure the corners are ordered counter-clockwise,
         # remapping per-wall materials so each stays attached to its original edge.
@@ -1556,6 +1560,7 @@ class Room(object):
                 raise ValueError(
                     "v_vec must be a finite 3D vector with a positive z component."
                 )
+            v_vec = v_vec / float(np.linalg.norm(v_vec))
 
         floor_corners = self._footprint_corners
         nw = floor_corners.shape[1]
@@ -1583,13 +1588,14 @@ class Room(object):
                     "Expected to find keys 'floor' and 'ceiling' in materials."
                 )
 
-            for mat in materials.values():
+            for key in ("floor", "ceiling"):
+                mat = materials[key]
                 if not isinstance(mat, Material):
                     raise TypeError(
                         "Expected materials of type pyroomacoustics.Material "
                         f"(got {type(mat)})."
                     )
-            materials = {k: copy.deepcopy(v) for k, v in materials.items()}
+            materials = {k: copy.deepcopy(materials[k]) for k in ("floor", "ceiling")}
 
         else:
             # In this case, no material is provided, use totally reflective
@@ -2611,9 +2617,11 @@ class Room(object):
         """
         self._require_3d()
 
-        p = np.array(p)
-        if self.dim != p.shape[0]:
-            raise ValueError("Dimension of room and p must match.")
+        p = np.asarray(p)
+        if p.shape != (3,):
+            raise ValueError(
+                f"Dimension of room (3) and p (shape {p.shape}) must match."
+            )
 
         # The method works as follows: we pick a reference point *outside* the room and
         # draw a line between the point to check and the reference.
@@ -3185,6 +3193,11 @@ class AnechoicRoom(ShoeBox):
 
     def is_inside(self, p):
         """Overloaded function to eliminate testing if objects are inside "room"."""
+        p = np.asarray(p)
+        if p.shape != (3,):
+            raise ValueError(
+                f"Dimension of room (3) and p (shape {p.shape}) must match."
+            )
         # always return True because we want the walls to have no effect.
         return True
 

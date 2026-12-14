@@ -27,15 +27,15 @@ def _run_uroom_3d():
 
     room.add_source([1.0, 4.0, 2.0])
 
-    # 3 microphones:
+    # 3 microphones (all paths kept well clear of the reflex corner at (2, 2)):
     # 0: opposite arm (4, 4, 2.5) — only south-wall reflections can clear the central notch
-    # 1: middle corridor (2.5, 1, 2.5) — sees direct path and all west-arm / floor / ceiling combos
+    # 1: middle corridor (2.0, 0.8, 2.5) — clear sightline into west arm + floor/ceiling combos
     # 2: outside in the central notch (2.5, 4, 2.5) — sees nothing
     mics = pra.MicrophoneArray(
         np.array(
             [
-                [4.0, 2.5, 2.5],
-                [4.0, 1.0, 4.0],
+                [4.0, 2.0, 2.5],
+                [4.0, 0.8, 4.0],
                 [2.5, 2.5, 2.5],
             ]
         ),
@@ -66,13 +66,15 @@ EXPECTED_OPPOSITE_SIDE = np.array(
     ]
 )
 
-# Exact expected 3D image coordinates visible from mic 1 (middle corridor).
+# Exact expected 3D image coordinates visible from mic 1 (middle corridor):
+# symmetric across z = {-8, -2, 2, 8, 12} with no near-corner grazing rays.
 EXPECTED_MIDDLE = np.array(
     [
         [
             1.0,
             1.0,
             -1.0,
+            1.0,
             1.0,
             1.0,
             -1.0,
@@ -83,7 +85,10 @@ EXPECTED_MIDDLE = np.array(
             -1.0,
             1.0,
             1.0,
+            1.0,
             -1.0,
+            1.0,
+            1.0,
             1.0,
         ],
         [
@@ -91,6 +96,7 @@ EXPECTED_MIDDLE = np.array(
             -4.0,
             4.0,
             4.0,
+            6.0,
             -6.0,
             -4.0,
             -4.0,
@@ -98,9 +104,12 @@ EXPECTED_MIDDLE = np.array(
             4.0,
             4.0,
             6.0,
-            8.0,
+            6.0,
+            14.0,
             -4.0,
             4.0,
+            4.0,
+            6.0,
             4.0,
         ],
         [
@@ -108,6 +117,8 @@ EXPECTED_MIDDLE = np.array(
             -2.0,
             -2.0,
             -2.0,
+            -2.0,
+            2.0,
             2.0,
             2.0,
             2.0,
@@ -119,6 +130,8 @@ EXPECTED_MIDDLE = np.array(
             8.0,
             8.0,
             8.0,
+            8.0,
+            12.0,
         ],
     ]
 )
@@ -150,7 +163,7 @@ def test_uroom_3d_matches_stateless_api():
     sim = room.to_simulator()
     res = sim.compute_rir(
         [1.0, 4.0, 2.0],
-        [[4.0, 4.0, 2.5], [2.5, 1.0, 2.5]],
+        [[4.0, 4.0, 2.5], [2.0, 0.8, 2.5]],
         return_paths=True,
     )
     for mic_idx, expected in enumerate([EXPECTED_OPPOSITE_SIDE, EXPECTED_MIDDLE]):

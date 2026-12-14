@@ -200,13 +200,40 @@ def test_set_ray_tracing_and_air_absorption_before_extrude():
     assert np.all(np.isfinite(room.rir[0][0]))
 
 
-def test_shoebox_is_inside_validates_shape():
+def test_is_inside_validates_shape_for_all_room_types():
     sb = pra.ShoeBox([4.0, 3.0, 2.5], fs=8000)
-    assert sb.is_inside([1.0, 1.0, 1.0]) is True
+    gen = pra.Room.from_corners(_square_corners(), fs=8000).extrude(2.5)
+    an = pra.AnechoicRoom(dim=3, fs=8000)
+
+    for room in (sb, gen, an):
+        assert room.is_inside([1.0, 1.0, 1.0]) is True
+        for bad_pos in [
+            1.0,
+            [1.0],
+            [1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [[1.0], [1.0], [1.0]],
+        ]:
+            with pytest.raises(ValueError, match="Dimension of room"):
+                room.is_inside(bad_pos)
+
     assert sb.is_inside([5.0, 1.0, 1.0]) is False
-    for bad_pos in [1.0, [1.0], [1.0, 1.0], [1.0, 1.0, 1.0, 1.0]]:
-        with pytest.raises(ValueError, match="Dimension of room"):
-            sb.is_inside(bad_pos)
+    assert gen.is_inside([5.0, 1.0, 1.0]) is False
+
+
+def test_extrude_normalizes_v_vec_and_from_corners_accepts_material_tuple():
+    mats_tuple = tuple(pra.Material(0.1 * (i + 1)) for i in range(4))
+    room = pra.Room.from_corners(_square_corners(), fs=8000, materials=mats_tuple)
+    # Non-unit v_vec is normalized to match RoomGeometry.from_footprint
+    room.extrude(3.0, v_vec=[0.0, 0.0, 2.0])
+    assert np.isclose(room.get_volume(), 36.0)
+    geo = pra.RoomGeometry.from_footprint(
+        _square_corners().T, height=3.0, v_vec=[0.0, 0.0, 2.0]
+    )
+    assert np.isclose(room.get_volume(), geo.volume)
+
+    with pytest.raises(TypeError, match="Expected Material"):
+        pra.Room.from_corners(_square_corners(), materials=[0.2, 0.2, 0.2, 0.2])
 
 
 def test_from_corners_extrude_in_place_and_chained():
