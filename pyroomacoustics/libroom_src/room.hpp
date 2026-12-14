@@ -37,7 +37,6 @@
 #include <stack>
 #include <thread>
 #include <tuple>
-#include <type_traits>
 #include <vector>
 
 // Configure tinybvh for fast single-precision 4-wide SIMD flat-array BVH.
@@ -73,21 +72,16 @@ struct MeshBVH {
 
   bool empty() const { return !built || face_to_wall.size() == 0; }
 
-  void build_from_walls(const std::vector<Wall<3>> &walls);
+  void build_from_walls(const std::vector<Wall> &walls);
 };
 
-struct EmptyMeshBVH {
-  bool empty() const { return true; }
-};
-
-template<size_t D>
 struct ImageSource
 {
   /*
    * A class to hold the information relating to an Image source when running the ISM
    */
 
-  Vectorf<D> loc;
+  Vectorf<3> loc;
   Eigen::ArrayXf attenuation;
   int order;
   int gen_wall;
@@ -96,11 +90,11 @@ struct ImageSource
 
   // this is a unit vector from the center of the source pointing
   // in the direction of the path to the microphone
-  std::vector<Vectorf<D>> source_direction;
+  std::vector<Vectorf<3>> source_direction;
 
   // This contains the reflection orders with respect to x/y/z axis
   // for the shoebox image source model
-  Vectori<D> order_xyz;
+  Vectori<3> order_xyz;
 
   ImageSource(size_t n_bands, size_t n_mics)
     : order(0), gen_wall(-1), parent(NULL)
@@ -112,7 +106,7 @@ struct ImageSource
     visible_mics.setZero(n_mics);
   }
 
-  ImageSource(const Vectorf<D> &_loc, size_t n_bands, size_t n_mics)
+  ImageSource(const Vectorf<3> &_loc, size_t n_bands, size_t n_mics)
     : loc(_loc), order(0), gen_wall(-1), parent(NULL)
   {
     attenuation.resize(n_bands);
@@ -123,22 +117,21 @@ struct ImageSource
 };
 
 /*
- * Structure for a room as a list of walls
+ * Structure for a 3D room as a list of walls
  * with a few sources and microphones around
  */
-template<size_t D>
 class Room
 {
   public:
-    static const int dim = D;
+    static const int dim = 3;
 
-    std::vector<Wall<D>> walls;
+    std::vector<Wall> walls;
     std::vector<int> obstructing_walls;  // List of obstructing walls
-    std::vector<Microphone<D>> microphones;  // The microphones are in the room
+    std::vector<Microphone> microphones;  // The microphones are in the room
     float sound_speed = 343.;  // the speed of sound in the room
 
-    // Flat-array BVH for 3D ray tracing and obstruction queries (empty in 2D)
-    std::conditional_t<D == 3, MeshBVH, EmptyMeshBVH> mesh_bvh;
+    // Flat-array BVH for 3D ray tracing and obstruction queries
+    MeshBVH mesh_bvh;
 
     // Simulation parameters
     int ism_order = 0.;
@@ -153,9 +146,9 @@ class Room
 
     // Special parameters for shoebox rooms
     bool is_shoebox = false;
-    Vectorf<D> shoebox_size;
-    Eigen::Array<float,Eigen::Dynamic,2*D> shoebox_absorption;
-    Eigen::Array<float,Eigen::Dynamic,2*D> shoebox_scattering;
+    Vectorf<3> shoebox_size;
+    Eigen::Array<float, Eigen::Dynamic, 6> shoebox_absorption;
+    Eigen::Array<float, Eigen::Dynamic, 6> shoebox_scattering;
 
     // The number of frequency bands used
     size_t n_bands;
@@ -163,11 +156,11 @@ class Room
     float max_dist = 0.;
 
     // This is a list of image sources
-    Eigen::Matrix<float,D,Eigen::Dynamic> sources;
+    Eigen::Matrix<float, 3, Eigen::Dynamic> sources;
     Eigen::VectorXi gen_walls;
     Eigen::VectorXi orders;
-    Eigen::Matrix<int, D, Eigen::Dynamic> orders_xyz;
-    Eigen::Matrix<float, D, Eigen::Dynamic> source_directions;
+    Eigen::Matrix<int, 3, Eigen::Dynamic> orders_xyz;
+    Eigen::Matrix<float, 3, Eigen::Dynamic> source_directions;
     Eigen::MatrixXf attenuations;
 
     // This array will get filled by visibility status
@@ -176,9 +169,9 @@ class Room
 
     // Constructor for general rooms
     Room(
-        const std::vector<Wall<D>> &_walls,
+        const std::vector<Wall> &_walls,
         const std::vector<int> &_obstructing_walls,
-        const std::vector<Microphone<D>> &_microphones,
+        const std::vector<Microphone> &_microphones,
         float _sound_speed,
         // parameters for the image source model
         int _ism_order,
@@ -192,10 +185,10 @@ class Room
 
     // Constructor for shoebox rooms
     Room(
-        const Vectorf<D> &_room_size,
-        const Eigen::Array<float,Eigen::Dynamic,2*D> &_absorption,
-        const Eigen::Array<float,Eigen::Dynamic,2*D> &_scattering,
-        const std::vector<Microphone<D>> &_microphones,
+        const Vectorf<3> &_room_size,
+        const Eigen::Array<float, Eigen::Dynamic, 6> &_absorption,
+        const Eigen::Array<float, Eigen::Dynamic, 6> &_scattering,
+        const std::vector<Microphone> &_microphones,
         float _sound_speed,
         // parameters for the image source model
         int _ism_order,
@@ -208,9 +201,9 @@ class Room
         );
 
     void make_shoebox_walls(
-        const Vectorf<D> &rs,  // room_size
-        const Eigen::Array<float,Eigen::Dynamic,2*D> &abs,
-        const Eigen::Array<float,Eigen::Dynamic,2*D> &scat
+        const Vectorf<3> &rs,  // room_size
+        const Eigen::Array<float, Eigen::Dynamic, 6> &abs,
+        const Eigen::Array<float, Eigen::Dynamic, 6> &scat
         );
 
     void init();
@@ -238,10 +231,10 @@ class Room
     void set_is_hybrid_sim(bool state) { is_hybrid_sim = state; }
     bool get_is_hybrid_sim() { return is_hybrid_sim; }
 
-    void add_mic(const Vectorf<D> &loc)
+    void add_mic(const Vectorf<3> &loc)
     {
       microphones.push_back(
-          Microphone<D>(loc, n_bands, mic_hist_res * sound_speed, time_thres * sound_speed)
+          Microphone(loc, n_bands, mic_hist_res * sound_speed, time_thres * sound_speed)
           );
     }
 
@@ -265,79 +258,79 @@ class Room
         mic->reset(new_n_bands);
     }
 
-    Wall<D> &get_wall(int w) { return walls[w]; }
+    Wall &get_wall(int w) { return walls[w]; }
 
     // Image source model methods
-    int image_source_model(const Vectorf<D> &source_location);
+    int image_source_model(const Vectorf<3> &source_location);
 
     float get_max_distance();
 
-    std::tuple < Vectorf<D>, int, float > next_wall_hit(
-        const Vectorf<D> &start,
-        const Vectorf<D> &end,
+    std::tuple < Vectorf<3>, int, float > next_wall_hit(
+        const Vectorf<3> &start,
+        const Vectorf<3> &end,
         bool scattered_ray
         );
 
     bool scat_ray(
         const Eigen::ArrayXf &transmitted,
-        const Wall<D> &wall,
-        const Vectorf<D> &prev_last_hit,
-        const Vectorf<D> &hit_point,
+        const Wall &wall,
+        const Vectorf<3> &prev_last_hit,
+        const Vectorf<3> &hit_point,
         float travel_dist
         );
 
     void simul_ray(
         float phi,
         float theta,
-        const Vectorf<D> &source_pos,
+        const Vectorf<3> &source_pos,
         const Eigen::ArrayXf &energy_0
         );
 
     void simul_ray(
-        const Vectorf<D> &ray_direction,
-        const Vectorf<D> &source_pos,
+        const Vectorf<3> &ray_direction,
+        const Vectorf<3> &source_pos,
         const Eigen::ArrayXf &energy_0
         );
 
     void ray_tracing(
-        const Eigen::Matrix<float,D-1,Eigen::Dynamic> &angles,
-        const Vectorf<D> &source_pos,
+        const Eigen::Matrix<float, 2, Eigen::Dynamic> &angles,
+        const Vectorf<3> &source_pos,
         size_t num_threads = 1
         );
 
     void ray_tracing(
-        const Eigen::Matrix<float,Eigen::Dynamic,D> &unit_vectors,
+        const Eigen::Matrix<float, Eigen::Dynamic, 3> &unit_vectors,
         const Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic> &energies,
-        const Vectorf<D> &source_pos,
+        const Vectorf<3> &source_pos,
         size_t num_threads = 1
         );
 
     void ray_tracing(
         size_t nb_phis,
         size_t nb_thetas,
-        const Vectorf<D> &source_pos,
+        const Vectorf<3> &source_pos,
         size_t num_threads = 1
         );
 
     void ray_tracing(
         size_t n_rays,
-        const Vectorf<D> &source_pos,
+        const Vectorf<3> &source_pos,
         size_t num_threads = 1
         );
 
-    bool contains(const Vectorf<D> point);
+    bool contains(const Vectorf<3> point);
 
   private:
     // We need a stack to store the image sources during the algorithm
-    std::stack<ImageSource<D>> visible_sources;
+    std::stack<ImageSource> visible_sources;
 
     // A specialized method for the shoebox room case
-    int image_source_shoebox(const Vectorf<D> &source);
+    int image_source_shoebox(const Vectorf<3> &source);
 
     // Image source model internal methods
-    void image_sources_dfs(ImageSource<D> &is, int max_order);
-    bool is_visible_dfs(const Vectorf<D> &p, ImageSource<D> &is, Vectorf<D> &source_direction);
-    bool is_obstructed_segment(const Vectorf<D> &start, const Vectorf<D> &end, int ignore_wall) const;
+    void image_sources_dfs(ImageSource &is, int max_order);
+    bool is_visible_dfs(const Vectorf<3> &p, ImageSource &is, Vectorf<3> &source_direction);
+    bool is_obstructed_segment(const Vectorf<3> &start, const Vectorf<3> &end, int ignore_wall) const;
     int fill_sources();
 
     // 3D BVH and ShoeBox ray query helpers
@@ -345,8 +338,8 @@ class Room
         const Vectorf<3> &origin, const Vectorf<3> &unit_dir, float max_t) const;
     bool is_segment_obstructed_bvh(
         const Vectorf<3> &start, const Vectorf<3> &end) const;
-    std::tuple<Vectorf<D>, int, float> intersect_ray_shoebox(
-        const Vectorf<D> &start, const Vectorf<D> &unit_dir) const;
+    std::tuple<Vectorf<3>, int, float> intersect_ray_shoebox(
+        const Vectorf<3> &start, const Vectorf<3> &unit_dir) const;
 
     // Thread-safe ray tracing internals
     using MicHistograms = std::vector<std::vector<Histogram2D>>;
@@ -363,15 +356,15 @@ class Room
     };
     bool scat_ray_impl(
         const Eigen::ArrayXf &transmitted,
-        const Wall<D> &wall,
-        const Vectorf<D> &prev_last_hit,
-        const Vectorf<D> &hit_point,
+        const Wall &wall,
+        const Vectorf<3> &prev_last_hit,
+        const Vectorf<3> &hit_point,
         float travel_dist,
         MicHistograms *local_hists,
         RayScratch &scratch);
     void simul_ray_impl(
-        const Vectorf<D> &ray_direction,
-        const Vectorf<D> &source_pos,
+        const Vectorf<3> &ray_direction,
+        const Vectorf<3> &source_pos,
         const Eigen::ArrayXf &energy_0,
         std::mt19937_64 &rng_engine,
         MicHistograms *local_hists,
@@ -379,7 +372,7 @@ class Room
     void simul_ray_angles_impl(
         float phi,
         float theta,
-        const Vectorf<D> &source_pos,
+        const Vectorf<3> &source_pos,
         const Eigen::ArrayXf &energy_0,
         std::mt19937_64 &rng_engine,
         MicHistograms *local_hists,

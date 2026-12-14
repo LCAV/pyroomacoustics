@@ -32,26 +32,12 @@
 #include "constants.hpp"
 #include "random.hpp"
 
-template<>
-float Wall<2>::area() const
-{
-  return (corners.col(1) - corners.col(0)).norm();
-}
-
-template<>
-float Wall<3>::area() const
+float Wall::area() const
 {
   return area_2d_polygon(flat_corners);
 }
 
-template<size_t D>
-float Wall<D>::area() const
-{
-  return 0.;
-}
-
-template<size_t D>
-void Wall<D>::init()
+void Wall::init()
 {
   // compute transmission coefficients from absorption
   energy_reflection.resize(absorption.size());
@@ -71,28 +57,7 @@ void Wall<D>::init()
   }
 }
 
-template<>
-Wall<2>::Wall(
-    const Eigen::Matrix<float,2,Eigen::Dynamic> &_corners,
-    const Eigen::ArrayXf &_absorption,
-    const Eigen::ArrayXf &_scatter,
-    const std::string &_name
-    )
-  : absorption(_absorption), scatter(_scatter), name(_name), corners(_corners)
-{
-  init();
-
-  // Pick one of the corners as the origin of the wall
-  origin = corners.col(0);
-
-  // compute normal (difference of 2 corners, swap x-y, change 1 sign)
-  normal.coeffRef(0) = corners.coeff(1,1) - corners.coeff(1,0);
-  normal.coeffRef(1) = corners.coeff(0,0) - corners.coeff(0,1);
-  normal = normal.normalized();
-}
-
-template<>
-Wall<3>::Wall(
+Wall::Wall(
     const Eigen::Matrix<float,3,Eigen::Dynamic> &_corners,
     const Eigen::ArrayXf &_absorption,
     const Eigen::ArrayXf &_scatter,
@@ -143,18 +108,7 @@ Wall<3>::Wall(
   normal = cross(basis.col(0), basis.col(1)).normalized();
 }
 
-template<>
-int Wall<2>::intersection(
-    const Eigen::Matrix<float,2,1> &p1,
-    const Eigen::Matrix<float,2,1> &p2,
-    Eigen::Ref<Eigen::Matrix<float,2,1>> intersection
-    ) const
-{
-  return intersection_2d_segments(p1, p2, corners.col(0), corners.col(1), intersection);
-}
-
-template<>
-int Wall<3>::intersection(
+int Wall::intersection(
     const Eigen::Matrix<float,3,1> &p1,
     const Eigen::Matrix<float,3,1> &p2,
     Eigen::Ref<Eigen::Matrix<float,3,1>> intersection
@@ -210,20 +164,18 @@ int Wall<3>::intersection(
   return ret;  // no intersection
 }
 
-template<size_t D>
-int Wall<D>::intersects(const Vectorf<D> &p1, const Vectorf<D> &p2) const
+int Wall::intersects(const Vectorf<3> &p1, const Vectorf<3> &p2) const
 {
-  Vectorf<D> v;
+  Vectorf<3> v;
   return intersection(p1, p2, v);
 }
 
-template<size_t D>
-int Wall<D>::reflect(const Vectorf<D> &p, Eigen::Ref<Vectorf<D>> p_reflected) const
+int Wall::reflect(const Vectorf<3> &p, Eigen::Ref<Vectorf<3>> p_reflected) const
 {
   /*
    * Reflects point p across the wall 
    *
-   * wall: a wall object (2d or 3d)
+   * wall: a 3D wall object
    * p: a point in space
    * p_reflected: a pointer to a buffer large enough to receive
    *              the location of the reflected point
@@ -249,8 +201,7 @@ int Wall<D>::reflect(const Vectorf<D> &p, Eigen::Ref<Vectorf<D>> p_reflected) co
 
 
 /* checks on which side of a wall a point is */
-template<size_t D>
-int Wall<D>::side(const Vectorf<D> &p) const
+int Wall::side(const Vectorf<3> &p) const
 {
   // Essentially, returns the sign of the inner product with the normal vector
   float ip = (p - origin).adjoint() * normal;
@@ -263,20 +214,13 @@ int Wall<D>::side(const Vectorf<D> &p) const
     return 0;
 }
 
-template<size_t D>
-bool Wall<D>::same_as(const Wall & that) const
+bool Wall::same_as(const Wall & that) const
 {
   /*
   Checks if two walls are the same, based on their corners of the walls.
   Be careful : it will return true for two identical walls that belongs
   to two different rooms !
   */
-
-  if (dim != that.dim)
-  {
-    std::cerr << "The two walls are not of the same dimensions !" << std::endl;
-    return false;
-  }
 
   // Not the same number of corners
   if (corners.cols() != that.corners.cols())
@@ -287,10 +231,9 @@ bool Wall<D>::same_as(const Wall & that) const
   return (corners - that.corners).cwiseAbs().sum() == 0.;
 }
 
-template<size_t D>
-Vectorf<D> Wall<D>::normal_reflect(
-    const Vectorf<D> &start,
-    const Vectorf<D> &hit_point,
+Vectorf<3> Wall::normal_reflect(
+    const Vectorf<3> &start,
+    const Vectorf<3> &hit_point,
     float length) const
 {
 	  
@@ -301,23 +244,22 @@ Vectorf<D> Wall<D>::normal_reflect(
    This method computes the reflection of point 'start' across the normal
    to the wall through 'hit_point'.
     
-   start: (array size 2 or 3) defines the point to be reflected
-   hit_point: (array size 2 or 3) defines a point on a wall that will
+   start: (array size 3) defines the point to be reflected
+   hit_point: (array size 3) defines a point on a wall that will
      serve as the reference point for the reflection
-   wall_normal: (array size 2 or 3) defines the normal of the reflecting
+   wall_normal: (array size 3) defines the normal of the reflecting
      wall. It will be used as if it was anchored at hit_point
    length : the desired distance between hit_point and the reflected point
    
-   :returns: an array of size 2 or 3 representing the reflected point
+   :returns: an array of size 3 representing the reflected point
    */
 
-  Vectorf<D> incident = (hit_point - start).normalized();
+  Vectorf<3> incident = (hit_point - start).normalized();
   // return hit_point + length * normal_reflect(incident);
   return hit_point + length * (incident - normal * 2 * incident.dot(normal));
 }
 
-template<size_t D>
-Vectorf<D> Wall<D>::normal_reflect(const Vectorf<D> &incident) const
+Vectorf<3> Wall::normal_reflect(const Vectorf<3> &incident) const
 {
   /*
    * Same as the previous function, but works on a direction vector instead
@@ -325,9 +267,8 @@ Vectorf<D> Wall<D>::normal_reflect(const Vectorf<D> &incident) const
   return incident - normal * 2 * incident.dot(normal);
 }
 
-template<size_t D>
-float Wall<D>::cosine_angle(
-    const Vectorf<D> &p) const
+float Wall::cosine_angle(
+    const Vectorf<3> &p) const
 {
     /*
     Compute the cosine angle between the surface normal and a given vector.
@@ -338,13 +279,11 @@ float Wall<D>::cosine_angle(
 }
 
 
-template<size_t D>
-Vectorf<D> Wall<D>::sample_lambertian_reflection() const {
+Vectorf<3> Wall::sample_lambertian_reflection() const {
     return sample_lambertian_reflection(rng::get_engine());
 }
 
-template<size_t D>
-Vectorf<D> Wall<D>::sample_lambertian_reflection(std::mt19937_64 &engine) const {
+Vectorf<3> Wall::sample_lambertian_reflection(std::mt19937_64 &engine) const {
     std::uniform_real_distribution<float> dist(0.0f, 1.0f);
 
     // Malley's Method

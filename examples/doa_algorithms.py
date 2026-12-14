@@ -53,10 +53,9 @@ from pyroomacoustics.doa import circ_dist
 # We define a meaningful distance measure on the circle
 
 # Location of original source
-azimuth = 61.0 / 180.0 * np.pi  # 60 degrees
+azimuth = 61.0 / 180.0 * np.pi  # 61 degrees
 distance = 3.0  # 3 meters
-dim = 2  # dimensions (2 or 3)
-room_dim = np.r_[10.0, 10.0]
+room_dim = np.r_[10.0, 10.0, 3.0]
 
 # Use AnechoicRoom or ShoeBox implementation. The results are equivalent because max_order=0 for both.
 # The plots change a little because in one case there are no walls.
@@ -75,20 +74,21 @@ freq_bins = np.arange(5, 60)  # FFT bins to use for estimation
 # compute the noise variance
 sigma2 = 10 ** (-SNR / 10) / (4.0 * np.pi * distance) ** 2
 
-# Create an anechoic room
+# Create an anechoic 3D room
 if use_anechoic_class:
-    aroom = pra.AnechoicRoom(dim, fs=fs, sigma2_awgn=sigma2)
+    aroom = pra.AnechoicRoom(dim=3, fs=fs, sigma2_awgn=sigma2)
 else:
     aroom = pra.ShoeBox(room_dim, fs=fs, max_order=0, sigma2_awgn=sigma2)
 
-# add the source
-source_location = room_dim / 2 + distance * np.r_[np.cos(azimuth), np.sin(azimuth)]
+# add the source in the horizontal plane of the array
+source_location = room_dim / 2 + distance * np.r_[np.cos(azimuth), np.sin(azimuth), 0.0]
 source_signal = np.random.randn((nfft // 2 + 1) * nfft)
 aroom.add_source(source_location, signal=source_signal)
 
-# We use a circular array with radius 15 cm # and 12 microphones
-R = pra.circular_2D_array(room_dim / 2, 12, 0.0, 0.15)
-aroom.add_microphone_array(pra.MicrophoneArray(R, fs=aroom.fs))
+# We use a circular array with radius 15 cm and 12 microphones
+R_2d = pra.circular_2D_array(room_dim[:2] / 2, 12, 0.0, 0.15)
+R_3d = np.vstack((R_2d, np.full((1, R_2d.shape[1]), room_dim[2] / 2)))
+aroom.add_microphone_array(pra.MicrophoneArray(R_3d, fs=aroom.fs))
 
 # run the simulation
 aroom.simulate()
@@ -109,7 +109,7 @@ algo_names = sorted(pra.doa.algorithms.keys())
 for algo_name in algo_names:
     # Construct the new DOA object
     # the max_four parameter is necessary for FRIDA only
-    doa = pra.doa.algorithms[algo_name](R, fs, nfft, c=c, max_four=4)
+    doa = pra.doa.algorithms[algo_name](R_2d, fs, nfft, c=c, max_four=4)
 
     # this call here perform localization on the frames in X
     doa.locate_sources(X, freq_bins=freq_bins)

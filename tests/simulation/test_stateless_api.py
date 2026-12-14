@@ -543,10 +543,15 @@ def test_legacy_room_to_geometry_and_simulator_bridge():
     ane = pra.AnechoicRoom(dim=3, fs=16000)
     assert isinstance(ane.to_geometry(), AnechoicGeometry)
 
-    # 2D rooms reject to_geometry
-    sb2 = pra.ShoeBox([5.0, 4.0], fs=16000)
-    with pytest.raises(ValueError, match="3D-only"):
-        sb2.to_geometry()
+    # 2D ShoeBox is rejected and unextruded footprints reject to_geometry
+    with pytest.raises(ValueError, match="2D room simulation has been removed"):
+        pra.ShoeBox([5.0, 4.0], fs=16000)
+
+    unextruded = pra.Room.from_corners(
+        np.array([[0.0, 5.0, 5.0, 0.0], [0.0, 0.0, 4.0, 4.0]]), fs=16000
+    )
+    with pytest.raises(ValueError, match="2D room simulation has been removed"):
+        unextruded.to_geometry()
 
 
 def test_reflex_vertex_footprint_volume_and_normals():

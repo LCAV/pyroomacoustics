@@ -3,21 +3,14 @@ import matplotlib.pyplot as plt
 import pyroomacoustics as pra
 from pyroomacoustics.directivities import Cardioid, DirectionVector
 
-three_dim = True  # 2D or 3D
-
 mic_rotation = 0
-room_dim = [7, 7]
-source_loc = [5, 2.5]
-center = [3, 3]
-colatitude = None
-if three_dim:
-    room_dim.append(5)
-    source_loc.append(4)
-    center.append(2)
-    colatitude = 90
+room_dim = [7, 7, 5]
+source_loc = [5, 2.5, 4]
+center = [3, 3, 2]
+colatitude = 90
 
 
-# make a room
+# make a 3D room
 room = pra.ShoeBox(p=room_dim)
 
 # add source
@@ -40,8 +33,7 @@ room.add_microphone_array(mic_array)
 fig, ax = room.plot()
 ax.set_xlim([-1, 8])
 ax.set_ylim([-1, 8])
-if three_dim:
-    ax.set_zlim([-1, 6])
+ax.set_zlim([-1, 6])
 
 
 plt.show()

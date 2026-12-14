@@ -30,7 +30,7 @@ L = [256, 1024, 4096]
 def _get_room_recordings(n_src):
     """Simulate and cache separate source recordings and microphone mixture."""
     np.random.seed(0)
-    room_dim = [8, 9]
+    room_dim = [8, 9, 3]
     room = pra.ShoeBox(room_dim, fs=16000, max_order=0, sigma2_awgn=1e-8)
 
     signals = [
@@ -38,13 +38,13 @@ def _get_room_recordings(n_src):
         for source_files in wav_files[:n_src]
     ]
     delays = [1.0, 0.0][:n_src]
-    locations = [[2.5, 3], [2.5, 6]][:n_src]
+    locations = [[2.5, 3, 1.5], [2.5, 6, 1.5]][:n_src]
 
     for sig, d, loc in zip(signals, delays, locations):
         room.add_source(loc, signal=np.zeros_like(sig), delay=d)
 
     room.add_microphone_array(
-        pra.MicrophoneArray(np.c_[[6.5, 4.49], [6.5, 4.51]], fs=room.fs)
+        pra.MicrophoneArray(np.c_[[6.5, 4.49, 1.5], [6.5, 4.51, 1.5]], fs=room.fs)
     )
     room.compute_rir()
 

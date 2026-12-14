@@ -42,11 +42,12 @@ delay = 0.050  # Beamformer delay in seconds
 # Define the FFT length
 N = 1024
 
-# Create a microphone array
-if shape is "Circular":
+# Create a microphone array at height 1.5 m
+if shape == "Circular":
     R = pra.circular_2D_array(mic1, M, phi, d * M / (2 * np.pi))
 else:
     R = pra.linear_2D_array(mic1, M, phi, d)
+R = np.vstack((R, np.full((1, R.shape[1]), 1.5)))
 
 # path to samples
 path = os.path.dirname(__file__)
@@ -65,19 +66,19 @@ signal2 = pra.normalize(signal2)
 signal2 = pra.highpass(signal2, Fs)
 delay2 = 1.0
 
-# Create the room
-room_dim = [4, 6]
+# Create the 3D room
+room_dim = [4, 6, 3]
 room1 = pra.ShoeBox(
     room_dim,
-    absorption=absorption,
+    materials=pra.Material(absorption),
     fs=Fs,
     max_order=max_order_sim,
     sigma2_awgn=sigma2_n,
 )
 
 # Add sources to room
-good_source = np.array([1, 4.5])  # good source
-normal_interferer = np.array([2.8, 4.3])  # interferer
+good_source = np.array([1, 4.5, 1.5])  # good source
+normal_interferer = np.array([2.8, 4.3, 1.5])  # interferer
 room1.add_source(good_source, signal=signal1, delay=delay1)
 room1.add_source(normal_interferer, signal=signal2, delay=delay2)
 

@@ -139,106 +139,25 @@ absorptions_3D = [0.1, 0.25, 0.25, 0.25, 0.2, 0.15]
 scatterings_3D = [0.5, 0.1, 0.4, 0.2, 0.3, 0.5]
 
 
-# Let's describe a pentagonal room with corners :
-# (-1,0) (-1,2) (0,3) (2,2) (2,-1)
-d0 = np.array(
-    [
-        [-1, -1],
-        [0, 2],
-    ]
-)  # side1
-d1 = np.array(
-    [
-        [-1, 0],
-        [2, 3],
-    ]
-)  # side2
-d2 = np.array(
-    [
-        [0, 2],
-        [3, 2],
-    ]
-)  # side3
-d3 = np.array(
-    [
-        [2, 2],
-        [2, -1],
-    ]
-)  # side4
-d4 = np.array(
-    [
-        [2, -1],
-        [-1, 0],
-    ]
-)  # side5
-wall_corners_2D = [d0, d1, d2, d3, d4]
-
-
-# Let's describe a simple non_convex room with corners :
-# (0,0) (0,2) (1,1) (2,2) (2,0)
-e0 = np.array(
-    [
-        [0, 0],
-        [0, 2],
-    ]
-)  # side1
-e1 = np.array(
-    [
-        [0, 1],
-        [2, 1],
-    ]
-)  # side2
-e2 = np.array(
-    [
-        [1, 2],
-        [1, 2],
-    ]
-)  # side3
-e3 = np.array(
-    [
-        [2, 2],
-        [2, 0],
-    ]
-)  # side4
-e4 = np.array(
-    [
-        [2, 0],
-        [0, 0],
-    ]
-)  # side5
-
-wall_corners_2D_non_convex = [e0, e1, e2, e3, e4]
-absorptions_2D = [0.1, 0.1, 0.1, 0.1, 0.1]
-scatterings_2D = [0.1, 0.2, 0.3, 0.4, 0.5]
-
-
-f0 = np.array(
-    [
-        [0, 0],
-        [0, 3],
-    ]
-)  # side1
-f1 = np.array(
-    [
-        [0, 4],
-        [3, 3],
-    ]
-)  # side2
-f2 = np.array(
-    [
-        [4, 4],
-        [3, 0],
-    ]
-)  # side3
-f3 = np.array(
-    [
-        [4, 0],
-        [0, 0],
-    ]
-)  # side4
-
-wall_corners_2D_shoebox = [f0, f1, f2, f3]
-absorptions_shoebox = [0.1, 0.1, 0.1, 0.1]
+def _make_non_convex_3d_room(mic_pos):
+    """Build a 3D extruded notched (M-shaped) non-convex room with a single mic."""
+    # Floor polygon (CCW): (0,0) -> (2,0) -> (2,2) -> (1,1) -> (0,2)
+    corners = np.array([[0.0, 2.0, 2.0, 1.0, 0.0], [0.0, 0.0, 2.0, 1.0, 2.0]])
+    mat = pra.Material(energy_absorption=0.1, scattering=0.2)
+    room = pra.Room.from_corners(corners, materials=mat, max_order=2)
+    room.extrude(3.0, materials=mat)
+    room.add_microphone(mic_pos)
+    engine = room.room_engine
+    engine.set_params(
+        pra.constants.get("c"),
+        2,  # order of ISM
+        0.001,  # energy threshold for rays
+        200.0,  # time threshold for rays
+        0.1,  # detector radius
+        0.004,  # histogram time resolution
+        True,  # hybrid model
+    )
+    return room, engine
 
 
 def room_factory(walls, obstructing_walls, microphones):
@@ -255,10 +174,7 @@ def room_factory(walls, obstructing_walls, microphones):
         True,  # a priori we will always use a hybrid model
     ]
 
-    if walls[0].dim == 2:
-        room = pra.libroom.Room2D(*args)
-    else:
-        room = pra.libroom.Room(*args)
+    room = pra.libroom.Room(*args)
 
     for m in range(microphones.shape[1]):
         room.add_mic(microphones[:, None, m])
@@ -270,7 +186,7 @@ class TestRoomWalls(unittest.TestCase):
     def test_max_dist_3D(self):
         walls = [
             pra.wall_factory(c, [a], [s])
-            for c, a, s in zip(wall_corners_3D, absorptions_3D, scatterings_2D)
+            for c, a, s in zip(wall_corners_3D, absorptions_3D, scatterings_3D)
         ]
         obstructing_walls = []
         microphones = np.array(
@@ -294,44 +210,12 @@ class TestRoomWalls(unittest.TestCase):
         correct = np.sqrt(116) + 1
         self.assertTrue(abs(result - correct) < eps)
 
-    def test_max_dist_2D(self):
-        walls = [
-            pra.wall_factory(c, [a], [s])
-            for c, a, s in zip(wall_corners_2D, absorptions_2D, scatterings_2D)
-        ]
-        obstructing_walls = []
-        microphones = np.array(
-            [
-                [
-                    1,
-                ],
-                [
-                    1,
-                ],
-            ]
-        )
-
-        room = room_factory(walls, obstructing_walls, microphones)
-
-        eps = 0.001
-        result = room.get_max_distance()
-        self.assertEqual(result, np.sqrt(25) + 1)
-
     def test_same_wall_true3D(self):
         w1 = pra.wall_factory(
             wall_corners_3D[0], absorptions_3D[:1], scatterings_3D[:1]
         )
         w2 = pra.wall_factory(
             wall_corners_3D[0], absorptions_3D[:1], scatterings_3D[:1]
-        )
-        self.assertTrue(w1.same_as(w2))
-
-    def test_same_wall_true2D(self):
-        w1 = pra.wall_factory(
-            wall_corners_2D[0], absorptions_3D[:1], scatterings_3D[:1]
-        )
-        w2 = pra.wall_factory(
-            wall_corners_2D[0], absorptions_3D[:1], scatterings_3D[:1]
         )
         self.assertTrue(w1.same_as(w2))
 
@@ -429,186 +313,6 @@ class TestRoomWalls(unittest.TestCase):
 
         self.assertTrue(ttuple[1] == -1)
 
-    def test_next_wall_hit2D(self):
-        walls = [
-            pra.wall_factory(c, [a], [s])
-            for c, a, s in zip(wall_corners_2D, absorptions_2D, scatterings_2D)
-        ]
-        obstructing_walls = []
-        microphones = np.array(
-            [
-                [
-                    1.0,
-                ],
-                [
-                    1.0,
-                ],
-            ]
-        )
-
-        room = room_factory(walls, obstructing_walls, microphones)
-
-        eps = 0.001
-
-        # start on one empty space
-        start = [0, -2]
-
-        # end at the same (x,y) but very high in the sky
-        end = [0, 4]
-
-        # the intersection expected result
-        result = np.array([0, -1.0 / 3])
-
-        ttuple = room.next_wall_hit(start, end, False)
-
-        correct_result = np.allclose(ttuple[0], result, atol=eps)
-        correct_next_wall = ttuple[1] == 4
-        correct_distance = np.allclose(ttuple[2], np.linalg.norm(result - start))
-
-        self.assertTrue(correct_next_wall and correct_result and correct_distance)
-
-    def test_scat_ray_blocked(self):
-        walls = [
-            pra.wall_factory(c, [a], [s])
-            for c, a, s in zip(
-                wall_corners_2D_non_convex, absorptions_2D, scatterings_2D
-            )
-        ]
-        obstructing_walls = [1, 2]  # index of the 2 possibly obstructing walls
-        microphones = np.array([[1.5], [1.2]])
-
-        room = room_factory(walls, obstructing_walls, microphones)
-        room.set_params(
-            pra.constants.get("c"),
-            2,  # order of ISM
-            0.001,  # energy threshold for rays
-            200.0,  # time threshold for rays
-            0.1,  # detector radius
-            0.004,  # histogram time resolution
-            True,  # hybrid model
-        )
-
-        prev_wall = room.get_wall(0)
-
-        prev_last_hit = [0.5, 0.0]
-        last_hit = [0, 1.9]
-        total_dist = 0.0
-
-        energy = [1000000.0]
-        scatter_coef = scatterings_2D[0]
-
-        output = [
-            [pra.libroom.Hit(1)]
-        ]  # arbitrary initialisation to have the correct shape
-        self.assertTrue(
-            not room.scat_ray(energy, prev_wall, prev_last_hit, last_hit, total_dist)
-        )
-
-    def test_scat_ray_ok(self):
-        walls = [
-            pra.wall_factory(c, [a], [s])
-            for c, a, s in zip(
-                wall_corners_2D_non_convex, absorptions_2D, scatterings_2D
-            )
-        ]
-        obstructing_walls = [1, 2]
-        microphones = np.array([[0.5], [0.2]])
-
-        room = room_factory(walls, obstructing_walls, microphones)
-        room.set_params(
-            pra.constants.get("c"),
-            2,  # order of ISM
-            0.001,  # energy threshold for rays
-            200.0,  # time threshold for rays
-            0.1,  # detector radius
-            0.004,  # histogram time resolution
-            True,  # hybrid model
-        )
-
-        prev_wall = room.get_wall(0)
-
-        prev_last_hit = [2, 0.2]
-        last_hit = [0, 1.9]
-        total_dist = 0.0
-
-        energy = [1000000.0]
-        scatter_coef = scatterings_2D[0]
-
-        output = [
-            [pra.libroom.Hit(1)]
-        ]  # arbitrary initialisation to have the correct shape
-        self.assertTrue(
-            room.scat_ray(energy, prev_wall, prev_last_hit, last_hit, total_dist)
-        )
-
-    """
-    def test_scat_ray_energy(self):
-
-        # Test energy with the energy / (4*pi*dist) rule
-
-        walls = [pra.wall_factory(c, [a], [s]) for c, a, s in zip(wall_corners_2D_shoebox, absorptions_shoebox, scatterings_2D)]
-        obstructing_walls = []
-        microphones = np.array([
-            [3.1],
-            [1.5 ]
-            ])
-
-        mic_pos = microphones[:, 0]
-        print(mic_pos)
-
-        room = room_factory(walls, obstructing_walls, microphones)
-        room.set_params(
-                pra.constants.get('c'),
-                2,  # order of ISM
-                1e-7,  # energy threshold for rays
-                5.,  # time threshold for rays
-                0.1,  # detector radius
-                0.004,  # histogram time resolution
-                True,  # hybrid model
-                )
-
-        prev_wall = room.get_wall(0)
-
-        total_dist = 2. #total to reach last hit
-        prev_last_hit = [2,1.5]
-        last_hit = [0, 1.5]
-
-        energy = [1.]
-        scatter_coef = 0.1
-
-        eps = 0.0001
-        result = room.compute_scat_energy(energy, scatter_coef, prev_wall, prev_last_hit, last_hit, mic_pos, total_dist)
-        self.assertTrue(np.allclose(result, np.sqrt(0.1*2*(1-np.sqrt(3.1*3.1-0.1*0.1)/3.1))/(5), atol=eps))
-    """
-
-    def test_contains_2D(self):
-        walls = [
-            pra.wall_factory(c, [a], [s])
-            for c, a, s in zip(
-                wall_corners_2D_non_convex, absorptions_2D, scatterings_2D
-            )
-        ]
-        obstructing_walls = []
-        microphones = np.array([[0.5], [0.2]])
-
-        room = room_factory(walls, obstructing_walls, microphones)
-
-        self.assertTrue(room.contains(microphones[:, 0]))
-
-    def test_notcontains_2D(self):
-        walls = [
-            pra.wall_factory(c, [a], [s])
-            for c, a, s in zip(
-                wall_corners_2D_non_convex, absorptions_2D, scatterings_2D
-            )
-        ]
-        obstructing_walls = []
-        microphones = np.array([[1.0], [1.7]])
-
-        room = room_factory(walls, obstructing_walls, microphones)
-
-        self.assertTrue(not room.contains(microphones[:, 0]))
-
     def test_contains_3D(self):
         walls = [
             pra.wall_factory(c, [a], [s])
@@ -632,6 +336,46 @@ class TestRoomWalls(unittest.TestCase):
         room = room_factory(walls, obstructing_walls, microphones)
 
         self.assertTrue(not room.contains(microphones[:, 0]))
+
+    def test_scat_ray_blocked_3D(self):
+        # Hit on west wall (x=0, y=1.9, z=1.5); mic at (1.5, 1.2, 1.5) is across
+        # the central notch, so the scattered shadow ray is obstructed.
+        room, engine = _make_non_convex_3d_room([1.5, 1.2, 1.5])
+        west_wall = room.get_wall_by_name("4")  # edge (0, 2) -> (0, 0)
+        self.assertTrue(np.allclose(west_wall.corners[0, :], 0.0))
+
+        reached = engine.scat_ray(
+            [1_000_000.0], west_wall, [0.5, 0.0, 1.5], [0.0, 1.9, 1.5], 0.0
+        )
+        self.assertFalse(reached)
+        hist = engine.microphones[0].histograms[0].get_hist()
+        self.assertEqual(float(np.sum(hist)), 0.0)
+
+    def test_scat_ray_ok_3D(self):
+        # Hit on west wall (x=0, y=1.9, z=1.5); mic at (0.5, 0.2, 1.5) has clear
+        # line of sight inside the lower open section of the room.
+        room, engine = _make_non_convex_3d_room([0.5, 0.2, 1.5])
+        west_wall = room.get_wall_by_name("4")  # edge (0, 2) -> (0, 0)
+        self.assertTrue(np.allclose(west_wall.corners[0, :], 0.0))
+
+        reached = engine.scat_ray(
+            [1_000_000.0], west_wall, [1.8, 0.2, 1.5], [0.0, 1.9, 1.5], 0.0
+        )
+        self.assertTrue(reached)
+        hist = engine.microphones[0].histograms[0].get_hist()
+        self.assertGreater(float(np.sum(hist)), 0.0)
+
+    def test_scat_ray_wrong_side_3D(self):
+        # Previous hit and microphone on opposite sides of the reflecting wall
+        # must reject the scattered ray.
+        room, engine = _make_non_convex_3d_room([0.5, 0.2, 1.5])
+        west_wall = room.get_wall_by_name("4")
+        reached = engine.scat_ray(
+            [1_000_000.0], west_wall, [-1.0, 0.2, 1.5], [0.0, 1.9, 1.5], 0.0
+        )
+        self.assertFalse(reached)
+        hist = engine.microphones[0].histograms[0].get_hist()
+        self.assertEqual(float(np.sum(hist)), 0.0)
 
 
 if __name__ == "__main__":

@@ -152,7 +152,7 @@ void triangulate_polygon_2d(
 }
 
 std::tuple<MeshVertices, MeshFaces, Eigen::VectorXi> triangulate_walls(
-    const std::vector<Wall<3>> &walls) {
+    const std::vector<Wall> &walls) {
   Eigen::Index total_vertices = 0;
   Eigen::Index max_faces = 0;
   for (const auto &wall : walls) {

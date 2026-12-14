@@ -38,11 +38,10 @@ extern float libroom_eps;
 #define WALL_ISECT_VALID_BNDRY  2  // if the intersection is at boundary of polygon
 #define ENDPOINT_BOUNDARY       3  // if both the above are true
 
-template<size_t D>
 class Wall
 {
   private:
-    void init();  // common part of initialization for walls of any dimension
+    void init();  // common part of initialization
 
   public:
     enum Isect {  // The different cases for intersections
@@ -52,7 +51,7 @@ class Wall
       BNDRY = 2   // - The intersection is on the boundary of the wall
     };
 
-    static const int dim = D;
+    static const int dim = 3;
 
     // Wall properties container
     Eigen::ArrayXf absorption;  // the wall absorption coefficient for every freq. band
@@ -64,29 +63,29 @@ class Wall
     Eigen::ArrayXf energy_reflection;  // computed from absorption as (1 - a)
     
     // Wall geometry properties
-    Eigen::Matrix<float, D, 1>  normal;
-    Eigen::Matrix<float, D, Eigen::Dynamic> corners;
+    Eigen::Matrix<float, 3, 1>  normal;
+    Eigen::Matrix<float, 3, Eigen::Dynamic> corners;
 
-    /* for 3D wall, provide local basis for plane of wall */
-    Eigen::Matrix<float, D, 1> origin;
-    Eigen::Matrix<float, D, 2> basis;
+    /* local 2D basis for the plane of the wall */
+    Eigen::Matrix<float, 3, 1> origin;
+    Eigen::Matrix<float, 3, 2> basis;
     Eigen::Matrix<float, 2, Eigen::Dynamic> flat_corners;
 
     // Constructor
     Wall(
-        const Eigen::Matrix<float, D, Eigen::Dynamic> &_corners,
+        const Eigen::Matrix<float, 3, Eigen::Dynamic> &_corners,
         const Eigen::ArrayXf &_absorption,
         const Eigen::ArrayXf &_scatter,
         const std::string &_name
         );
     Wall(
-        const Eigen::Matrix<float, D, Eigen::Dynamic> &_corners,
+        const Eigen::Matrix<float, 3, Eigen::Dynamic> &_corners,
         const Eigen::ArrayXf &_absorption,
         const Eigen::ArrayXf &_scatter
         ) : Wall(_corners, _absorption, _scatter, "") {}
 
     // Copy constructor
-    Wall(const Wall<D> &w) :
+    Wall(const Wall &w) :
       absorption(w.absorption), scatter(w.scatter), average_scatter(w.average_scatter),
       does_scatter(w.does_scatter), name(w.name), transmission(w.transmission),
       energy_reflection(w.energy_reflection), normal(w.normal), corners(w.corners),
@@ -113,36 +112,36 @@ class Wall
 
     float area() const;  // compute the area of the wall
     int intersection(  // compute the intersection of line segment (p1 <-> p2) with wall
-        const Vectorf<D> &p1,
-        const Vectorf<D> &p2,
-        Eigen::Ref<Vectorf<D>> intersection
+        const Vectorf<3> &p1,
+        const Vectorf<3> &p2,
+        Eigen::Ref<Vectorf<3>> intersection
         ) const;
 
     int intersects(
-        const Vectorf<D> &p1,
-        const Vectorf<D> &p2
+        const Vectorf<3> &p1,
+        const Vectorf<3> &p2
         ) const;
 
     int reflect(
-        const Vectorf<D> &p,
-        Eigen::Ref<Vectorf<D>> p_reflected
+        const Vectorf<3> &p,
+        Eigen::Ref<Vectorf<3>> p_reflected
         ) const;
-    int side(const Vectorf<D> &p) const;
+    int side(const Vectorf<3> &p) const;
     bool same_as(const Wall & that) const;
 
-    Vectorf<D> normal_reflect(
-        const Vectorf<D> &start,
-        const Vectorf<D> &hit_point,
+    Vectorf<3> normal_reflect(
+        const Vectorf<3> &start,
+        const Vectorf<3> &hit_point,
         float length) const;
 
-    Vectorf<D> normal_reflect(const Vectorf<D> &incident) const;
+    Vectorf<3> normal_reflect(const Vectorf<3> &incident) const;
 
     float cosine_angle(   // cosine angle with respect to surface normal
-        const Vectorf<D> &p
+        const Vectorf<3> &p
         ) const;
 
-    Vectorf<D> sample_lambertian_reflection() const;
-    Vectorf<D> sample_lambertian_reflection(std::mt19937_64 &engine) const;
+    Vectorf<3> sample_lambertian_reflection() const;
+    Vectorf<3> sample_lambertian_reflection(std::mt19937_64 &engine) const;
 }; 
 
 #include "wall.cpp"

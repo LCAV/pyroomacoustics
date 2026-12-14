@@ -3,14 +3,15 @@ import pytest
 
 import pyroomacoustics as pra
 
-room = pra.ShoeBox([4, 6], fs=16000, max_order=1)
+room = pra.ShoeBox([4, 6, 3], fs=16000, max_order=1)
 
 # add sources in the room
-room.add_source([2, 1.5])  # nice source
-room.add_source([2, 4.5])  # interferer
+room.add_source([2, 1.5, 1.5])  # nice source
+room.add_source([2, 4.5, 1.5])  # interferer
 
 # add a circular beamforming array
 shape = pra.circular_2D_array([2.5, 3], 8, 0.0, 0.15)
+shape = np.vstack((shape, np.full((1, shape.shape[1]), 1.5)))
 bf = pra.Beamformer(shape, room.fs, Lg=128)
 room.add_microphone_array(bf)
 
@@ -43,8 +44,9 @@ def test_far_field_steering(attn):
 
 
 def test_far_field_source_at_center():
+    array = pra.Beamformer(pra.circular_2D_array([2.5, 3], 8, 0.0, 0.15), 16000)
     with pytest.raises(ValueError, match="array center"):
-        bf.steering_vector_2D_from_point(750, bf.center, ff=True)
+        array.steering_vector_2D_from_point(750, array.center, ff=True)
 
 
 def test_rake_max_udr_filters():
