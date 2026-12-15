@@ -471,9 +471,9 @@ follows.
     # Globally seed pyroomacoustics.
     pra.random.seed(42)
 
-Note that when wall scattering is enabled in ray tracing, determinism holds for
-a fixed seed and a fixed ``num_threads`` setting (changing ``num_threads``
-changes the per-worker RNG streams).
+Ray tracing uses dynamic deterministic chunked seeding and chunk-ordered
+histogram reduction, so results for a fixed seed are bit-for-bit reproducible
+even when ``num_threads`` changes.
 
 
 Wall Materials

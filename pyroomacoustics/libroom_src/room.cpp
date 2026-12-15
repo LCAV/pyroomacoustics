@@ -848,7 +848,7 @@ std::tuple<Vectorf<3>, int, float> Room::next_wall_hit(
 bool Room::scat_ray(const Eigen::ArrayXf &transmitted, const Wall &wall,
                     const Vectorf<3> &prev_last_hit,
                     const Vectorf<3> &hit_point, float travel_dist) {
-  RayScratch scratch(n_bands);
+  detail::RayScratch scratch(n_bands);
   return scat_ray_impl(transmitted, wall, prev_last_hit, hit_point, travel_dist,
                        nullptr, scratch);
 }
@@ -856,7 +856,8 @@ bool Room::scat_ray(const Eigen::ArrayXf &transmitted, const Wall &wall,
 bool Room::scat_ray_impl(const Eigen::ArrayXf &transmitted, const Wall &wall,
                          const Vectorf<3> &prev_last_hit,
                          const Vectorf<3> &hit_point, float travel_dist,
-                         MicHistograms *local_hists, RayScratch &scratch) {
+                         detail::ChunkHitBuffer *chunk_buf,
+                         detail::RayScratch &scratch) {
   /*
     Traces a one-hop scattered ray from the last wall hit to each microphone.
     In case the scattering ray can indeed reach the microphone (no wall in
@@ -930,9 +931,11 @@ bool Room::scat_ray_impl(const Eigen::ArrayXf &transmitted, const Wall &wall,
           1.0 - std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, r_sq));
       const float inv_norm = static_cast<float>(1.0 / (r_sq * p_hit));
       scratch.energy = scratch.scat_trans * inv_norm;
-      if (local_hists != nullptr) {
-        microphones[k].log_histogram_to(travel_dist_at_mic, scratch.energy,
-                                        hit_point, (*local_hists)[k]);
+      if (chunk_buf != nullptr) {
+        const size_t dist_bin_index = static_cast<size_t>(
+            travel_dist_at_mic / microphones[k].hist_resolution);
+        const int dir_index = microphones[k].get_dir_bin(hit_point);
+        chunk_buf->push(k, dir_index, dist_bin_index, scratch.energy);
       } else {
         microphones[k].log_histogram(travel_dist_at_mic, scratch.energy,
                                      hit_point);
@@ -947,7 +950,7 @@ bool Room::scat_ray_impl(const Eigen::ArrayXf &transmitted, const Wall &wall,
 
 void Room::simul_ray(float phi, float theta, const Vectorf<3> &source_pos,
                      const Eigen::ArrayXf &energy_0) {
-  RayScratch scratch(n_bands);
+  detail::RayScratch scratch(n_bands);
   simul_ray_angles_impl(phi, theta, source_pos, energy_0, rng::get_engine(),
                         nullptr, scratch);
 }
@@ -956,18 +959,18 @@ void Room::simul_ray_angles_impl(float phi, float theta,
                                  const Vectorf<3> &source_pos,
                                  const Eigen::ArrayXf &energy_0,
                                  std::mt19937_64 &rng_engine,
-                                 MicHistograms *local_hists,
-                                 RayScratch &scratch) {
+                                 detail::ChunkHitBuffer *chunk_buf,
+                                 detail::RayScratch &scratch) {
   // the direction of the ray (unit vector)
   Vectorf<3> dir(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
 
-  simul_ray_impl(dir, source_pos, energy_0, rng_engine, local_hists, scratch);
+  simul_ray_impl(dir, source_pos, energy_0, rng_engine, chunk_buf, scratch);
 }
 
 void Room::simul_ray(const Vectorf<3> &ray_direction,
                      const Vectorf<3> &source_pos,
                      const Eigen::ArrayXf &energy_0) {
-  RayScratch scratch(n_bands);
+  detail::RayScratch scratch(n_bands);
   simul_ray_impl(ray_direction, source_pos, energy_0, rng::get_engine(),
                  nullptr, scratch);
 }
@@ -976,7 +979,8 @@ void Room::simul_ray_impl(const Vectorf<3> &ray_direction,
                           const Vectorf<3> &source_pos,
                           const Eigen::ArrayXf &energy_0,
                           std::mt19937_64 &rng_engine,
-                          MicHistograms *local_hists, RayScratch &scratch) {
+                          detail::ChunkHitBuffer *chunk_buf,
+                          detail::RayScratch &scratch) {
   /*This function simulates one ray and fills the output vectors of
    every microphone with all the entries produced by this ray
    (any specular or scattered ray reaching a microphone) */
@@ -1056,9 +1060,11 @@ void Room::simul_ray_impl(const Vectorf<3> &ray_direction,
           scratch.energy =
               scratch.transmitted * static_cast<float>(1.0 / (r_sq * p_hit));
 
-          if (local_hists != nullptr) {
-            microphones[k].log_histogram_to(travel_dist_at_mic, scratch.energy,
-                                            start, (*local_hists)[k]);
+          if (chunk_buf != nullptr) {
+            const size_t dist_bin_index = static_cast<size_t>(
+                travel_dist_at_mic / microphones[k].hist_resolution);
+            const int dir_index = microphones[k].get_dir_bin(start);
+            chunk_buf->push(k, dir_index, dist_bin_index, scratch.energy);
           } else {
             microphones[k].log_histogram(travel_dist_at_mic, scratch.energy,
                                          start);
@@ -1074,7 +1080,7 @@ void Room::simul_ray_impl(const Vectorf<3> &ray_direction,
     // Let's shoot the scattered ray induced by the rebound on the wall
     if (wall.does_scatter) {
       scat_ray_impl(scratch.transmitted, wall, start, hit_point, travel_dist,
-                    local_hists, scratch);
+                    chunk_buf, scratch);
     }
 
     // Check if we reach the thresholds for this ray
@@ -1104,95 +1110,18 @@ void Room::run_parallel_rays(size_t n_rays, size_t num_threads,
                              TraceRayFn &&trace_ray) {
   if (n_rays == 0) return;
 
-  const size_t n_workers =
-      std::max<size_t>(1, std::min(num_threads, n_rays));
+  // Draw a single deterministic base seed from the package-wide RNG so results
+  // are bit-for-bit identical across any `num_threads`.
+  const std::uint64_t base_seed = rng::get_engine()();
 
-  // Single-threaded fast path (avoids thread launch and histogram merge).
-  if (n_workers == 1 || n_rays < 64) {
-    auto &engine = rng::get_engine();
-    RayScratch scratch(n_bands);
-    for (size_t r = 0; r < n_rays; ++r) {
-      trace_ray(r, engine, nullptr, scratch);
-    }
-    return;
-  }
-
-  // Draw deterministic per-worker seeds from the package-wide RNG.
-  std::vector<std::uint64_t> seeds(n_workers);
-  auto &global_engine = rng::get_engine();
-  for (size_t t = 0; t < n_workers; ++t) {
-    seeds[t] = global_engine();
-  }
-
-  // Allocate per-worker local histograms [worker][mic][dir] for lock-free logging.
-  // Pre-allocate columns for omni mics (n_dirs == 1) and lazily allocate (0 cols)
-  // for directional mics so large grids (e.g. SOFA) only allocate hit directions.
-  const size_t n_mics = microphones.size();
-  std::vector<MicHistograms> thread_hists(n_workers);
-  for (size_t t = 0; t < n_workers; ++t) {
-    thread_hists[t].resize(n_mics);
-    for (size_t m = 0; m < n_mics; ++m) {
-      const size_t n_dirs = microphones[m].histograms.size();
-      const int init_cols =
-          (n_dirs == 1)
-              ? static_cast<int>(microphones[m].histograms[0].num_cols())
-              : 0;
-      thread_hists[t][m].reserve(n_dirs);
-      for (size_t d = 0; d < n_dirs; ++d) {
-        thread_hists[t][m].emplace_back(static_cast<int>(n_bands), init_cols);
-      }
-    }
-  }
-
-  std::exception_ptr first_exc = nullptr;
-  std::mutex exc_mutex;
-
-  // Interleaved (strided) ray assignment gives uniform load balance and
-  // deterministic per-worker ray order.
-  auto worker = [&](size_t t) {
-    try {
-      std::mt19937_64 local_rng(seeds[t]);
-      MicHistograms *local_hists = &thread_hists[t];
-      RayScratch scratch(n_bands);
-      for (size_t r = t; r < n_rays; r += n_workers) {
-        trace_ray(r, local_rng, local_hists, scratch);
-      }
-    } catch (...) {
-      std::lock_guard<std::mutex> lock(exc_mutex);
-      if (!first_exc) first_exc = std::current_exception();
-    }
-  };
-
-  struct ThreadJoinGuard {
-    std::vector<std::thread> &threads;
-    ~ThreadJoinGuard() {
-      for (auto &th : threads) {
-        if (th.joinable()) th.join();
-      }
-    }
-  };
-
-  std::vector<std::thread> threads;
-  threads.reserve(n_workers - 1);
-  {
-    ThreadJoinGuard join_guard{threads};
-    for (size_t t = 1; t < n_workers; ++t) {
-      threads.emplace_back(worker, t);
-    }
-    worker(0);
-  }
-
-  if (first_exc) std::rethrow_exception(first_exc);
-
-  // Merge worker histograms in deterministic order.
-  for (size_t t = 0; t < n_workers; ++t) {
-    for (size_t m = 0; m < n_mics; ++m) {
-      const size_t n_dirs = microphones[m].histograms.size();
-      for (size_t d = 0; d < n_dirs; ++d) {
-        microphones[m].histograms[d].merge(thread_hists[t][m][d]);
-      }
-    }
-  }
+  detail::run_parallel_ray_chunks(
+      n_rays, num_threads, base_seed, static_cast<size_t>(n_bands),
+      std::forward<TraceRayFn>(trace_ray),
+      [&](std::uint32_t mic, std::uint32_t dir, size_t col, const float *val,
+          Eigen::Index nb) {
+        microphones[mic].histograms[dir].log_col_raw(
+            static_cast<Eigen::Index>(col), val, nb);
+      });
 }
 
 void Room::ray_tracing(const Eigen::Matrix<float, 2, Eigen::Dynamic> &angles,
@@ -1205,12 +1134,12 @@ void Room::ray_tracing(const Eigen::Matrix<float, 2, Eigen::Dynamic> &angles,
 
   run_parallel_rays(
       n_rays, num_threads,
-      [&](size_t k, std::mt19937_64 &engine, MicHistograms *local_hists,
-          RayScratch &scratch) {
+      [&](size_t k, std::mt19937_64 &engine, detail::ChunkHitBuffer *chunk_buf,
+          detail::RayScratch &scratch) {
         float phi = angles.coeff(0, k);
         float theta = angles.coeff(1, k);
         simul_ray_angles_impl(phi, theta, source_pos, energy_0, engine,
-                              local_hists, scratch);
+                              chunk_buf, scratch);
       });
 }
 
@@ -1222,6 +1151,10 @@ void Room::ray_tracing(
     throw std::runtime_error(
         "Error: The same number of rays and energies is expected.");
   }
+  if (static_cast<size_t>(energies.cols()) != n_bands) {
+    throw std::runtime_error(
+        "Error: The number of energy bands must match the room's n_bands.");
+  }
 
   const size_t n_rays = static_cast<size_t>(unit_vectors.rows());
   if (n_rays == 0) return;
@@ -1230,11 +1163,11 @@ void Room::ray_tracing(
 
   run_parallel_rays(
       n_rays, num_threads,
-      [&](size_t r, std::mt19937_64 &engine, MicHistograms *local_hists,
-          RayScratch &scratch) {
+      [&](size_t r, std::mt19937_64 &engine, detail::ChunkHitBuffer *chunk_buf,
+          detail::RayScratch &scratch) {
         const Vectorf<3> dir = unit_vectors.row(r);
         scratch.ray_energy = energy_0 * energies.row(r).transpose().array();
-        simul_ray_impl(dir, source_pos, scratch.ray_energy, engine, local_hists,
+        simul_ray_impl(dir, source_pos, scratch.ray_energy, engine, chunk_buf,
                        scratch);
       });
 }
@@ -1249,15 +1182,15 @@ void Room::ray_tracing(size_t nb_phis, size_t nb_thetas,
 
   run_parallel_rays(
       total_rays, num_threads,
-      [&](size_t r, std::mt19937_64 &engine, MicHistograms *local_hists,
-          RayScratch &scratch) {
+      [&](size_t r, std::mt19937_64 &engine, detail::ChunkHitBuffer *chunk_buf,
+          detail::RayScratch &scratch) {
         size_t i = r / nb_thetas;
         size_t j = r % nb_thetas;
         float phi = constants::TWO_PI * static_cast<float>(i) / nb_phis;
         float theta =
             std::acos(2.f * (static_cast<float>(j) / nb_thetas) - 1.f);
         simul_ray_angles_impl(phi, theta, source_pos, energy_0, engine,
-                              local_hists, scratch);
+                              chunk_buf, scratch);
       });
 }
 
@@ -1273,13 +1206,13 @@ void Room::ray_tracing(size_t n_rays, const Vectorf<3> &source_pos,
 
   run_parallel_rays(
       n_rays, num_threads,
-      [&](size_t i, std::mt19937_64 &engine, MicHistograms *local_hists,
-          RayScratch &scratch) {
+      [&](size_t i, std::mt19937_64 &engine, detail::ChunkHitBuffer *chunk_buf,
+          detail::RayScratch &scratch) {
         const float z = (i * offset - 1.f) + offset * 0.5f;
         const float rho = std::sqrt(std::max(0.f, 1.f - z * z));
         const float phi = i * increment;
         const Vectorf<3> dir(std::cos(phi) * rho, std::sin(phi) * rho, z);
-        simul_ray_impl(dir, source_pos, energy_0, engine, local_hists, scratch);
+        simul_ray_impl(dir, source_pos, energy_0, engine, chunk_buf, scratch);
       });
 }
 

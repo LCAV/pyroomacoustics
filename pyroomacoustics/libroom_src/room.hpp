@@ -31,13 +31,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <ctime>
-#include <exception>
 #include <limits>
-#include <mutex>
 #include <random>
 #include <stack>
 #include <stdexcept>
-#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -62,6 +59,7 @@
 #include "common.hpp"
 #include "geometry_utils.hpp"
 #include "microphone.hpp"
+#include "parallel_rt.hpp"
 #include "wall.hpp"
 
 // Self-contained 4-wide SIMD flat-array BVH for 3D triangulated room meshes.
@@ -351,41 +349,29 @@ class Room
         const Vectorf<3> &start, const Vectorf<3> &unit_dir) const;
 
     // Thread-safe ray tracing internals
-    using MicHistograms = std::vector<std::vector<Histogram2D>>;
-    struct RayScratch {
-      Eigen::ArrayXf ray_energy;
-      Eigen::ArrayXf transmitted;
-      Eigen::ArrayXf energy;
-      Eigen::ArrayXf scat_trans;
-      explicit RayScratch(size_t n_bands)
-          : ray_energy(n_bands),
-            transmitted(n_bands),
-            energy(n_bands),
-            scat_trans(n_bands) {}
-    };
     bool scat_ray_impl(
         const Eigen::ArrayXf &transmitted,
         const Wall &wall,
         const Vectorf<3> &prev_last_hit,
         const Vectorf<3> &hit_point,
         float travel_dist,
-        MicHistograms *local_hists,
-        RayScratch &scratch);
+        detail::ChunkHitBuffer *chunk_buf,
+        detail::RayScratch &scratch);
     void simul_ray_impl(
         const Vectorf<3> &ray_direction,
         const Vectorf<3> &source_pos,
         const Eigen::ArrayXf &energy_0,
         std::mt19937_64 &rng_engine,
-        MicHistograms *local_hists,
-        RayScratch &scratch);
+        detail::ChunkHitBuffer *chunk_buf,
+        detail::RayScratch &scratch);
     void simul_ray_angles_impl(
         float phi,
         float theta,
         const Vectorf<3> &source_pos,
         const Eigen::ArrayXf &energy_0,
         std::mt19937_64 &rng_engine,
-        MicHistograms *local_hists,
-        RayScratch &scratch);
+        detail::ChunkHitBuffer *chunk_buf,
+        detail::RayScratch &scratch);
     template <typename TraceRayFn>
     void run_parallel_rays(size_t n_rays, size_t num_threads,
                            TraceRayFn &&trace_ray);

@@ -33,40 +33,20 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <nanoflann.hpp>
 #include <random>
 #include <stdexcept>
-#include <thread>
 #include <tuple>
 #include <vector>
 
 #include "common.hpp"
 #include "constants.hpp"
 #include "geometry_utils.hpp"
+#include "parallel_rt.hpp"
 #include "room.hpp"
 #include "wall.hpp"
-
-namespace detail {
-
-/*
- * SplitMix64 integer mixer (Steele, Lea, and Flood, 2014).
- * Scrambles a (seed, chunk_index) combination with full bit avalanche to
- * produce independent, well-distributed 64-bit seeds for per-chunk
- * std::mt19937_64 instances in run_parallel_rays (avoiding correlated outputs
- * from sequential integer seeds).
- */
-inline std::uint64_t splitmix64(std::uint64_t x) {
-  x += 0x9e3779b97f4a7c15ULL;
-  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-  return x ^ (x >> 31);
-}
-
-}  // namespace detail
 
 using RowMatrixX3f = Eigen::Matrix<float, Eigen::Dynamic, 3, Eigen::RowMajor>;
 using RowMatrixXf =
@@ -442,8 +422,8 @@ class Geometry {
 
     return run_parallel_rays(
         mics, n_rays, params, num_threads, seed,
-        [&](size_t r, std::mt19937_64 &engine, MicHistograms &local_hists,
-            RayScratch &scratch) {
+        [&](size_t r, std::mt19937_64 &engine, MicHistograms &hists,
+            detail::ChunkHitBuffer *chunk_buf, detail::RayScratch &scratch) {
           const Vectorf<3> dir = unit_vectors.row(r);
           if (broadcast_e) {
             scratch.ray_energy.setConstant(energy_0 * energies(r, 0));
@@ -451,7 +431,7 @@ class Geometry {
             scratch.ray_energy = energy_0 * energies.row(r).transpose().array();
           }
           simul_ray_impl(dir, source_pos, scratch.ray_energy, mics, params,
-                         engine, local_hists, scratch);
+                         engine, hists, chunk_buf, scratch);
         });
   }
 
@@ -477,15 +457,15 @@ class Geometry {
 
     return run_parallel_rays(
         mics, n_rays, params, num_threads, seed,
-        [&](size_t i, std::mt19937_64 &engine, MicHistograms &local_hists,
-            RayScratch &scratch) {
+        [&](size_t i, std::mt19937_64 &engine, MicHistograms &hists,
+            detail::ChunkHitBuffer *chunk_buf, detail::RayScratch &scratch) {
           const float z =
               (static_cast<float>(i) * offset - 1.f) + offset * 0.5f;
           const float rho = std::sqrt(std::max(0.f, 1.f - z * z));
           const float phi = static_cast<float>(i) * increment;
           const Vectorf<3> dir(std::cos(phi) * rho, std::sin(phi) * rho, z);
-          simul_ray_impl(dir, source_pos, energy_0, mics, params, engine,
-                         local_hists, scratch);
+          simul_ray_impl(dir, source_pos, energy_0, mics, params, engine, hists,
+                         chunk_buf, scratch);
         });
   }
 
@@ -503,18 +483,6 @@ class Geometry {
   MeshBVH mesh_bvh_;
 
   using MicHistograms = std::vector<std::vector<Histogram2D>>;
-
-  struct RayScratch {
-    Eigen::ArrayXf ray_energy;
-    Eigen::ArrayXf transmitted;
-    Eigen::ArrayXf energy;
-    Eigen::ArrayXf scat_trans;
-    explicit RayScratch(size_t n_bands)
-        : ray_energy(n_bands),
-          transmitted(n_bands),
-          energy(n_bands),
-          scat_trans(n_bands) {}
-  };
 
   void make_shoebox_walls(
       const Vectorf<3> &rs,
@@ -925,21 +893,27 @@ class Geometry {
 
   // ---- Stateless Ray Tracing internals ----
 
-  static void log_to_hist(const MicSpec3D &mic, float hist_resolution,
-                          float distance, const Eigen::ArrayXf &energy,
-                          const Vectorf<3> &origin,
-                          std::vector<Histogram2D> &target_hists) {
-    const auto dist_bin_index =
-        static_cast<Eigen::Index>(static_cast<size_t>(distance / hist_resolution));
+  static void log_to_hist(size_t mic_idx, const MicSpec3D &mic,
+                          float hist_resolution, float distance,
+                          const Eigen::ArrayXf &energy, const Vectorf<3> &origin,
+                          MicHistograms &hists,
+                          detail::ChunkHitBuffer *chunk_buf) {
+    const size_t dist_bin_index = static_cast<size_t>(distance / hist_resolution);
     const int dir_index = mic.get_dir_bin(origin);
-    target_hists[dir_index].log_col(dist_bin_index, energy);
+    if (chunk_buf != nullptr) {
+      chunk_buf->push(mic_idx, dir_index, dist_bin_index, energy);
+    } else {
+      hists[mic_idx][dir_index].log_col(
+          static_cast<Eigen::Index>(dist_bin_index), energy);
+    }
   }
 
   bool scat_ray_impl(const Eigen::ArrayXf &transmitted, const Wall &wall,
                      const Vectorf<3> &prev_last_hit,
                      const Vectorf<3> &hit_point, float travel_dist,
                      const std::vector<MicSpec3D> &mics, const RTParams &params,
-                     MicHistograms &local_hists, RayScratch &scratch) const {
+                     MicHistograms &hists, detail::ChunkHitBuffer *chunk_buf,
+                     detail::RayScratch &scratch) const {
     const float distance_thres = params.time_thres * params.sound_speed;
     const float hist_resolution = params.hist_bin_size * params.sound_speed;
     const double mic_radius_sq =
@@ -986,8 +960,8 @@ class Geometry {
             1.0 - std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, r_sq));
         const float inv_norm = static_cast<float>(1.0 / (r_sq * p_hit));
         scratch.energy = scratch.scat_trans * inv_norm;
-        log_to_hist(mics[k], hist_resolution, travel_dist_at_mic,
-                    scratch.energy, hit_point, local_hists[k]);
+        log_to_hist(k, mics[k], hist_resolution, travel_dist_at_mic,
+                    scratch.energy, hit_point, hists, chunk_buf);
       } else {
         ret = false;
       }
@@ -1001,7 +975,8 @@ class Geometry {
                       const Eigen::ArrayXf &energy_0,
                       const std::vector<MicSpec3D> &mics,
                       const RTParams &params, std::mt19937_64 &rng_engine,
-                      MicHistograms &local_hists, RayScratch &scratch) const {
+                      MicHistograms &hists, detail::ChunkHitBuffer *chunk_buf,
+                      detail::RayScratch &scratch) const {
     Vectorf<3> start = source_pos;
     Vectorf<3> dir = ray_direction;
     int next_wall_index = 0;
@@ -1063,8 +1038,8 @@ class Geometry {
             scratch.energy =
                 scratch.transmitted * static_cast<float>(1.0 / (r_sq * p_hit));
 
-            log_to_hist(mics[k], hist_resolution, travel_dist_at_mic,
-                        scratch.energy, start, local_hists[k]);
+            log_to_hist(k, mics[k], hist_resolution, travel_dist_at_mic,
+                        scratch.energy, start, hists, chunk_buf);
           }
         }
       }
@@ -1074,7 +1049,7 @@ class Geometry {
 
       if (wall.does_scatter) {
         scat_ray_impl(scratch.transmitted, wall, start, hit_point, travel_dist,
-                      mics, params, local_hists, scratch);
+                      mics, params, hists, chunk_buf, scratch);
       }
 
       if (travel_dist > distance_thres ||
@@ -1166,92 +1141,23 @@ class Geometry {
       return res;
     };
 
+    MicHistograms hists = make_hists();
     if (n_rays == 0 || n_mics == 0) {
-      return pack_result(make_hists());
-    }
-
-    // Deterministic chunked seeding: chunk c always uses the same PRNG seed
-    // regardless of thread count, so trajectories are independent of
-    // num_threads and bit-for-bit reproducible for any fixed (seed, num_threads).
-    constexpr size_t kChunkSize = 64;
-    const size_t n_chunks = (n_rays + kChunkSize - 1) / kChunkSize;
-    const size_t n_workers =
-        std::max<size_t>(1, std::min({num_threads, n_chunks}));
-
-    if (n_workers == 1) {
-      MicHistograms hists = make_hists();
-      RayScratch scratch(n_bands_);
-      for (size_t c = 0; c < n_chunks; ++c) {
-        std::mt19937_64 chunk_rng(detail::splitmix64(
-            seed ^ (static_cast<std::uint64_t>(c) * 0x9e3779b97f4a7c15ULL)));
-        const size_t r0 = c * kChunkSize;
-        const size_t r1 = std::min(r0 + kChunkSize, n_rays);
-        for (size_t r = r0; r < r1; ++r) {
-          trace_ray(r, chunk_rng, hists, scratch);
-        }
-      }
       return pack_result(hists);
     }
 
-    std::vector<MicHistograms> thread_hists(n_workers);
-    for (size_t t = 0; t < n_workers; ++t) {
-      thread_hists[t] = make_hists();
-    }
+    detail::run_parallel_ray_chunks(
+        n_rays, num_threads, seed, n_bands_,
+        [&](size_t r, std::mt19937_64 &chunk_rng,
+            detail::ChunkHitBuffer *chunk_buf, detail::RayScratch &scratch) {
+          trace_ray(r, chunk_rng, hists, chunk_buf, scratch);
+        },
+        [&](std::uint32_t mic, std::uint32_t dir, size_t col, const float *val,
+            Eigen::Index nb) {
+          hists[mic][dir].log_col_raw(static_cast<Eigen::Index>(col), val, nb);
+        });
 
-    std::exception_ptr first_exc = nullptr;
-    std::mutex exc_mutex;
-
-    auto worker = [&](size_t t) {
-      try {
-        MicHistograms &local_hists = thread_hists[t];
-        RayScratch scratch(n_bands_);
-        for (size_t c = t; c < n_chunks; c += n_workers) {
-          std::mt19937_64 chunk_rng(detail::splitmix64(
-              seed ^ (static_cast<std::uint64_t>(c) * 0x9e3779b97f4a7c15ULL)));
-          const size_t r0 = c * kChunkSize;
-          const size_t r1 = std::min(r0 + kChunkSize, n_rays);
-          for (size_t r = r0; r < r1; ++r) {
-            trace_ray(r, chunk_rng, local_hists, scratch);
-          }
-        }
-      } catch (...) {
-        std::lock_guard<std::mutex> lock(exc_mutex);
-        if (!first_exc) first_exc = std::current_exception();
-      }
-    };
-
-    struct ThreadJoinGuard {
-      std::vector<std::thread> &threads;
-      ~ThreadJoinGuard() {
-        for (auto &th : threads) {
-          if (th.joinable()) th.join();
-        }
-      }
-    };
-
-    std::vector<std::thread> threads;
-    threads.reserve(n_workers - 1);
-    {
-      ThreadJoinGuard join_guard{threads};
-      for (size_t t = 1; t < n_workers; ++t) {
-        threads.emplace_back(worker, t);
-      }
-      worker(0);
-    }
-
-    if (first_exc) std::rethrow_exception(first_exc);
-
-    // Merge worker histograms into thread_hists[0] in deterministic order.
-    for (size_t t = 1; t < n_workers; ++t) {
-      for (size_t m = 0; m < n_mics; ++m) {
-        const size_t n_dirs = static_cast<size_t>(mics[m].n_dirs);
-        for (size_t d = 0; d < n_dirs; ++d) {
-          thread_hists[0][m][d].merge(thread_hists[t][m][d]);
-        }
-      }
-    }
-
-    return pack_result(thread_hists[0]);
+    return pack_result(hists);
   }
 };
 
