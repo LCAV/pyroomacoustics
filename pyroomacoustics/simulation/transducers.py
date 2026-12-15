@@ -46,12 +46,30 @@ def _validate_position_3d(position, label: str) -> np.ndarray:
     return out
 
 
-def _validate_directivity(directivity, label: str) -> None:
-    if directivity is not None and not isinstance(directivity, Directivity):
-        raise TypeError(
-            f"{label}.directivity must be a Directivity instance or None "
-            f"(got {type(directivity).__name__})."
-        )
+DirectivityInput = Union[None, Directivity, Sequence[Optional[Directivity]]]
+
+
+def _normalize_directivity(directivity, label: str):
+    if directivity is None or isinstance(directivity, Directivity):
+        return directivity
+    if isinstance(directivity, Sequence) and not isinstance(
+        directivity, (str, bytes, bytearray, memoryview)
+    ):
+        if len(directivity) == 0:
+            raise ValueError(f"{label}.directivity sequence cannot be empty.")
+        items = []
+        for idx, d in enumerate(directivity):
+            if d is not None and not isinstance(d, Directivity):
+                raise TypeError(
+                    f"{label}.directivity[{idx}] must be a Directivity instance or None "
+                    f"(got {type(d).__name__})."
+                )
+            items.append(d)
+        return tuple(items)
+    raise TypeError(
+        f"{label}.directivity must be a Directivity instance, a sequence of "
+        f"Directivity/None, or None (got {type(directivity).__name__})."
+    )
 
 
 @dataclass(frozen=True)
@@ -66,20 +84,36 @@ class Source:
     ----------
     position : array_like, shape (3,)
         3D Cartesian coordinates ``[x, y, z]`` in meters.
-    directivity : Directivity, optional
-        Source directivity pattern (``None`` for omnidirectional).
+    directivity : Directivity, sequence of Directivity or None, optional
+        Source directivity pattern (``None`` for omnidirectional). Passing a
+        non-empty sequence defines a multi-channel co-located source (e.g.,
+        multi-orientation or multi-way source); each entry becomes one channel
+        along the source axis of :py:class:`RIRResult`.
     name : str, optional
         Optional human-readable label.
     """
 
     position: np.ndarray
-    directivity: Optional[Directivity] = None
+    directivity: DirectivityInput = None
     name: Optional[str] = None
 
     def __post_init__(self):
         pos = _validate_position_3d(self.position, "Source")
-        _validate_directivity(self.directivity, "Source")
+        norm_dir = _normalize_directivity(self.directivity, "Source")
         object.__setattr__(self, "position", pos)
+        object.__setattr__(self, "directivity", norm_dir)
+
+    @property
+    def n_channels(self) -> int:
+        """Number of co-located directional channels for this source."""
+        return len(self.directivity) if isinstance(self.directivity, tuple) else 1
+
+    @property
+    def directivities(self) -> Tuple[Optional[Directivity], ...]:
+        """Per-channel directivities as a tuple of length ``n_channels``."""
+        if isinstance(self.directivity, tuple):
+            return self.directivity
+        return (self.directivity,)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Source):
@@ -103,20 +137,37 @@ class Microphone:
     ----------
     position : array_like, shape (3,)
         3D Cartesian coordinates ``[x, y, z]`` in meters.
-    directivity : Directivity, optional
-        Microphone directivity pattern (``None`` for omnidirectional).
+    directivity : Directivity, sequence of Directivity or None, optional
+        Microphone directivity pattern (``None`` for omnidirectional). Passing
+        a non-empty sequence defines a multi-channel co-located receiver (e.g.,
+        a binaural HRTF pair ``[dir_left, dir_right]``, coincident stereo pair,
+        or FOA/HOA capsule ``[None, fig8_x, fig8_y, fig8_z]``); each entry
+        becomes one channel along the microphone axis of :py:class:`RIRResult`.
     name : str, optional
         Optional human-readable label.
     """
 
     position: np.ndarray
-    directivity: Optional[Directivity] = None
+    directivity: DirectivityInput = None
     name: Optional[str] = None
 
     def __post_init__(self):
         pos = _validate_position_3d(self.position, "Microphone")
-        _validate_directivity(self.directivity, "Microphone")
+        norm_dir = _normalize_directivity(self.directivity, "Microphone")
         object.__setattr__(self, "position", pos)
+        object.__setattr__(self, "directivity", norm_dir)
+
+    @property
+    def n_channels(self) -> int:
+        """Number of co-located directional channels for this microphone."""
+        return len(self.directivity) if isinstance(self.directivity, tuple) else 1
+
+    @property
+    def directivities(self) -> Tuple[Optional[Directivity], ...]:
+        """Per-channel directivities as a tuple of length ``n_channels``."""
+        if isinstance(self.directivity, tuple):
+            return self.directivity
+        return (self.directivity,)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Microphone):

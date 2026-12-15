@@ -117,6 +117,7 @@ def plot_scene(
                 ys = np.append(corners[:, 1], corners[0, 1])
                 ax.plot(xs, ys, color="k", linewidth=0.8, alpha=0.7)
 
+        src_ch_offset = 0
         for i, src in enumerate(src_tuple):
             ax.scatter(
                 src.position[0],
@@ -130,9 +131,9 @@ def plot_scene(
                 img_order > 0
                 and result is not None
                 and result.ism_paths is not None
-                and i < len(result.ism_paths)
+                and src_ch_offset < len(result.ism_paths)
             ):
-                paths = result.ism_paths[i]
+                paths = result.ism_paths[src_ch_offset]
                 mask = (paths.orders > 0) & (paths.orders <= img_order)
                 if np.any(mask):
                     att_mean = np.maximum(
@@ -146,6 +147,7 @@ def plot_scene(
                         s=20,
                         marker=markers[i % len(markers)],
                     )
+            src_ch_offset += src.n_channels
 
         for mic in mic_tuple:
             ax.scatter(
@@ -182,6 +184,7 @@ def plot_scene(
         ax.add_collection3d(poly)
 
     has_drawn_img = False
+    src_ch_offset = 0
     for i, src in enumerate(src_tuple):
         ax.scatter(
             src.position[0],
@@ -192,20 +195,26 @@ def plot_scene(
             marker=markers[i % len(markers)],
             edgecolor=cmap(1.0),
         )
-        if plot_directivity and src.directivity is not None:
+        if plot_directivity:
             az = np.linspace(0, 360, 361)
             co = np.linspace(0, 180, 180)
-            ax = src.directivity.plot_response(
-                azimuth=az, colatitude=co, degrees=True, ax=ax, offset=src.position
-            )
+            for d in src.directivities:
+                if d is not None and hasattr(d, "plot_response"):
+                    ax = d.plot_response(
+                        azimuth=az,
+                        colatitude=co,
+                        degrees=True,
+                        ax=ax,
+                        offset=src.position,
+                    )
 
         if (
             img_order > 0
             and result is not None
             and result.ism_paths is not None
-            and i < len(result.ism_paths)
+            and src_ch_offset < len(result.ism_paths)
         ):
-            paths = result.ism_paths[i]
+            paths = result.ism_paths[src_ch_offset]
             mask = (paths.orders > 0) & (paths.orders <= img_order)
             if np.any(mask):
                 has_drawn_img = True
@@ -220,6 +229,7 @@ def plot_scene(
                     marker=markers[i % len(markers)],
                     edgecolor=cmap(val),
                 )
+        src_ch_offset += src.n_channels
 
     for mic in mic_tuple:
         ax.scatter(
@@ -231,12 +241,18 @@ def plot_scene(
             s=mic_marker_size,
             c="k",
         )
-        if plot_directivity and mic.directivity is not None:
+        if plot_directivity:
             az = np.linspace(0, 360, 361)
             co = np.linspace(0, 180, 180)
-            ax = mic.directivity.plot_response(
-                azimuth=az, colatitude=co, degrees=True, ax=ax, offset=mic.position
-            )
+            for d in mic.directivities:
+                if d is not None and hasattr(d, "plot_response"):
+                    ax = d.plot_response(
+                        azimuth=az,
+                        colatitude=co,
+                        degrees=True,
+                        ax=ax,
+                        offset=mic.position,
+                    )
 
     if not has_drawn_img or img_order == 0:
         if not geometry.is_anechoic:
