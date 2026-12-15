@@ -176,10 +176,12 @@ class ISMPaths:
 
     @property
     def n_images(self) -> int:
+        """Number of visible image sources (including order-0 direct path)."""
         return int(self.images.shape[0])
 
     @property
     def n_mics(self) -> int:
+        """Number of microphones tracked in ``visible_mics``."""
         return int(self.visible_mics.shape[0])
 
     def __eq__(self, other: object) -> bool:
@@ -657,14 +659,17 @@ class RIRResult:
 
     @property
     def n_mics(self) -> int:
+        """Number of microphones."""
         return int(self.rirs.shape[0])
 
     @property
     def n_sources(self) -> int:
+        """Number of sources."""
         return int(self.rirs.shape[1])
 
     @property
     def n_samples(self) -> int:
+        """Padded RIR length in samples."""
         return int(self.rirs.shape[2])
 
     def to_jagged(self) -> List[List[np.ndarray]]:

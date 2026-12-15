@@ -67,6 +67,10 @@ Added
   microphones unless ``allow_directional=True``), plus ``compute_power``,
   ``compute_rms``, ``compute_snr``, ``scale_signal``, and ``mix_signal_noise``.
   Legacy ``Room.simulate()`` remains backwards-compatible.
+- Updated Sphinx documentation (``docs/pyroomacoustics.simulation*.rst``,
+  ``README.rst``, ``pyroomacoustics/room.py``) and tracked simulation examples
+  in ``examples/`` for the stateless 3D simulation API, and fixed ReadTheDocs
+  Sphinx builds when ``pyroomacoustics/version.py`` is absent.
 
 Removed
 ~~~~~~~

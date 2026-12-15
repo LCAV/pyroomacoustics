@@ -110,6 +110,9 @@ Available subpackages
 :py:obj:`pyroomacoustics.random`
     Routines for random number generation.
 
+:py:obj:`pyroomacoustics.simulation`
+    Stateless 3D room acoustics simulation API (geometry, validation, ISM, ray tracing, rendering, and noise).
+
 :py:obj:`pyroomacoustics.transform`
     Block frequency domain processing tools
 
@@ -171,5 +174,15 @@ from .simulation import (
 from .soundsource import *
 from .sync import *
 from .utilities import *
-from .version import __version__
 from .windows import *
+
+try:
+    from .version import __version__
+except ImportError:
+    from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+    from importlib.metadata import version as _pkg_version
+
+    try:
+        __version__ = _pkg_version("pyroomacoustics")
+    except _PackageNotFoundError:
+        __version__ = "0.0.0+unknown"

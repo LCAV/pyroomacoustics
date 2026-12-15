@@ -42,15 +42,14 @@ The method implemented is described in the following publication
 All the algorithms work in the STFT domain. The test files were extracted from the
 `CMU ARCTIC <http://www.festvox.org/cmu_arctic/>`_ corpus.
 
-
-Depending on the input arguments running this script will do these actions:.
+Depending on the input arguments running this script will do these actions:
 
 1. Separate the sources.
 2. Show a plot of the clean and separated spectrograms
 3. Show a plot of the SDR and SIR as a function of the number of iterations.
 4. Create a `play(ch)` function that can be used to play the `ch` source (if you are in ipython say).
 5. Save the separated sources as .wav files
-6. Show a GUI where a mixed signals and the separated sources can be played
+6. Show a GUI where mixed signals and the separated sources can be played
 
 This script requires the `mir_eval` to run, and `tkinter` and `sounddevice` packages for the GUI option.
 """
@@ -82,7 +81,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(
         description="Demonstration of blind source separation using "
-        "IVA, ILRMA, sparse IVA, FastMNMF, or FastMNMF2 ."
+        "IVA, ILRMA, sparse IVA, FastMNMF, or FastMNMF2."
     )
     parser.add_argument("-b", "--block", type=int, default=2048, help="STFT block size")
     parser.add_argument(
@@ -113,68 +112,50 @@ if __name__ == "__main__":
 
     import pyroomacoustics as pra
 
-    ## Prepare one-shot STFT
+    # Prepare one-shot STFT
     L = args.block
     hop = L // 2
     win_a = pra.hann(L)
     win_s = pra.transform.stft.compute_synthesis_window(win_a, hop)
 
-    ## Create a 3D room with sources and mics
-    # Room dimensions in meters
-    room_dim = [8, 9, 3]
+    # Create a 3D shoebox geometry
+    fs = 16000
+    room_dim = [8.0, 9.0, 3.0]
+    geom = pra.ShoeBoxGeometry(room_dim, materials=pra.Material(0.35))
 
-    room = pra.ShoeBox(
-        room_dim,
-        fs=16000,
-        max_order=15,
-        materials=pra.Material(0.35),
-        sigma2_awgn=1e-8,
-    )
-
-    # get signals
+    # Load source signals
     signals = [
         np.concatenate([wavfile.read(f)[1].astype(np.float32) for f in source_files])
         for source_files in wav_files
     ]
     delays = [1.0, 0.0]
-    locations = [[2.5, 3, 1.5], [2.5, 6, 1.5]]
+    sources = [[2.5, 3.0, 1.5], [2.5, 6.0, 1.5]]
+    mics = [[6.5, 4.49, 1.5], [6.5, 4.51, 1.5]]
 
-    # add mic and good source to room
-    # add silent signals to all sources
-    for sig, d, loc in zip(signals, delays, locations):
-        room.add_source(loc, signal=np.zeros_like(sig), delay=d)
-
-    # add microphone array
-    room.add_microphone_array(
-        pra.MicrophoneArray(np.c_[[6.5, 4.49, 1.5], [6.5, 4.51, 1.5]], fs=room.fs)
+    # Compute RIRs and render both the noisy mix and per-source premix
+    result = pra.compute_rir(
+        geom,
+        fs=fs,
+        sources=sources,
+        mics=mics,
+        ism=pra.ISMConfig(max_order=15),
     )
+    render_res = result.render(
+        signals,
+        delays=delays,
+        noise=pra.WhiteNoise(rms=np.sqrt(1e-8)),
+        seed=0,
+        return_details=True,
+    )
+    separate_recordings = render_res.premix  # shape (n_sources, n_mics, n_samples)
+    mics_signals = render_res.mix  # shape (n_mics, n_samples)
 
-    # compute RIRs
-    room.compute_rir()
-
-    # Record each source separately
-    separate_recordings = []
-    for source, signal in zip(room.sources, signals):
-        source.signal[:] = signal
-
-        room.simulate()
-        separate_recordings.append(room.mic_array.signals)
-
-        source.signal[:] = 0.0
-    separate_recordings = np.array(separate_recordings)
-
-    # Mix down the recorded signals
-    mics_signals = np.sum(separate_recordings, axis=0)
-
-    ## Monitor Convergence
+    # Monitor convergence
     ref = np.moveaxis(separate_recordings, 1, 2)
     SDR, SIR = [], []
 
     def convergence_callback(Y):
         global SDR, SIR
-        from mir_eval.separation import bss_eval_sources
-
-        ref = np.moveaxis(separate_recordings, 1, 2)
         y = pra.transform.stft.synthesis(Y, L, hop, win=win_s)
         y = y[L - hop :, :].T
         m = np.minimum(y.shape[1], ref.shape[1])
@@ -182,73 +163,67 @@ if __name__ == "__main__":
         SDR.append(sdr)
         SIR.append(sir)
 
-    ## STFT ANALYSIS
+    # STFT analysis
     X = pra.transform.stft.analysis(mics_signals.T, L, hop, win=win_a)
 
     t_begin = time.perf_counter()
 
-    ## START BSS
+    # Start BSS
     bss_type = args.algo
     if bss_type == "auxiva":
-        # Run AuxIVA
         Y = pra.bss.auxiva(X, n_iter=30, proj_back=True, callback=convergence_callback)
     elif bss_type == "ilrma":
-        # Run ILRMA
         Y = pra.bss.ilrma(
             X, n_iter=30, n_components=2, proj_back=True, callback=convergence_callback
         )
     elif bss_type == "fastmnmf":
-        # Run FastMNMF
         Y = pra.bss.fastmnmf(
             X, n_iter=30, n_components=2, n_src=2, callback=convergence_callback
         )
     elif bss_type == "fastmnmf2":
-        # Run FastMNMF2
         Y = pra.bss.fastmnmf2(
             X, n_iter=30, n_components=2, n_src=2, callback=convergence_callback
         )
     elif bss_type == "sparseauxiva":
-        # Estimate set of active frequency bins
         ratio = 0.35
         average = np.abs(np.mean(np.mean(X, axis=2), axis=0))
         k = np.int_(average.shape[0] * ratio)
         S = np.sort(np.argpartition(average, -k)[-k:])
-        # Run SparseAuxIva
         Y = pra.bss.sparseauxiva(
             X, S, n_iter=30, proj_back=True, callback=convergence_callback
         )
 
     t_end = time.perf_counter()
-    print("Time for BSS: {:.2f} s".format(t_end - t_begin))
+    print(f"Time for BSS: {t_end - t_begin:.2f} s")
 
-    ## STFT Synthesis
+    # STFT synthesis
     y = pra.transform.stft.synthesis(Y, L, hop, win=win_s)
 
-    ## Compare SDR and SIR
+    # Compare SDR and SIR
     y = y[L - hop :, :].T
     m = np.minimum(y.shape[1], ref.shape[1])
     sdr, sir, sar, perm = bss_eval_sources(ref[:, :m, 0], y[:, :m])
     print("SDR:", sdr)
     print("SIR:", sir)
 
-    ## PLOT RESULTS
+    # Plot results
     import matplotlib.pyplot as plt
 
     plt.figure()
     plt.subplot(2, 2, 1)
-    plt.specgram(ref[0, :, 0], NFFT=1024, Fs=room.fs)
+    plt.specgram(ref[0, :, 0], NFFT=1024, Fs=fs)
     plt.title("Source 0 (clean)")
 
     plt.subplot(2, 2, 2)
-    plt.specgram(ref[1, :, 0], NFFT=1024, Fs=room.fs)
+    plt.specgram(ref[1, :, 0], NFFT=1024, Fs=fs)
     plt.title("Source 1 (clean)")
 
     plt.subplot(2, 2, 3)
-    plt.specgram(y[perm[0], :], NFFT=1024, Fs=room.fs)
+    plt.specgram(y[perm[0], :], NFFT=1024, Fs=fs)
     plt.title("Source 0 (separated)")
 
     plt.subplot(2, 2, 4)
-    plt.specgram(y[perm[1], :], NFFT=1024, Fs=room.fs)
+    plt.specgram(y[perm[1], :], NFFT=1024, Fs=fs)
     plt.title("Source 1 (separated)")
 
     plt.tight_layout(pad=0.5)
@@ -272,34 +247,30 @@ if __name__ == "__main__":
 
     plt.tight_layout(pad=0.5)
 
-    ## GUI
+    # GUI
     if not args.gui:
         plt.show()
     else:
         plt.show(block=False)
 
     if args.save:
-        from scipy.io import wavfile
-
         wavfile.write(
             "bss_iva_mix.wav",
-            room.fs,
+            fs,
             pra.normalize(mics_signals[0, :], bits=16).astype(np.int16),
         )
         for i, sig in enumerate(y):
             wavfile.write(
-                "bss_iva_source{}.wav".format(i + 1),
-                room.fs,
+                f"bss_iva_source{i + 1}.wav",
+                fs,
                 pra.normalize(sig, bits=16).astype(np.int16),
             )
 
     if args.gui:
-        # Make a simple GUI to listen to the separated samples
         from tkinter import Button, Label, Tk
 
         import sounddevice as sd
 
-        # Now comes the GUI part
         class PlaySoundGUI(object):
             def __init__(self, master, fs, mix, sources):
                 self.master = master
@@ -337,5 +308,5 @@ if __name__ == "__main__":
                 sd.play(pra.normalize(src) * 0.75, samplerate=self.fs, blocking=False)
 
         root = Tk()
-        my_gui = PlaySoundGUI(root, room.fs, mics_signals[0, :], y)
+        my_gui = PlaySoundGUI(root, fs, mics_signals[0, :], y)
         root.mainloop()

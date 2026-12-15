@@ -6,44 +6,49 @@ from pyroomacoustics.directivities import DirectionVector, FigureEight, HyperCar
 
 shoebox = True
 energy_absorption = 0.4
-source_pos = [2, 1.8, 1.8]
+source_pos = [2.0, 1.8, 1.8]
 mic_pos = [3.5, 1.8, 1.0]
 colatitude = 90
 
-
-# make 3D room
+# Make 3D room geometry
 if shoebox:
-    room = pra.ShoeBox(
-        p=[5, 3, 3],
-        materials=pra.Material(energy_absorption),
-        fs=16000,
-        max_order=40,
+    geom = pra.ShoeBoxGeometry(
+        [5.0, 3.0, 3.0], materials=pra.Material(energy_absorption)
     )
+    max_order = 40
 else:
-    corners = np.array([[0, 0], [0, 3], [5, 3], [5, 1], [3, 1], [3, 0]]).T
-    room = pra.Room.from_corners(
-        corners, materials=pra.Material(energy_absorption), max_order=10, fs=16000
+    footprint = np.array([[0, 0], [0, 3], [5, 3], [5, 1], [3, 1], [3, 0]])
+    geom = pra.RoomGeometry.from_footprint(
+        footprint, height=3.0, materials=pra.Material(energy_absorption)
     )
-    room.extrude(3)
+    max_order = 10
 
-# add source with directivity
+# Source and microphone with directivities
 source_dir = FigureEight(
     orientation=DirectionVector(azimuth=90, colatitude=colatitude, degrees=True),
 )
-room.add_source(position=source_pos, directivity=source_dir)
+source = pra.Source(position=source_pos, directivity=source_dir)
 
-# add microphone with directivity
 mic_dir = HyperCardioid(
     orientation=DirectionVector(azimuth=0, colatitude=colatitude, degrees=True),
 )
-room.add_microphone(loc=mic_pos, directivity=mic_dir)
+mic = pra.Microphone(position=mic_pos, directivity=mic_dir)
 
-# plot room
-fig, ax = room.plot()
+# Compute RIR
+result = pra.compute_rir(
+    geom,
+    fs=16000,
+    sources=source,
+    mics=mic,
+    ism=pra.ISMConfig(max_order=max_order),
+)
+
+# Plot room and directivities
+fig, ax = pra.plot_scene(geom, sources=source, mics=mic)
 ax.set_xlim([-1, 6])
 ax.set_ylim([-1, 4])
 ax.set_zlim([-1, 4])
 
-# plot RIR
-room.plot_rir()
+# Plot RIR
+pra.plot_rir(result)
 plt.show()

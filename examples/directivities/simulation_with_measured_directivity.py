@@ -13,23 +13,23 @@ The procedure to use the directivity patterns is as follows.
 2. Get a directivity object from the file object with desired orientation.
    The directivities can be accessed by index or label (if existing).
    The same pattern can be used multiple times with different orientations.
-3. Provide the directivity pattern object to the microphone object.
+3. Provide the directivity pattern object to the ``Microphone`` / ``Source`` object.
 
 The DIRPAT database has three different files.
 
 The ``AKG_c480_c414_CUBE.sofa`` DIRPAT file include mic patterns for CARDIOID,
 FIGURE_EIGHT, HYPERCARDIOID, OMNI, SUBCARDIOID.
 
-a)AKG_c480
-b)AKG_c414K
-c)AKG_c414N
-d)AKG_c414S
-e)AKG_c414A
+a) AKG_c480
+b) AKG_c414K
+c) AKG_c414N
+d) AKG_c414S
+e) AKG_c414A
 
 The Eigenmic directivity pattern file ``EM32_Directivity.sofa``, specify mic
-name at the end to retrive directivity pattern for that particular mic from the
+name at the end to retrieve directivity pattern for that particular mic from the
 eigenmike. This file contains 32 patterns of the form ``EM_32_*``, where ``*``
-is one of 0, 1, ..., 31. For example, ``EM_32_9`` will retrive pattern of mic
+is one of 0, 1, ..., 31. For example, ``EM_32_9`` will retrieve pattern of mic
 number "10" from the eigenmic.
 
 The ``LSPs_HATS_GuitarCabinets_Akustikmessplatz.sofa`` DIRPAT file includes
@@ -62,10 +62,10 @@ from pyroomacoustics.directivities import (
 
 # Reads the file containing the Eigenmike's directivity measurements
 eigenmike = MeasuredDirectivityFile("EM32_Directivity", fs=16000)
-# Reads the file containing the directivity measurements of another microphones
+# Reads the file containing the directivity measurements of other microphones
 akg = MeasuredDirectivityFile("AKG_c480_c414_CUBE", fs=16000)
 
-# Create a rotation object to orient the microphones.
+# Create a rotation object to orient the microphones
 rot_54_73 = Rotation3D([73, 54], "yz", degrees=True)
 
 # Get the directivity objects from the two files
@@ -80,9 +80,7 @@ dir_obj_Csrc = Cardioid(
     orientation=DirectionVector(azimuth=56, colatitude=123, degrees=True),
 )
 
-
-room_dim = [6, 6, 2.4]
-
+room_dim = [6.0, 6.0, 2.4]
 
 all_materials = {
     "east": pra.Material(
@@ -129,32 +127,24 @@ all_materials = {
     ),
 }
 
-
-room = pra.ShoeBox(
-    room_dim,
-    fs=16000,
-    max_order=20,
-    materials=pra.Material(0.5),
-    air_absorption=True,
-    ray_tracing=False,
-    min_phase=False,
-)
+geom = pra.ShoeBoxGeometry(room_dim, materials=pra.Material(0.5))
 
 dir_mic = dir_obj_Emic
-
-room.add_source([1.52, 0.883, 1.044], directivity=dir_obj_Csrc)
-
-
-room.add_microphone([2.31, 1.65, 1.163], directivity=dir_mic)
-
 dir_mic.set_orientation(Rotation3D([73, 54], rot_order="yz"))
 
+source = pra.Source([1.52, 0.883, 1.044], directivity=dir_obj_Csrc)
+mic = pra.Microphone([2.31, 1.65, 1.163], directivity=dir_mic)
 
-room.compute_rir()
-room.plot_rir(FD=True)
-
-# print(dir_mic.obj_open_sofa_inter.freq_angles_fft.shape)
-# dir_mic.obj_open_sofa_inter.interpolate = False
+result = pra.compute_rir(
+    geom,
+    fs=16000,
+    sources=source,
+    mics=mic,
+    medium=pra.Medium(air_absorption=True),
+    ism=pra.ISMConfig(max_order=20),
+    rir=pra.RIRConfig(min_phase=False),
+)
+pra.plot_rir(result, FD=True)
 
 fig = plt.figure()
 for idx, fb in enumerate(range(44)):
@@ -165,5 +155,4 @@ for idx, fb in enumerate(range(44)):
     ax.set_title(idx)
 plt.show()
 
-
-rir_1_0 = room.rir[0][0]
+rir_1_0 = result.rirs[0, 0, : result.lengths[0, 0]]

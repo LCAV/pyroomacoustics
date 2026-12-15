@@ -14,6 +14,7 @@ Subpackages
     pyroomacoustics.experimental
     pyroomacoustics.phase
     pyroomacoustics.random
+    pyroomacoustics.simulation
     pyroomacoustics.transform
 
 Submodules
@@ -30,7 +31,6 @@ Submodules
    pyroomacoustics.parameters
    pyroomacoustics.recognition
    pyroomacoustics.room
-   pyroomacoustics.simulation
    pyroomacoustics.soundsource
    pyroomacoustics.stft
    pyroomacoustics.sync

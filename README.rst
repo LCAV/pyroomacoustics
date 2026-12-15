@@ -66,17 +66,18 @@ is represented using a class and an experiment can be designed by combining
 these elements just as one would do in a real experiment.
 
 For example, to simulate a 3D shoebox room with a desired reverberation time,
-we first create a ``ShoeBox`` room with wall absorption computed from Sabine's
-formula, then add a sound source and a microphone, and finally call
-``compute_rir()`` to generate the room impulse response and visualize both the
-room geometry and impulse response. See the example below to get an idea of what
-the code looks like.
+we first create a ``ShoeBoxGeometry`` with wall absorption computed from
+Sabine's formula, then call ``compute_rir()`` with source and microphone
+positions to generate the room impulse response, and visualize both the scene
+and the impulse response. See the example below to get an idea of what the code
+looks like.
 
-The ``Room`` class also allows one to process sound samples emitted by sources,
-effectively simulating the propagation of sound between sources and microphones.
-At the input of the microphones, an STFT (short time Fourier transform) engine
-allows to quickly process the signals through array processing algorithms such
-as beamforming, DOA estimation, or blind source separation.
+The returned ``RIRResult`` also allows one to convolve and render source signals
+with optional background noise, effectively simulating the propagation of sound
+between sources and microphones. At the input of the microphones, an STFT
+(short time Fourier transform) engine allows to quickly process the signals
+through array processing algorithms such as beamforming, DOA estimation, or
+blind source separation.
 
 Quick Install
 -------------
@@ -114,24 +115,25 @@ room geometry along with the resulting room impulse response.
     # Compute wall absorption and ISM order from Sabine's formula
     e_absorption, max_order = pra.inverse_sabine(rt60, room_dim)
 
-    # Create a 3D shoebox room
-    room = pra.ShoeBox(
-        room_dim,
-        fs=16000,
-        materials=pra.Material(e_absorption),
-        max_order=max_order,
-    )
+    # Define a 3D shoebox room geometry
+    geom = pra.ShoeBoxGeometry(room_dim, materials=pra.Material(e_absorption))
 
-    # Add a sound source and a microphone
-    room.add_source([1.5, 1.5, 1.5])
-    room.add_microphone([4.5, 3.5, 1.2])
+    # Source and microphone 3D coordinates
+    source = [1.5, 1.5, 1.5]
+    mic = [4.5, 3.5, 1.2]
 
     # Compute the room impulse response
-    room.compute_rir()
+    result = pra.compute_rir(
+        geom,
+        fs=16000,
+        sources=source,
+        mics=mic,
+        ism=pra.ISMConfig(max_order=max_order),
+    )
 
     # Plot the room geometry and impulse response
-    room.plot(img_order=0)
-    room.plot_rir()
+    pra.plot_scene(geom, sources=source, mics=mic)
+    pra.plot_rir(result)
     plt.show()
 
 |readme_room| |readme_rir|

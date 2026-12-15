@@ -1,18 +1,15 @@
 """
-This sample program demonstrate how to import a model from an STL file.
-Currently, the materials need to be set in the program which is not very practical
-when different walls have different materials.
+This sample program demonstrates how to import a 3D room model from an STL file
+using ``RoomGeometry.from_mesh`` and simulate it with the hybrid ISM/RT engine.
 
 The STL file was kindly provided by Diego Di Carlo (@Chutlhu).
 """
 
 import argparse
-import os
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from mpl_toolkits import mplot3d
 
 import pyroomacoustics as pra
 
@@ -36,36 +33,39 @@ if __name__ == "__main__":
 
     material = pra.Material(energy_absorption=0.2, scattering=0.1)
 
-    # with numpy-stl
+    # Load triangles with numpy-stl and flatten into (vertices, faces)
     the_mesh = mesh.Mesh.from_file(args.file)
     ntriang = the_mesh.vectors.shape[0]
-    size_reduc_factor = 500.0  # to get a realistic room size (not 3km)
+    size_reduc_factor = 500.0  # scale to realistic room dimensions (meters)
 
-    # numpy-stl stores one (3, 3) vertex array per triangle; flatten into
-    # (vertices, faces) for Room.from_mesh
     vertices = the_mesh.vectors.reshape(-1, 3) / size_reduc_factor
     faces = np.arange(ntriang * 3, dtype=np.int32).reshape(ntriang, 3)
 
-    room = (
-        pra.Room.from_mesh(
-            vertices=vertices,
-            faces=faces,
-            materials=material,
-            fs=16000,
-            max_order=3,
-            ray_tracing=True,
-            air_absorption=True,
-        )
-        .add_source([-2.0, 2.0, 1.8])
-        .add_microphone_array(np.c_[[-6.5, 8.5, 3 + 0.1], [-6.5, 8.1, 3 + 0.1]])
+    geom = pra.RoomGeometry.from_mesh(
+        vertices=vertices,
+        faces=faces,
+        materials=material,
+        auto_orient=True,
     )
 
-    # compute the rir
-    room.image_source_model()
-    room.ray_tracing()
-    room.compute_rir()
-    room.plot_rir()
+    source = [-2.0, 2.0, 1.8]
+    mics = [
+        [-6.5, 8.5, 3.1],
+        [-6.5, 8.1, 3.1],
+    ]
 
-    # show the room
-    room.plot(img_order=1)
+    result = pra.compute_rir(
+        geom,
+        fs=16000,
+        sources=source,
+        mics=mics,
+        medium=pra.Medium(air_absorption=True),
+        ism=pra.ISMConfig(max_order=3),
+        rt=pra.RayTracingConfig(),
+        return_paths=True,
+        seed=0,
+    )
+
+    pra.plot_rir(result)
+    pra.plot_scene(geom, sources=source, mics=mics, result=result, img_order=1)
     plt.show()
