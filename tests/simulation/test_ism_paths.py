@@ -278,7 +278,7 @@ def test_general_convex_room_matches_shoebox_paths():
     dims = [5.0, 4.0, 3.0]
     mat = pra.Material(0.25)
     geo_sb = ShoeBoxGeometry(dims, materials=mat)
-    geo_fp = RoomGeometry.from_footprint(
+    geo_fp = RoomGeometry.from_floorplan(
         [[0, 0], [5, 0], [5, 4], [0, 4]], height=3.0, materials=mat
     )
     verts, faces = _cube_mesh(dims)
@@ -340,7 +340,7 @@ def test_non_convex_l_room_invisible_parent_reconstruction():
     # order-1 parents that are NOT visible to the mic!
     l_corners = [[0, 0], [6, 0], [6, 2], [2, 2], [2, 5], [0, 5]]
     mats = [pra.Material(0.1 + 0.05 * i) for i in range(6)]
-    geo = RoomGeometry.from_footprint(
+    geo = RoomGeometry.from_floorplan(
         l_corners,
         height=3.0,
         materials=mats,
@@ -458,7 +458,7 @@ def test_legacy_soundsource_wall_sequence_issue_455():
 def test_ism_paths_error_handling():
     # Non-convex L-room with 2 mics so at least one image is visible to mic 0 only
     l_corners = [[0, 0], [6, 0], [6, 2], [2, 2], [2, 5], [0, 5]]
-    geo = RoomGeometry.from_footprint(
+    geo = RoomGeometry.from_floorplan(
         l_corners, height=3.0, materials=pra.Material(0.2)
     )
     sim = Simulator(geo, fs=16000, ism=ISMConfig(max_order=2))
@@ -528,7 +528,7 @@ def test_oblique_slanted_walls_and_general_rand_ism():
     angles = np.linspace(0.0, 2.0 * np.pi, 5, endpoint=False) + 0.37
     pent = np.column_stack([3.0 * np.cos(angles), 3.0 * np.sin(angles)])
     mats = [pra.Material(0.12 + 0.04 * i) for i in range(5)]
-    geo = RoomGeometry.from_footprint(
+    geo = RoomGeometry.from_floorplan(
         pent,
         height=3.2,
         materials=mats,
@@ -562,7 +562,7 @@ def test_oblique_slanted_walls_and_general_rand_ism():
 
 def test_empty_and_order_zero_general_room():
     l_corners = [[0, 0], [6, 0], [6, 2], [2, 2], [2, 5], [0, 5]]
-    geo = RoomGeometry.from_footprint(
+    geo = RoomGeometry.from_floorplan(
         l_corners, height=3.0, materials=pra.Material(0.2)
     )
     sim0 = Simulator(geo, fs=16000, ism=ISMConfig(max_order=0))
@@ -662,7 +662,7 @@ def test_multiband_hybrid_ism_rt_and_shoebox_edge_cases():
 def test_pickle_and_deepcopy_rir_result_with_paths():
     geometries = [
         ShoeBoxGeometry([5.0, 4.0, 3.0], materials=pra.Material(0.2)),
-        RoomGeometry.from_footprint(
+        RoomGeometry.from_floorplan(
             [[0, 0], [5, 0], [5, 2], [2, 2], [2, 4], [0, 4]],
             height=3.0,
             materials=pra.Material(0.2),

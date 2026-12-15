@@ -1,6 +1,6 @@
 """
 In this example, we construct an L-shaped 3D room by extruding a 2D floor
-polygon with ``RoomGeometry.from_footprint``. Then we place one source and one
+polygon with ``RoomGeometry.from_floorplan``. Then we place one source and one
 microphone in the room and compute the room impulse response using the hybrid
 ISM/RT simulator.
 """
@@ -14,9 +14,9 @@ from scipy.io import wavfile
 import pyroomacoustics as pra
 
 # Create the 3D L-shaped room by extruding a row-major (N, 2) floor polygon
-footprint = np.array([[0, 0], [0, 10], [7.5, 10], [7.5, 6], [5, 6], [5, 0]])
+floorplan = np.array([[0, 0], [0, 10], [7.5, 10], [7.5, 6], [5, 6], [5, 0]])
 mat = pra.Material(0.15, 0.1)
-geom = pra.RoomGeometry.from_footprint(footprint, height=10.0, materials=mat)
+geom = pra.RoomGeometry.from_floorplan(floorplan, height=10.0, materials=mat)
 
 # Source and microphone locations in 3D
 fs, audio_anechoic = wavfile.read("examples/input_samples/cmu_arctic_us_aew_a0001.wav")

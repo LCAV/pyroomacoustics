@@ -160,8 +160,8 @@ def test_non_convex_footprint_parity_with_legacy():
     legacy.add_microphone_array(np.array(mics).T)
     legacy.compute_rir()
 
-    # Stateless RoomGeometry.from_footprint
-    geo = RoomGeometry.from_footprint(corners_n2, height, materials=pra.Material(0.2))
+    # Stateless RoomGeometry.from_floorplan
+    geo = RoomGeometry.from_floorplan(corners_n2, height, materials=pra.Material(0.2))
     assert np.isclose(geo.volume, legacy.volume)
     assert geo.is_inside([1.0, 1.0, 1.5])
     assert not geo.is_inside([3.5, 3.5, 1.5])
@@ -324,7 +324,7 @@ def test_zero_global_state_leakage():
 
 
 def test_thread_safety_concurrent_compute_rir():
-    geo = RoomGeometry.from_footprint(
+    geo = RoomGeometry.from_floorplan(
         [[0.0, 0.0], [0.0, 5.0], [3.0, 5.0], [3.0, 2.5], [6.0, 2.5], [6.0, 0.0]],
         height=3.0,
         materials=pra.Material(0.25, 0.15),
@@ -561,27 +561,27 @@ def test_reflex_vertex_footprint_volume_and_normals():
     corners_reflex = np.array(
         [[5.0, 2.0], [2.0, 2.0], [2.0, 4.0], [0.0, 4.0], [0.0, 0.0], [5.0, 0.0]]
     )
-    geo = RoomGeometry.from_footprint(
+    geo = RoomGeometry.from_floorplan(
         corners_reflex, height=3.0, materials=pra.Material(0.2)
     )
     assert np.isclose(geo.volume, 42.0)
 
     # CW footprint with per-wall materials should keep same volume & valid normals
     side_mats = [pra.Material(0.1 * (i + 1)) for i in range(len(corners_reflex))]
-    geo_cw = RoomGeometry.from_footprint(
+    geo_cw = RoomGeometry.from_floorplan(
         corners_reflex[::-1], height=3.0, materials=side_mats
     )
     assert np.isclose(geo_cw.volume, 42.0)
 
     # Reject non-positive z in v_vec and non-finite coordinates
     with pytest.raises(ValueError, match="v_vec"):
-        RoomGeometry.from_footprint(corners_reflex, height=3.0, v_vec=[1.0, 0.0, 0.0])
+        RoomGeometry.from_floorplan(corners_reflex, height=3.0, v_vec=[1.0, 0.0, 0.0])
     with pytest.raises(ValueError, match="v_vec"):
-        RoomGeometry.from_footprint(corners_reflex, height=3.0, v_vec=[0.0, 0.0, -1.0])
+        RoomGeometry.from_floorplan(corners_reflex, height=3.0, v_vec=[0.0, 0.0, -1.0])
     bad = corners_reflex.copy()
     bad[0, 0] = np.nan
     with pytest.raises(ValueError, match="finite"):
-        RoomGeometry.from_footprint(bad, height=3.0)
+        RoomGeometry.from_floorplan(bad, height=3.0)
 
 
 def test_contains_borders_non_shoebox_and_anechoic_nan():
@@ -589,7 +589,7 @@ def test_contains_borders_non_shoebox_and_anechoic_nan():
     corners = np.array(
         [[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [2.0, 2.0], [2.0, 4.0], [0.0, 4.0]]
     )
-    geo = RoomGeometry.from_footprint(corners, height=3.0)
+    geo = RoomGeometry.from_floorplan(corners, height=3.0)
 
     border_pts = [
         [0.0, 1.0, 1.5],  # wall face interior
@@ -723,7 +723,7 @@ def test_render_silent_sources_and_validation():
 
 
 def test_multiband_concurrent_thread_safety_and_single_bvh():
-    geo = RoomGeometry.from_footprint(
+    geo = RoomGeometry.from_floorplan(
         [[0.0, 0.0], [0.0, 5.0], [3.0, 5.0], [3.0, 2.5], [6.0, 2.5], [6.0, 0.0]],
         height=3.0,
         materials=pra.Material("hard_surface", 0.15),
@@ -879,7 +879,7 @@ def test_room_to_simulator_rt_44100_and_inward_mesh():
     assert geo_cube.compile().is_convex
     assert ShoeBoxGeometry([4.0, 3.0, 2.0]).is_convex
     assert ShoeBoxGeometry([4.0, 3.0, 2.0]).compile().is_convex
-    geo_l = RoomGeometry.from_footprint(
+    geo_l = RoomGeometry.from_floorplan(
         [[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [2.0, 2.0], [2.0, 4.0], [0.0, 4.0]],
         height=3.0,
     )

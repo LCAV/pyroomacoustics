@@ -17,9 +17,9 @@ if shoebox:
     )
     max_order = 40
 else:
-    footprint = np.array([[0, 0], [0, 3], [5, 3], [5, 1], [3, 1], [3, 0]])
-    geom = pra.RoomGeometry.from_footprint(
-        footprint, height=3.0, materials=pra.Material(energy_absorption)
+    floorplan = np.array([[0, 0], [0, 3], [5, 3], [5, 1], [3, 1], [3, 0]])
+    geom = pra.RoomGeometry.from_floorplan(
+        floorplan, height=3.0, materials=pra.Material(energy_absorption)
     )
     max_order = 10
 
