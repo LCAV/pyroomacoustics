@@ -472,8 +472,8 @@ follows.
     pra.random.seed(42)
 
 Ray tracing uses dynamic deterministic chunked seeding and chunk-ordered
-histogram reduction, so results for a fixed seed are bit-for-bit reproducible
-even when ``num_threads`` changes.
+histogram reduction, so ray-tracing histograms for a fixed seed are bit-for-bit
+reproducible even when ``num_threads`` changes.
 
 
 Wall Materials

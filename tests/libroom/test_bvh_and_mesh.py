@@ -296,7 +296,7 @@ def test_from_mesh_minimal_tetrahedron():
 
 def test_multithreaded_ray_tracing_equivalence_and_determinism():
     """Multi-threaded ray tracing must match single-threaded specular results and be deterministic."""
-    # 1. Specular-only (no scattering): 1 thread vs 4 threads must match to float precision.
+    # 1. Specular-only (no scattering): 1 thread vs 4 threads must match bit-for-bit.
     room = _make_u_room_3d(
         height=3.0, absorption=0.25, scattering=0.0, max_order=1, ray_tracing=True
     )
@@ -401,5 +401,13 @@ def test_multithreaded_ray_tracing_equivalence_and_determinism():
 
         for a, b in zip(ms_1t, ms_4t):
             assert np.array_equal(a, b)
+
+        # 5. Legacy Room.ray_tracing rejects mismatched energy band count.
+        unit_vecs = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+        bad_energies = np.ones((2, 1), dtype=np.float32)
+        with pytest.raises(RuntimeError, match="energy bands"):
+            room_ms.room_engine.ray_tracing(
+                unit_vecs, bad_energies, np.array([1.5, 1.5, 1.5], dtype=np.float32), 2
+            )
     finally:
         pra.constants.set("num_threads", old_threads)

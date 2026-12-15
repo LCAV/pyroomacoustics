@@ -1022,12 +1022,19 @@ def test_dynamic_chunked_rt_sliding_window_and_concurrent_oversubscription():
 
     # Low-level C++ Geometry.ray_tracing edge cases: num_threads=0, n_rays=0, n_mics=0
     cpp_geo = geo.compile()
-    rt_params = pra.libroom.RTParams(343.0, 0.004, 0.5, 1e-7, 0.5)
+    rt_params = pra.libroom.RTParams(
+        sound_speed=343.0,
+        energy_thres=1e-7,
+        time_thres=0.5,
+        receiver_radius=0.5,
+        hist_bin_size=0.004,
+    )
     mic_spec = [pra.libroom.MicSpec3D(np.array([6.0, 4.0, 1.5], dtype=np.float32))]
     src_pt = np.array([1.5, 1.5, 1.5], dtype=np.float32)
 
-    rt_nt0 = cpp_geo.ray_tracing(src_pt, mic_spec, 200, rt_params, 0, 123)
-    rt_nt1 = cpp_geo.ray_tracing(src_pt, mic_spec, 200, rt_params, 1, 123)
+    rt_nt0 = cpp_geo.ray_tracing(src_pt, mic_spec, 400, rt_params, 0, 123)
+    rt_nt1 = cpp_geo.ray_tracing(src_pt, mic_spec, 400, rt_params, 1, 123)
+    assert np.any(rt_nt0.histograms[0][0] > 0.0)
     np.testing.assert_array_equal(rt_nt0.histograms[0][0], rt_nt1.histograms[0][0])
 
     rt_zero_rays = cpp_geo.ray_tracing(src_pt, mic_spec, 0, rt_params, 4, 123)
