@@ -1,5 +1,6 @@
 # Tests for decoupled RIRResult propagation/rendering and stateless Noise API.
 import copy
+import dataclasses
 import math
 import pickle
 
@@ -630,16 +631,33 @@ def test_snr_utilities_complex_overflow_bool_and_repr_eq():
     with pytest.raises(IndexError, match="ref_mic"):
         WhiteNoise(snr=10.0, ref_mic=5).generate(np.zeros((2, 0)))
 
-    # __repr__ and __eq__ on Noise classes
-    assert WhiteNoise(snr=10.0) == WhiteNoise(snr=10.0)
-    assert WhiteNoise(snr=10.0) != WhiteNoise(rms=0.1)
-    assert "WhiteNoise(snr=10.0)" == repr(WhiteNoise(snr=10.0))
-    assert ColoredNoise(beta=2.0, f_min=50.0) == ColoredNoise(beta=2.0, f_min=50.0)
-    assert "ColoredNoise" in repr(ColoredNoise(beta=1.0))
-    assert DiffuseNoise(field="cylindrical", snr=5.0) == DiffuseNoise(
-        field="cylindrical", snr=5.0
+    # Frozen dataclass immutability, replace(), __repr__, and __eq__ on Noise classes
+    wn = WhiteNoise(snr=10.0)
+    assert wn == WhiteNoise(snr=10.0)
+    assert wn != WhiteNoise(rms=0.1)
+    assert "WhiteNoise(" in repr(wn) and "snr=10.0" in repr(wn)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        wn.snr = 5.0
+    assert dataclasses.replace(wn, snr=5.0) == WhiteNoise(snr=5.0)
+    assert hash(wn) == hash(WhiteNoise(snr=10.0))
+
+    cn = ColoredNoise(beta=2.0, f_min=50.0)
+    assert cn == ColoredNoise(beta=2.0, f_min=50.0)
+    assert "ColoredNoise(" in repr(cn)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        cn.beta = 1.0
+    assert dataclasses.replace(cn, snr=12.0) == ColoredNoise(
+        beta=2.0, snr=12.0, f_min=50.0
     )
-    assert "DiffuseNoise" in repr(DiffuseNoise(field="cylindrical", snr=5.0))
+
+    dn = DiffuseNoise(field="cylindrical", snr=5.0)
+    assert dn == DiffuseNoise(field="cylindrical", snr=5.0)
+    assert "DiffuseNoise(" in repr(dn)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        dn.n_fft = 256
+    assert dataclasses.replace(dn, snr=15.0) == DiffuseNoise(
+        field="cylindrical", snr=15.0
+    )
 
 
 def test_legacy_room_simulate_backwards_compatibility():

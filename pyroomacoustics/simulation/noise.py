@@ -25,6 +25,8 @@
 
 import abc
 import math
+from dataclasses import dataclass
+from dataclasses import field as dc_field
 from typing import TYPE_CHECKING, Optional, Tuple
 
 import numpy as np
@@ -283,51 +285,52 @@ class Noise(abc.ABC):
         level_db: Optional[float] = None,
         ref_mic: Optional[int] = None,
     ):
+        self._init_level_params(snr=snr, rms=rms, level_db=level_db, ref_mic=ref_mic)
+
+    def _init_level_params(
+        self,
+        *,
+        snr: Optional[float] = None,
+        rms: Optional[float] = None,
+        level_db: Optional[float] = None,
+        ref_mic: Optional[int] = None,
+    ) -> None:
         n_set = sum(x is not None for x in (snr, rms, level_db))
         if n_set > 1:
             raise ValueError(
                 "At most one of `snr`, `rms`, or `level_db` may be specified."
             )
 
-        self.snr: Optional[float] = (
+        snr_val: Optional[float] = (
             _check_real_scalar("snr", snr) if snr is not None else None
         )
         if rms is not None:
-            rms_val = _check_real_scalar("rms", rms)
+            rms_val: Optional[float] = _check_real_scalar("rms", rms)
             if rms_val < 0.0:
                 raise ValueError(f"`rms` must be >= 0 (got {rms!r}).")
-            self.rms: Optional[float] = rms_val
         else:
-            self.rms = None
-        self.level_db: Optional[float] = (
+            rms_val = None
+        level_db_val: Optional[float] = (
             _check_real_scalar("level_db", level_db) if level_db is not None else None
         )
 
         if ref_mic is not None:
-            if self.snr is None:
+            if snr_val is None:
                 raise ValueError("`ref_mic` can only be set when `snr` is specified.")
             if isinstance(ref_mic, bool) or not isinstance(ref_mic, (int, np.integer)):
                 raise TypeError(
                     f"`ref_mic` must be an integer or None (got {type(ref_mic).__name__})."
                 )
-            ref_mic_val = int(ref_mic)
+            ref_mic_val: Optional[int] = int(ref_mic)
             if ref_mic_val < 0:
                 raise ValueError(f"`ref_mic` must be >= 0 (got {ref_mic_val}).")
-            self.ref_mic: Optional[int] = ref_mic_val
         else:
-            self.ref_mic = None
+            ref_mic_val = None
 
-    def _level_repr_parts(self):
-        parts = []
-        if self.snr is not None:
-            parts.append(f"snr={self.snr!r}")
-        if self.rms is not None:
-            parts.append(f"rms={self.rms!r}")
-        if self.level_db is not None:
-            parts.append(f"level_db={self.level_db!r}")
-        if self.ref_mic is not None:
-            parts.append(f"ref_mic={self.ref_mic!r}")
-        return parts
+        object.__setattr__(self, "snr", snr_val)
+        object.__setattr__(self, "rms", rms_val)
+        object.__setattr__(self, "level_db", level_db_val)
+        object.__setattr__(self, "ref_mic", ref_mic_val)
 
     def _level_eq(self, other: "Noise") -> bool:
         return (
@@ -489,6 +492,7 @@ class Noise(abc.ABC):
         return self._scale_noise(raw, sig)
 
 
+@dataclass(frozen=True)
 class WhiteNoise(Noise):
     """
     Spatially and temporally uncorrelated white Gaussian noise.
@@ -508,23 +512,15 @@ class WhiteNoise(Noise):
         Optional reference microphone index when ``snr`` is specified.
     """
 
-    def __init__(
-        self,
-        snr: Optional[float] = None,
-        *,
-        rms: Optional[float] = None,
-        level_db: Optional[float] = None,
-        ref_mic: Optional[int] = None,
-    ):
-        super().__init__(snr=snr, rms=rms, level_db=level_db, ref_mic=ref_mic)
+    snr: Optional[float] = None
+    rms: Optional[float] = dc_field(default=None, kw_only=True)
+    level_db: Optional[float] = dc_field(default=None, kw_only=True)
+    ref_mic: Optional[int] = dc_field(default=None, kw_only=True)
 
-    def __repr__(self) -> str:
-        return f"WhiteNoise({', '.join(self._level_repr_parts())})"
-
-    def __eq__(self, other: object) -> bool:
-        if type(self) is not type(other):
-            return NotImplemented
-        return self._level_eq(other)
+    def __post_init__(self) -> None:
+        self._init_level_params(
+            snr=self.snr, rms=self.rms, level_db=self.level_db, ref_mic=self.ref_mic
+        )
 
     def _generate_raw(
         self,
@@ -539,6 +535,7 @@ class WhiteNoise(Noise):
         return rng.standard_normal(size=shape)
 
 
+@dataclass(frozen=True)
 class ColoredNoise(Noise):
     r"""
     Spatially uncorrelated power-law colored noise with PSD :math:`S(f) \propto 1 / f^\beta`.
@@ -568,41 +565,25 @@ class ColoredNoise(Noise):
         Optional reference microphone index when ``snr`` is specified.
     """
 
-    def __init__(
-        self,
-        beta: float = 1.0,
-        snr: Optional[float] = None,
-        *,
-        f_min: Optional[float] = None,
-        rms: Optional[float] = None,
-        level_db: Optional[float] = None,
-        ref_mic: Optional[int] = None,
-    ):
-        super().__init__(snr=snr, rms=rms, level_db=level_db, ref_mic=ref_mic)
-        self.beta: float = _check_real_scalar("beta", beta)
-        if f_min is not None:
-            f_min_val = _check_real_scalar("f_min", f_min)
-            if f_min_val <= 0.0:
-                raise ValueError(f"`f_min` must be strictly positive (got {f_min!r}).")
-            self.f_min: Optional[float] = f_min_val
-        else:
-            self.f_min = None
+    beta: float = 1.0
+    snr: Optional[float] = None
+    f_min: Optional[float] = dc_field(default=None, kw_only=True)
+    rms: Optional[float] = dc_field(default=None, kw_only=True)
+    level_db: Optional[float] = dc_field(default=None, kw_only=True)
+    ref_mic: Optional[int] = dc_field(default=None, kw_only=True)
 
-    def __repr__(self) -> str:
-        parts = [f"beta={self.beta!r}"]
-        if self.f_min is not None:
-            parts.append(f"f_min={self.f_min!r}")
-        parts.extend(self._level_repr_parts())
-        return f"ColoredNoise({', '.join(parts)})"
-
-    def __eq__(self, other: object) -> bool:
-        if type(self) is not type(other):
-            return NotImplemented
-        return (
-            self.beta == other.beta
-            and self.f_min == other.f_min
-            and self._level_eq(other)
+    def __post_init__(self) -> None:
+        self._init_level_params(
+            snr=self.snr, rms=self.rms, level_db=self.level_db, ref_mic=self.ref_mic
         )
+        object.__setattr__(self, "beta", _check_real_scalar("beta", self.beta))
+        if self.f_min is not None:
+            f_min_val = _check_real_scalar("f_min", self.f_min)
+            if f_min_val <= 0.0:
+                raise ValueError(
+                    f"`f_min` must be strictly positive (got {self.f_min!r})."
+                )
+            object.__setattr__(self, "f_min", f_min_val)
 
     def _validate_context(
         self,
@@ -686,6 +667,7 @@ def _spectral_smoothing(factors: np.ndarray) -> np.ndarray:
     return out
 
 
+@dataclass(frozen=True)
 class DiffuseNoise(Noise):
     r"""
     Spatially coherent isotropic diffuse noise field generator (Habets et al.,
@@ -748,43 +730,51 @@ class DiffuseNoise(Noise):
         Optional reference microphone index when ``snr`` is specified.
     """
 
-    def __init__(
-        self,
-        snr: Optional[float] = None,
-        *,
-        field: str = "spherical",
-        signal: Optional[np.ndarray] = None,
-        padding: str = "none",
-        n_fft: int = 512,
-        hop: Optional[int] = None,
-        use_cholesky: bool = False,
-        smooth_filters: bool = True,
-        allow_directional: bool = False,
-        rms: Optional[float] = None,
-        level_db: Optional[float] = None,
-        ref_mic: Optional[int] = None,
-    ):
-        super().__init__(snr=snr, rms=rms, level_db=level_db, ref_mic=ref_mic)
-        if field not in ("spherical", "cylindrical"):
+    snr: Optional[float] = None
+    field: str = dc_field(default="spherical", kw_only=True)
+    signal: Optional[np.ndarray] = dc_field(default=None, kw_only=True)
+    padding: str = dc_field(default="none", kw_only=True)
+    n_fft: int = dc_field(default=512, kw_only=True)
+    hop: Optional[int] = dc_field(default=None, kw_only=True)
+    use_cholesky: bool = dc_field(default=False, kw_only=True)
+    smooth_filters: bool = dc_field(default=True, kw_only=True)
+    allow_directional: bool = dc_field(default=False, kw_only=True)
+    rms: Optional[float] = dc_field(default=None, kw_only=True)
+    level_db: Optional[float] = dc_field(default=None, kw_only=True)
+    ref_mic: Optional[int] = dc_field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        self._init_level_params(
+            snr=self.snr, rms=self.rms, level_db=self.level_db, ref_mic=self.ref_mic
+        )
+        if self.field not in ("spherical", "cylindrical"):
             raise ValueError(
-                f"`field` must be 'spherical' or 'cylindrical' (got {field!r})."
+                f"`field` must be 'spherical' or 'cylindrical' (got {self.field!r})."
             )
-        if padding not in ("none", "repeat", "reflect"):
+        if self.padding not in ("none", "repeat", "reflect"):
             raise ValueError(
-                f"`padding` must be 'none', 'repeat', or 'reflect' (got {padding!r})."
+                f"`padding` must be 'none', 'repeat', or 'reflect' (got {self.padding!r})."
             )
-        if isinstance(n_fft, bool) or not isinstance(n_fft, (int, np.integer)):
-            raise TypeError(f"`n_fft` must be an integer (got {type(n_fft).__name__}).")
-        n_fft_val = int(n_fft)
+        if isinstance(self.n_fft, bool) or not isinstance(
+            self.n_fft, (int, np.integer)
+        ):
+            raise TypeError(
+                f"`n_fft` must be an integer (got {type(self.n_fft).__name__})."
+            )
+        n_fft_val = int(self.n_fft)
         if n_fft_val < 2 or (n_fft_val % 2) != 0:
             raise ValueError(f"`n_fft` must be an even integer >= 2 (got {n_fft_val}).")
 
-        if hop is None:
+        if self.hop is None:
             hop_val = (n_fft_val // 4) if (n_fft_val % 4 == 0) else (n_fft_val // 2)
         else:
-            if isinstance(hop, bool) or not isinstance(hop, (int, np.integer)):
-                raise TypeError(f"`hop` must be an integer (got {type(hop).__name__}).")
-            hop_val = int(hop)
+            if isinstance(self.hop, bool) or not isinstance(
+                self.hop, (int, np.integer)
+            ):
+                raise TypeError(
+                    f"`hop` must be an integer (got {type(self.hop).__name__})."
+                )
+            hop_val = int(self.hop)
             if not (1 <= hop_val < n_fft_val):
                 raise ValueError(
                     f"`hop` must be in [1, {n_fft_val - 1}] (got {hop_val})."
@@ -795,8 +785,8 @@ class DiffuseNoise(Noise):
                     f"for n_fft={n_fft_val} (e.g., use n_fft // 2 or n_fft // 4)."
                 )
 
-        if signal is not None:
-            raw_env = np.asarray(signal)
+        if self.signal is not None:
+            raw_env = np.asarray(self.signal)
             if np.iscomplexobj(raw_env):
                 raise TypeError("`signal` must be a real-valued 1D array.")
             sig_arr = raw_env.astype(np.float64, copy=True)
@@ -809,37 +799,13 @@ class DiffuseNoise(Noise):
             if compute_rms(sig_arr) == 0.0:
                 raise ValueError("`signal` must have non-zero energy.")
             sig_arr.setflags(write=False)
-            self.signal: Optional[np.ndarray] = sig_arr
-        else:
-            self.signal = None
+            object.__setattr__(self, "signal", sig_arr)
 
-        self.field: str = field
-        self.padding: str = padding
-        self.n_fft: int = n_fft_val
-        self.hop: int = hop_val
-        self.use_cholesky: bool = bool(use_cholesky)
-        self.smooth_filters: bool = bool(smooth_filters)
-        self.allow_directional: bool = bool(allow_directional)
-
-    def __repr__(self) -> str:
-        parts = [f"field={self.field!r}"]
-        if self.n_fft != 512:
-            parts.append(f"n_fft={self.n_fft!r}")
-        default_hop = (self.n_fft // 4) if (self.n_fft % 4 == 0) else (self.n_fft // 2)
-        if self.hop != default_hop:
-            parts.append(f"hop={self.hop!r}")
-        if self.signal is not None:
-            parts.append(f"signal=<len {self.signal.shape[0]}>")
-            if self.padding != "none":
-                parts.append(f"padding={self.padding!r}")
-        if self.use_cholesky:
-            parts.append("use_cholesky=True")
-        if not self.smooth_filters:
-            parts.append("smooth_filters=False")
-        if self.allow_directional:
-            parts.append("allow_directional=True")
-        parts.extend(self._level_repr_parts())
-        return f"DiffuseNoise({', '.join(parts)})"
+        object.__setattr__(self, "n_fft", n_fft_val)
+        object.__setattr__(self, "hop", hop_val)
+        object.__setattr__(self, "use_cholesky", bool(self.use_cholesky))
+        object.__setattr__(self, "smooth_filters", bool(self.smooth_filters))
+        object.__setattr__(self, "allow_directional", bool(self.allow_directional))
 
     def __eq__(self, other: object) -> bool:
         if type(self) is not type(other):
