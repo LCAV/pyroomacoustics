@@ -36,13 +36,13 @@ wall_mat = pra.Material(
 
 def make_complex_geometry(height):
     """Create a 3D non-convex room with 9 non-orthogonal side walls."""
-    footprint = 4.0 * np.array(
+    floorplan = 4.0 * np.array(
         [[1, 0], [0, 2], [0, 3], [1, 4], [1.5, 3.8], [2, 4], [3, 3], [3, 2], [2, 0]]
     )
-    side_materials = [wall_mat] * len(footprint)
+    side_materials = [wall_mat] * len(floorplan)
 
-    return pra.RoomGeometry.from_footprint(
-        footprint,
+    return pra.RoomGeometry.from_floorplan(
+        floorplan,
         height=height,
         materials=side_materials,
         floor_material=floor_mat,

@@ -1054,7 +1054,7 @@ class Room(object):
                 "2D room simulation has been removed. Call `.extrude(height)` "
                 "to lift the 2D footprint into a 3D room, or construct a 3D "
                 "room directly with `ShoeBox([Lx, Ly, Lz])`, "
-                "`Room.from_mesh(...)`, or `RoomGeometry.from_footprint(...)`."
+                "`Room.from_mesh(...)`, or `RoomGeometry.from_floorplan(...)`."
             )
 
     def _init_room_engine(self, *args):

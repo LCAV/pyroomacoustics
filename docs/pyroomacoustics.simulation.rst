@@ -138,7 +138,7 @@ Mesh Rooms, Geometry Validation, and ISM Paths
 ----------------------------------------------
 
 General 3D polyhedral rooms can be built from extruded 2D floor plans
-(:py:meth:`~pyroomacoustics.simulation.geometry.RoomGeometry.from_footprint`) or
+(:py:meth:`~pyroomacoustics.simulation.geometry.RoomGeometry.from_floorplan`) or
 triangular meshes
 (:py:meth:`~pyroomacoustics.simulation.geometry.RoomGeometry.from_mesh`).
 By default (``validate=True``), ``RoomGeometry`` verifies that the room is
@@ -175,8 +175,8 @@ when moving to the stateless API:
 * **No global state**: pass ``Medium(...)``, ``RIRConfig(...)``,
   ``num_threads=...``, and ``seed=...`` explicitly rather than mutating
   ``pra.constants`` or ``pra.random.seed(...)``.
-* **2D room simulation has been removed**: extrude 2D footprints with
-  :py:meth:`~pyroomacoustics.simulation.geometry.RoomGeometry.from_footprint`
+* **2D room simulation has been removed**: extrude 2D floorplans with
+  :py:meth:`~pyroomacoustics.simulation.geometry.RoomGeometry.from_floorplan`
   (or ``Room.from_corners(...).extrude(height)``) and use
   ``plot_scene(..., view="top")`` for 2D top-down plots.
 

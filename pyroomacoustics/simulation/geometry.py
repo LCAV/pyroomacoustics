@@ -144,7 +144,7 @@ class RoomGeometry:
     definitions. It is independent of sampling rate, air physics, transducers,
     and global ``pyroomacoustics.constants``.
 
-    Use :py:meth:`from_mesh`, :py:meth:`from_footprint`,
+    Use :py:meth:`from_mesh`, :py:meth:`from_floorplan`,
     :py:class:`ShoeBoxGeometry`, or :py:class:`AnechoicGeometry` to construct
     instances.
 
@@ -385,7 +385,7 @@ class RoomGeometry:
         )
 
     @classmethod
-    def from_footprint(
+    def from_floorplan(
         cls,
         corners_2d,
         height: float,
@@ -401,7 +401,7 @@ class RoomGeometry:
         Parameters
         ----------
         corners_2d : array_like, shape (N, 2)
-            Row-major 2D polygon vertices of the room footprint (``N >= 3``).
+            Row-major 2D polygon vertices of the room floorplan (``N >= 3``).
             Winding order is normalized automatically so all wall normals point
             outward.
         height : float
@@ -447,10 +447,10 @@ class RoomGeometry:
         edge_lens = np.linalg.norm(np.roll(pts, -1, axis=0) - pts, axis=1)
         if np.any(edge_lens <= 1e-12):
             raise ValueError(
-                "Footprint polygon contains duplicate consecutive vertices (zero-length edge)."
+                "Floorplan polygon contains duplicate consecutive vertices (zero-length edge)."
             )
 
-        # Normalize footprint winding to counter-clockwise in XY so side walls
+        # Normalize floorplan winding to counter-clockwise in XY so side walls
         # and ceiling/floor have outward-pointing normals.
         signed_area = float(libroom.area_2d_polygon(pts.T.astype(np.float32)))
         flipped = False
@@ -458,7 +458,7 @@ class RoomGeometry:
             pts = pts[::-1].copy()
             flipped = True
         elif signed_area == 0.0:
-            raise ValueError("Footprint polygon has zero area.")
+            raise ValueError("Floorplan polygon has zero area.")
 
         # Resolve materials.
         if materials is None:
