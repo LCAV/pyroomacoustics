@@ -31,7 +31,7 @@ Added
   multi-threaded ``ray_tracing``.
 - Added ``Room.to_geometry()``, ``Room.to_simulator()``, and
   ``Room.to_rir_result()`` bridge methods for 3D legacy rooms, and unified
-  ``Room.simulate()`` rendering through ``RIRResult.render()``.
+  ``Room.simulate()`` convolution through ``RIRResult.convolve()``.
 - Added 3D room geometry & triangular mesh validation and automatic
   outward-normal orientation: ``GeometryValidationReport``, ``validate_mesh``,
   ``orient_mesh``, ``validate_walls``, ``orient_walls``,
@@ -53,6 +53,20 @@ Added
   ``SoundSource.wall_sequence()`` to return source-to-microphone wall indices
   on general 3D rooms and raise a clear ``ValueError`` for ambiguous ShoeBox
   reflections (`#455 <https://github.com/LCAV/pyroomacoustics/issues/455>`_).
+- Decoupled signal propagation, mixing, and background noise in the stateless
+  3D API, and added a modular, stateless ``Noise`` hierarchy
+  (``pyroomacoustics.simulation.noise``, re-exported at top level, inspired by
+  `#296 <https://github.com/LCAV/pyroomacoustics/pull/296>`_):
+  ``RIRResult.convolve()``, ``RIRResult.generate_noise()``,
+  ``RIRResult.add_noise()``, simplified ``RIRResult.render(signals, *, delays=None, noise=None, seed=None, return_details=False)``
+  (returning ``RenderResult`` when ``return_details=True``, with ``sigma2_awgn``
+  and implicit source rescaling removed), ``Noise``, ``WhiteNoise``,
+  ``ColoredNoise`` (:math:`1/f^\beta` power-law noise), ``DiffuseNoise``
+  (spherical :math:`\operatorname{sinc}(2 f d / c)` and cylindrical
+  :math:`J_0(2 \pi f d / c)` coherent diffuse fields, rejecting directional
+  microphones unless ``allow_directional=True``), plus ``compute_power``,
+  ``compute_rms``, ``compute_snr``, ``scale_signal``, and ``mix_signal_noise``.
+  Legacy ``Room.simulate()`` remains backwards-compatible.
 
 Removed
 ~~~~~~~

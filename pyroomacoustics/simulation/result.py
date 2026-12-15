@@ -21,18 +21,19 @@
 #
 # You should have received a copy of the MIT License along with this program. If
 # not, see <https://opensource.org/licenses/MIT>.
-"""Simulation result containers (`RIRResult`, `ISMPaths`, `ReflectionPath`) and signal rendering."""
+"""Simulation result containers (`RIRResult`, `RenderResult`, `ISMPaths`, `ReflectionPath`) and signal rendering."""
 
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 import numpy as np
 from scipy import fft as sp_fft
 
 from ..experimental import measure_rt60 as _measure_rt60
 from .config import SeedLike
+from .noise import Noise, _resolve_rng
 
 if TYPE_CHECKING:
     from .geometry import RoomGeometry
@@ -533,6 +534,66 @@ def _opt_array_equal(a: Optional[np.ndarray], b: Optional[np.ndarray]) -> bool:
     return np.array_equal(a, b)
 
 
+NoiseInput = Union[Noise, Sequence[Noise]]
+
+
+def _normalize_noises(noise: Optional[NoiseInput]) -> Tuple[Noise, ...]:
+    if noise is None:
+        return ()
+    if isinstance(noise, Noise):
+        return (noise,)
+    if isinstance(noise, Sequence) and not isinstance(noise, (str, bytes)):
+        out = tuple(noise)
+        for item in out:
+            if not isinstance(item, Noise):
+                raise TypeError(
+                    f"`noise` elements must be Noise instances (got {type(item).__name__})."
+                )
+        return out
+    raise TypeError(
+        f"`noise` must be a Noise instance, a sequence of Noise instances, or None "
+        f"(got {type(noise).__name__})."
+    )
+
+
+@dataclass(frozen=True)
+class RenderResult:
+    """
+    Detailed output returned by :py:meth:`RIRResult.render` when
+    ``return_details=True``.
+
+    Attributes
+    ----------
+    mix : ndarray, shape (n_mics, n_samples)
+        Final microphone signals (``clean_mix + noise`` when noise was added,
+        otherwise equal to ``clean_mix``).
+    clean_mix : ndarray, shape (n_mics, n_samples)
+        Clean microphone signals before background noise addition
+        (``premix.sum(axis=0)``).
+    premix : ndarray, shape (n_sources, n_mics, n_samples)
+        Individual source signals convolved with their respective RIRs prior to
+        mixing.
+    noise : ndarray or None, shape (n_mics, n_samples)
+        Total generated background noise added to ``clean_mix``, or ``None`` if
+        no noise was requested.
+    """
+
+    mix: np.ndarray
+    clean_mix: np.ndarray
+    premix: np.ndarray
+    noise: Optional[np.ndarray] = None
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, RenderResult):
+            return NotImplemented
+        return (
+            np.array_equal(self.mix, other.mix)
+            and np.array_equal(self.clean_mix, other.clean_mix)
+            and np.array_equal(self.premix, other.premix)
+            and _opt_array_equal(self.noise, other.noise)
+        )
+
+
 @dataclass
 class RIRResult:
     """
@@ -559,6 +620,14 @@ class RIRResult:
     ism_paths : list[ISMPaths] or None
         Optional per-source image source geometry (populated when
         ``return_paths=True``).
+    mic_positions : ndarray or None, shape (n_mics, 3)
+        Optional 3D microphone positions (populated by :py:class:`Simulator` and
+        used automatically by spatially coherent noises such as
+        :py:class:`DiffuseNoise`).
+    speed_of_sound : float or None
+        Optional speed of sound in m/s (populated by :py:class:`Simulator`).
+    has_directional_mics : bool
+        ``True`` if any microphone has a non-omnidirectional directivity.
     """
 
     rirs: np.ndarray
@@ -567,6 +636,9 @@ class RIRResult:
     ism_rirs: Optional[np.ndarray] = None
     rt_rirs: Optional[np.ndarray] = None
     ism_paths: Optional[List[ISMPaths]] = None
+    mic_positions: Optional[np.ndarray] = None
+    speed_of_sound: Optional[float] = None
+    has_directional_mics: bool = False
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, RIRResult):
@@ -578,6 +650,9 @@ class RIRResult:
             and _opt_array_equal(self.ism_rirs, other.ism_rirs)
             and _opt_array_equal(self.rt_rirs, other.rt_rirs)
             and self.ism_paths == other.ism_paths
+            and _opt_array_equal(self.mic_positions, other.mic_positions)
+            and self.speed_of_sound == other.speed_of_sound
+            and self.has_directional_mics == other.has_directional_mics
         )
 
     @property
@@ -649,25 +724,15 @@ class RIRResult:
             "`signals` must be a 1D/2D numpy array or a sequence of 1D arrays."
         )
 
-    def render(
+    def convolve(
         self,
         signals,
         *,
         delays: Optional[Sequence[float]] = None,
-        snr: Optional[float] = None,
-        sigma2_awgn: Optional[float] = None,
-        ref_mic: int = 0,
-        callback_mix: Optional[Callable] = None,
-        callback_mix_kwargs: Optional[dict] = None,
-        return_premix: bool = False,
-        seed: SeedLike = None,
-    ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
+    ) -> np.ndarray:
         """
-        Convolve dry source signals with the computed RIRs and mix at the
-        microphones.
-
-        This method is completely stateless and uses a local RNG seeded by
-        ``seed`` (never global ``pyroomacoustics.random``).
+        Propagate dry source signals through the computed RIRs without mixing
+        or adding noise.
 
         Parameters
         ----------
@@ -677,32 +742,12 @@ class RIRResult:
             arrays (which may have different lengths or ``None`` for silent
             sources).
         delays : sequence of float, optional
-            Per-source onset delays in seconds. Defaults to zeros.
-        snr : float, optional
-            Target SNR in dB at ``ref_mic``. Normalizes each source's premix
-            signal to unit std at ``ref_mic`` and adds AWGN with variance
-            ``n_sources * 10**(-snr / 10)``. Ignored if ``callback_mix`` is set.
-        sigma2_awgn : float, optional
-            Variance of additive white Gaussian noise added to the mixed
-            microphone signals (ignored when ``snr`` or ``callback_mix`` is set).
-        ref_mic : int, optional
-            Reference microphone index for ``snr`` normalization (default: ``0``).
-        callback_mix : callable, optional
-            Custom mixing callback accepting ``premix`` of shape
-            ``(n_sources, n_mics, n_samples)`` and returning ``(n_mics, n_samples)``.
-        callback_mix_kwargs : dict, optional
-            Keyword arguments forwarded to ``callback_mix``.
-        return_premix : bool, optional
-            If ``True``, return ``(mixed, premix)`` instead of ``mixed``.
-        seed : int, SeedSequence, Generator, or None, optional
-            RNG seed or generator for AWGN noise.
+            Per-source onset delays in seconds (non-negative). Defaults to zeros.
 
         Returns
         -------
-        mixed : ndarray, shape (n_mics, n_samples)
-            Simulated microphone signals.
-        premix : ndarray, shape (n_sources, n_mics, n_samples)
-            Returned as second element of a tuple when ``return_premix=True``.
+        premix : ndarray, shape (n_sources, n_mics, n_samples), dtype float64
+            Reverberant microphone images for each individual source.
         """
         sig_list = self._normalize_signals(signals)
         M = self.n_mics
@@ -720,20 +765,6 @@ class RIRResult:
             raise ValueError(
                 f"`delays` must contain finite non-negative values (got {delay_arr})."
             )
-
-        if sigma2_awgn is not None:
-            sig2 = float(sigma2_awgn)
-            if not np.isfinite(sig2) or sig2 < 0.0:
-                raise ValueError(
-                    f"`sigma2_awgn` must be finite and >= 0 (got {sigma2_awgn})."
-                )
-            sigma2_awgn = sig2
-
-        if snr is not None:
-            if not np.isfinite(float(snr)):
-                raise ValueError(f"`snr` must be finite (got {snr}).")
-            if not (0 <= ref_mic < M):
-                raise ValueError(f"`ref_mic` must be in [0, {M - 1}] (got {ref_mic}).")
 
         max_len_rir = int(self.lengths.max()) if self.lengths.size > 0 else 0
         max_sig_len = 0
@@ -785,37 +816,192 @@ class RIRResult:
                     out_len = sig_len + hl - 1
                     premix[s, m, d : d + out_len] += conv[j, :out_len]
 
-        eff_sigma2 = sigma2_awgn
-        if callback_mix is not None:
-            kwargs = {} if callback_mix_kwargs is None else callback_mix_kwargs
-            mixed = callback_mix(premix, **kwargs)
-            eff_sigma2 = None
-        elif snr is not None:
-            denom = np.std(premix[:, ref_mic, :], axis=1)
-            active = denom > 0.0
-            n_active = int(np.sum(active))
-            if n_active == 0:
-                raise ValueError(
-                    f"Cannot normalize for snr={snr}: all sources have zero "
-                    f"energy at ref_mic={ref_mic}."
-                )
-            premix[active] /= denom[active, None, None]
-            mixed = np.sum(premix, axis=0)
-            eff_sigma2 = (10.0 ** (-snr / 10.0)) * n_active
-        else:
-            mixed = np.sum(premix, axis=0)
+        return premix
 
-        if eff_sigma2 is not None:
-            rng = (
-                seed
-                if isinstance(seed, np.random.Generator)
-                else np.random.default_rng(seed)
+    def generate_noise(
+        self,
+        clean_mix: np.ndarray,
+        noise: NoiseInput,
+        *,
+        seed: SeedLike = None,
+    ) -> np.ndarray:
+        """
+        Generate background noise matching ``clean_mix`` using this result's
+        acoustic context (``mic_positions``, ``fs``, ``speed_of_sound``, and
+        ``has_directional_mics``).
+
+        When a sequence of :py:class:`Noise` objects is provided, each noise is
+        generated independently (drawing sequentially from the same seeded RNG)
+        with its ``snr`` measured independently relative to ``clean_mix``, and
+        all components are summed together (e.g., two uncorrelated +10 dB
+        noises sum to ~+7 dB combined SNR).
+
+        Parameters
+        ----------
+        clean_mix : ndarray, shape (n_mics, n_samples)
+            Clean mixed microphone signals (used for output shape and SNR scaling).
+        noise : Noise or sequence of Noise
+            One or more stateless :py:class:`Noise` generators.
+        seed : int, SeedSequence, Generator, or None, optional
+            Explicit seed or ``np.random.Generator``.
+
+        Returns
+        -------
+        ndarray, shape (n_mics, n_samples), dtype float64
+            Total generated background noise.
+        """
+        if noise is None:
+            raise TypeError(
+                "`noise` must be a Noise instance or sequence of Noise instances (got None)."
             )
-            mixed = mixed + rng.normal(0.0, np.sqrt(eff_sigma2), size=mixed.shape)
+        raw_mix = np.asarray(clean_mix)
+        if np.iscomplexobj(raw_mix):
+            raise TypeError(
+                "`clean_mix` must be a real-valued array (got complex dtype)."
+            )
+        mix_arr = raw_mix.astype(np.float64, copy=False)
+        if mix_arr.ndim != 2 or mix_arr.shape[0] != self.n_mics:
+            raise ValueError(
+                f"`clean_mix` must have shape ({self.n_mics}, n_samples) "
+                f"(got {mix_arr.shape})."
+            )
+        if not np.all(np.isfinite(mix_arr)):
+            raise ValueError("`clean_mix` must contain only finite values.")
+        noises = _normalize_noises(noise)
+        total = np.zeros(mix_arr.shape, dtype=np.float64)
+        if not noises:
+            return total
 
-        if return_premix:
-            return mixed, premix
-        return mixed
+        rng = _resolve_rng(seed)
+        for noz in noises:
+            total += noz.generate(mix_arr, rir_result=self, seed=rng)
+        return total
+
+    def add_noise(
+        self,
+        clean_mix: np.ndarray,
+        noise: Optional[NoiseInput],
+        *,
+        seed: SeedLike = None,
+        return_noise: bool = False,
+    ) -> Union[np.ndarray, Tuple[np.ndarray, Optional[np.ndarray]]]:
+        """
+        Add background noise to a clean microphone mix (e.g., after custom
+        mixing of :py:meth:`convolve` output).
+
+        Parameters
+        ----------
+        clean_mix : ndarray, shape (n_mics, n_samples)
+            Clean mixed microphone signals.
+        noise : Noise, sequence of Noise, or None
+            Noise generator(s) to apply. If ``None`` or empty, returns a copy
+            of ``clean_mix`` unmodified.
+        seed : int, SeedSequence, Generator, or None, optional
+            Explicit seed or ``np.random.Generator``.
+        return_noise : bool, optional
+            If ``True``, return ``(noisy_mix, noise_array)`` (with
+            ``noise_array=None`` when no noise was applied).
+
+        Returns
+        -------
+        noisy_mix : ndarray, shape (n_mics, n_samples)
+            Noisy microphone signals (or ``(noisy_mix, noise_array)`` when
+            ``return_noise=True``).
+        """
+        raw_mix = np.asarray(clean_mix)
+        if np.iscomplexobj(raw_mix):
+            raise TypeError(
+                "`clean_mix` must be a real-valued array (got complex dtype)."
+            )
+        mix_arr = raw_mix.astype(np.float64, copy=False)
+        if mix_arr.ndim != 2 or mix_arr.shape[0] != self.n_mics:
+            raise ValueError(
+                f"`clean_mix` must have shape ({self.n_mics}, n_samples) "
+                f"(got {mix_arr.shape})."
+            )
+        if not np.all(np.isfinite(mix_arr)):
+            raise ValueError("`clean_mix` must contain only finite values.")
+        noises = _normalize_noises(noise)
+        if not noises:
+            if return_noise:
+                return mix_arr.copy(), None
+            return mix_arr.copy()
+
+        noise_arr = self.generate_noise(mix_arr, noises, seed=seed)
+        noisy_mix = mix_arr + noise_arr
+        if return_noise:
+            return noisy_mix, noise_arr
+        return noisy_mix
+
+    def render(
+        self,
+        signals,
+        *,
+        delays: Optional[Sequence[float]] = None,
+        noise: Optional[NoiseInput] = None,
+        seed: SeedLike = None,
+        return_details: bool = False,
+    ) -> Union[np.ndarray, RenderResult]:
+        """
+        Propagate dry source signals through the computed RIRs, sum across
+        sources, and optionally add background noise.
+
+        For custom source mixing (e.g., per-source SIR scaling or loudness
+        normalization), use :py:meth:`convolve` followed by your own mixing
+        logic and :py:meth:`add_noise` (or :py:meth:`generate_noise`).
+
+        This method is completely stateless and uses a local RNG seeded by
+        ``seed`` (never global ``pyroomacoustics.random``).
+
+        Parameters
+        ----------
+        signals : ndarray or sequence of ndarray
+            Source waveforms: a 1D array ``(T,)`` when ``n_sources == 1``, a
+            2D array ``(n_sources, T)``, or a sequence of ``n_sources`` 1D
+            arrays (which may have different lengths or ``None`` for silent
+            sources).
+        delays : sequence of float, optional
+            Per-source onset delays in seconds. Defaults to zeros.
+        noise : Noise or sequence of Noise, optional
+            One or more stateless :py:class:`Noise` generators (e.g.,
+            :py:class:`WhiteNoise`, :py:class:`ColoredNoise`,
+            :py:class:`DiffuseNoise`) added to the clean sum. When multiple
+            noises are given, each noise's ``snr`` is scaled independently
+            relative to ``clean_mix`` and the generated noises are summed.
+        seed : int, SeedSequence, Generator, or None, optional
+            RNG seed or generator for background noise.
+        return_details : bool, optional
+            If ``True``, return a :py:class:`RenderResult` containing ``mix``,
+            ``clean_mix``, ``premix``, and ``noise``. Default: ``False``.
+
+        Returns
+        -------
+        ndarray or RenderResult
+            Microphone signals of shape ``(n_mics, n_samples)`` when
+            ``return_details=False``, or a :py:class:`RenderResult` when
+            ``return_details=True``.
+        """
+        noises = _normalize_noises(noise)
+        premix = self.convolve(signals, delays=delays)
+        clean_mix = np.sum(premix, axis=0)
+
+        if noises:
+            noise_arr: Optional[np.ndarray] = self.generate_noise(
+                clean_mix, noises, seed=seed
+            )
+            mix = clean_mix + noise_arr
+        else:
+            noise_arr = None
+            mix = clean_mix.copy() if return_details else clean_mix
+
+        if return_details:
+            return RenderResult(
+                mix=mix,
+                clean_mix=clean_mix,
+                premix=premix,
+                noise=noise_arr,
+            )
+        return mix
 
     def measure_rt60(
         self,
