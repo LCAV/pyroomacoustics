@@ -41,6 +41,7 @@ from .config import ISMConfig, RayTracingConfig, RIRConfig, SeedLike
 from .geometry import AnechoicGeometry, RoomGeometry
 from .ism import compute_ism_rir
 from .medium import Medium
+from .noise import _is_directional_directivity
 from .result import ISMPaths, RIRResult
 from .rt import compute_rt_rir
 from .transducers import (
@@ -680,6 +681,10 @@ class Simulator:
         if rt_grid is not None:
             rt_rirs, _ = _pack_rirs(rt_grid, min_len=rirs.shape[2])
 
+        has_dir_mics = any(
+            _is_directional_directivity(m.directivity) for m in mic_tuple
+        )
+
         return RIRResult(
             rirs=rirs,
             lengths=lengths,
@@ -687,6 +692,9 @@ class Simulator:
             ism_rirs=ism_rirs,
             rt_rirs=rt_rirs,
             ism_paths=ism_paths_list,
+            mic_positions=mic_locs_f64.copy(),
+            speed_of_sound=self._medium.speed_of_sound,
+            has_directional_mics=has_dir_mics,
         )
 
 

@@ -2479,24 +2479,57 @@ class Room(object):
         if self.rir is None or len(self.rir) == 0 or recompute_rir:
             self.compute_rir()
 
-        S = len(self.sources)
+        M = self.mic_array.M
         result = self.to_rir_result()
-        signals, premix_signals = result.render(
+        premix_signals = result.convolve(
             [src.signal for src in self.sources],
             delays=[src.delay for src in self.sources],
-            snr=snr,
-            sigma2_awgn=self.sigma2_awgn,
-            ref_mic=reference_mic,
-            callback_mix=callback_mix,
-            callback_mix_kwargs=callback_mix_kwargs,
-            return_premix=True,
-            seed=random.get_rng(),
         )
 
+        eff_sigma2 = self.sigma2_awgn
         if callback_mix is not None:
+            kwargs = {} if callback_mix_kwargs is None else callback_mix_kwargs
+            signals = callback_mix(premix_signals, **kwargs)
+            eff_sigma2 = None
             self.sigma2_awgn = None
         elif snr is not None:
-            self.sigma2_awgn = 10 ** (-snr / 10) * S
+            if not np.isfinite(float(snr)):
+                raise ValueError(f"`snr` must be finite (got {snr}).")
+            if isinstance(reference_mic, bool) or not isinstance(
+                reference_mic, (int, np.integer)
+            ):
+                raise TypeError(
+                    f"`reference_mic` must be an integer (got {type(reference_mic).__name__})."
+                )
+            ref_mic_idx = int(reference_mic)
+            if not (0 <= ref_mic_idx < M):
+                raise ValueError(
+                    f"`reference_mic` must be in [0, {M - 1}] (got {ref_mic_idx})."
+                )
+            denom = np.std(premix_signals[:, ref_mic_idx, :], axis=1)
+            active = denom > 0.0
+            n_active = int(np.sum(active))
+            if n_active == 0:
+                raise ValueError(
+                    f"Cannot normalize for snr={snr}: all sources have zero "
+                    f"energy at reference_mic={ref_mic_idx}."
+                )
+            premix_signals[active] /= denom[active, None, None]
+            signals = np.sum(premix_signals, axis=0)
+            eff_sigma2 = (10.0 ** (-snr / 10.0)) * n_active
+            self.sigma2_awgn = eff_sigma2
+        else:
+            signals = np.sum(premix_signals, axis=0)
+
+        if eff_sigma2 is not None:
+            sig2 = float(eff_sigma2)
+            if not np.isfinite(sig2) or sig2 < 0.0:
+                raise ValueError(
+                    f"`sigma2_awgn` must be finite and >= 0 (got {eff_sigma2})."
+                )
+            signals = signals + random.get_rng().normal(
+                0.0, np.sqrt(sig2), size=signals.shape
+            )
 
         # record the signals in the microphones
         self.mic_array.record(signals, self.fs)
@@ -2583,7 +2616,26 @@ class Room(object):
                 "RIRs have not been computed yet; call compute_rir() first."
             )
         rirs, lengths = _pack_rirs(self.rir)
-        return RIRResult(rirs=rirs, lengths=lengths, fs=self.fs)
+        mic_positions = (
+            np.asarray(self.mic_array.R, dtype=np.float64).T.copy()
+            if self.mic_array is not None
+            else None
+        )
+        has_dir_mics = False
+        if self.mic_array is not None and self.mic_array.directivity is not None:
+            from .simulation.noise import _is_directional_directivity
+
+            dirs = self.mic_array.directivity
+            dir_iter = dirs if isinstance(dirs, (list, tuple)) else [dirs]
+            has_dir_mics = any(_is_directional_directivity(d) for d in dir_iter)
+        return RIRResult(
+            rirs=rirs,
+            lengths=lengths,
+            fs=self.fs,
+            mic_positions=mic_positions,
+            speed_of_sound=float(self.c),
+            has_directional_mics=has_dir_mics,
+        )
 
     def direct_snr(self, x, source=0):
         """Computes the direct Signal-to-Noise Ratio"""

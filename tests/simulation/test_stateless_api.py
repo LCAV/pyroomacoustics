@@ -409,21 +409,23 @@ def test_render_parity_and_features():
 
     # New stateless API (delays supplied at render time)
     res = compute_rir(geo, srcs, mics, fs=fs, ism=ISMConfig(max_order=2))
-    mixed, premix = res.render([s0, s1], delays=[0.05, 0.0], return_premix=True)
+    details = res.render([s0, s1], delays=[0.05, 0.0], return_details=True)
+    mixed, premix = details.mix, details.premix
+    assert details.noise is None
+    np.testing.assert_array_equal(details.clean_mix, mixed)
 
     np.testing.assert_allclose(premix, legacy_premix, rtol=1e-6, atol=1e-7)
     np.testing.assert_allclose(mixed, legacy.mic_array.signals, rtol=1e-6, atol=1e-7)
 
-    # SNR + deterministic seed
-    noisy_a = res.render([s0, s1], snr=15.0, ref_mic=0, seed=77)
-    noisy_b = res.render([s0, s1], snr=15.0, ref_mic=0, seed=77)
+    # Modular Noise + deterministic seed
+    noisy_a = res.render([s0, s1], noise=pra.WhiteNoise(snr=15.0, ref_mic=0), seed=77)
+    noisy_b = res.render([s0, s1], noise=pra.WhiteNoise(snr=15.0, ref_mic=0), seed=77)
     np.testing.assert_array_equal(noisy_a, noisy_b)
 
-    # Custom callback_mix
-    cb_out = res.render(
-        [s0, s1], delays=[0.05, 0.0], callback_mix=lambda pm: np.sum(pm, axis=0) * 2.0
-    )
-    np.testing.assert_allclose(cb_out, mixed * 2.0)
+    # Custom mixing via decoupled convolve() -> custom mix -> add_noise()
+    pm_direct = res.convolve([s0, s1], delays=[0.05, 0.0])
+    custom_mix = np.sum(pm_direct, axis=0) * 2.0
+    np.testing.assert_allclose(custom_mix, mixed * 2.0)
 
     # Single-source 1D signal shortcut
     res1 = compute_rir(geo, [1.0, 1.5, 1.2], mics, fs=fs, ism=ISMConfig(max_order=2))
@@ -701,21 +703,23 @@ def test_render_silent_sources_and_validation():
     rng = np.random.default_rng(1)
     sig = rng.standard_normal(1000)
 
-    # Silent source (None) with snr must NOT produce NaN
-    mixed = res.render([sig, None], snr=10.0, ref_mic=0, seed=5)
+    # Silent source (None) with SNR noise must NOT produce NaN
+    mixed = res.render([sig, None], noise=pra.WhiteNoise(snr=10.0, ref_mic=0), seed=5)
     assert np.all(np.isfinite(mixed))
 
-    # All-silent sources with snr raises clear ValueError
-    with pytest.raises(ValueError, match="zero energy"):
-        res.render([None, np.zeros(100)], snr=10.0, ref_mic=0, seed=5)
+    # All-silent sources with SNR noise raises clear ValueError
+    with pytest.raises(ValueError, match="zero-energy"):
+        res.render(
+            [None, np.zeros(100)], noise=pra.WhiteNoise(snr=10.0, ref_mic=0), seed=5
+        )
 
-    # Invalid delays, sigma2_awgn, ref_mic rejected
+    # Invalid delays and ref_mic rejected
     with pytest.raises(ValueError, match="delays"):
         res.render([sig, sig], delays=[-0.1, 0.0])
-    with pytest.raises(ValueError, match="sigma2_awgn"):
-        res.render([sig, sig], sigma2_awgn=-1.0)
     with pytest.raises(ValueError, match="ref_mic"):
-        res.render([sig, sig], snr=10.0, ref_mic=-1)
+        pra.WhiteNoise(snr=10.0, ref_mic=-1)
+    with pytest.raises(ValueError, match="rms"):
+        pra.WhiteNoise(rms=-1.0)
 
 
 def test_multiband_concurrent_thread_safety_and_single_bvh():
