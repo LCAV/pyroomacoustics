@@ -3,3 +3,4 @@ mock>=2.0
 sphinx_rtd_theme
 sphinxcontrib-napoleon
 tabulate
+setuptools-scm>=8

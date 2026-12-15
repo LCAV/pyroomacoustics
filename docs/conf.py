@@ -137,7 +137,12 @@ copyright = (
 # built documents.
 #
 # The short X.Y version.
-from pyroomacoustics import __version__
+try:
+    from setuptools_scm import get_version
+
+    __version__ = get_version(root="..", relative_to=__file__)
+except Exception:
+    from pyroomacoustics import __version__
 
 version = __version__
 # The full version, including alpha/beta/rc tags.
