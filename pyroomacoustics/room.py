@@ -266,8 +266,16 @@ Or a different directivity can be used for each microphone by passing a list of
     # place the microphone array in the room
     room.add_microphone_array(mic_locs, directivity=[dir_1, dir_2])
 
-Directivity patterns are supported for both sources and microphones in ISM and
-ray tracing, as well as in general 3D polyhedral and mesh rooms.
+.. note::
+
+    With the legacy :py:class:`Room` facade, source and microphone
+    directivities are supported with the image source method (ISM) for
+    :py:class:`~pyroomacoustics.directivities.analytic.CardioidFamily` and
+    :py:class:`~pyroomacoustics.directivities.measured.MeasuredDirectivity`
+    objects. For full directivity support — including ray tracing and
+    :py:class:`~pyroomacoustics.directivities.harmonics.RealSphericalHarmonicsDirectivity`
+    in general 3D polyhedral and mesh rooms — use the stateless API in
+    :doc:`pyroomacoustics.simulation`.
 
 
 Create the Room Impulse Response

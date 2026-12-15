@@ -73,7 +73,9 @@ if __name__ == "__main__":
         plt.legend()
 
         plt.figure(2)
-        rt60 = result.measure_rt60(plot=True, decay_db=30.0, linear_domain_fit=True)
+        rt60 = result.measure_rt60(
+            plot=True, decay_db=30.0, label=name, linear_domain_fit=True
+        )
 
         print("  RT60:")
         print(f"    - Eyring   {rt60_eyring:.3f} s")
@@ -81,5 +83,4 @@ if __name__ == "__main__":
         print(f"    - Measured {rt60[0, 0]:.3f} s")
         print(f"  Computation time: {elapsed:.6f} s\n")
 
-    plt.legend()
     plt.show()

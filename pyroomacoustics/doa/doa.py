@@ -462,8 +462,8 @@ class DOA(object):
             )
 
             # stem for original doa
-            az_ref_1d = np.atleast_1d(azimuth_ref)
-            alpha_ref_1d = np.broadcast_to(np.atleast_1d(alpha_ref), az_ref_1d.shape)
+            az_ref_1d = np.ravel(azimuth_ref)
+            alpha_ref_1d = np.broadcast_to(np.ravel(alpha_ref), az_ref_1d.shape)
             for k in range(K):
                 ax.plot(
                     [az_ref_1d[k], az_ref_1d[k]],
@@ -489,8 +489,8 @@ class DOA(object):
         )
 
         # stem for reconstructed doa
-        az_rec_1d = np.atleast_1d(azimuth_recon)
-        alpha_rec_1d = np.broadcast_to(np.atleast_1d(alpha_recon), az_rec_1d.shape)
+        az_rec_1d = np.ravel(azimuth_recon)
+        alpha_rec_1d = np.broadcast_to(np.ravel(alpha_recon), az_rec_1d.shape)
         for k in range(K_est):
             ax.plot(
                 [az_rec_1d[k], az_rec_1d[k]],
