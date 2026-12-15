@@ -23,41 +23,44 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    # we use a white noise signal for the source
+    # White noise signal for the source
     nfft = 256
     fs = 16000
-    x = np.random.randn((nfft // 2 + 1) * nfft)
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((nfft // 2 + 1) * nfft)
 
-    # create anechoic room
-    room = pra.AnechoicRoom(fs=fs)
+    # Free-field (anechoic) geometry
+    geom = pra.AnechoicGeometry()
 
-    # place the source at a 90 degree angle and 5 meters distance from origin
+    # Source at 90 degrees azimuth and 5 meters from origin
     azimuth_true = np.pi / 2
-    room.add_source([5 * np.cos(azimuth_true), 5 * np.sin(azimuth_true), 0], signal=x)
+    source = [5.0 * np.cos(azimuth_true), 5.0 * np.sin(azimuth_true), 0.0]
 
-    # place the microphone array
-    mic_locs = np.c_[
-        [0.1, 0.1, 0],
-        [-0.1, 0.1, 0],
-        [-0.1, -0.1, 0],
-        [0.1, -0.1, 0],
-    ]
-    room.add_microphone_array(mic_locs)
+    # Microphone array in row-major (M, 3) coordinates
+    mic_locs = np.array(
+        [
+            [0.1, 0.1, 0.0],
+            [-0.1, 0.1, 0.0],
+            [-0.1, -0.1, 0.0],
+            [0.1, -0.1, 0.0],
+        ]
+    )
 
-    # run the simulation
-    room.simulate()
+    # Compute anechoic RIRs and render microphone signals
+    result = pra.compute_rir(geom, fs=fs, sources=source, mics=mic_locs)
+    mic_signals = result.render([x])
 
-    # create frequency-domain input for DOA algorithms
+    # Frequency-domain input for DOA algorithms
     X = pra.transform.stft.analysis(
-        room.mic_array.signals.T, nfft, nfft // 2, win=np.hanning(nfft)
+        mic_signals.T, nfft, nfft // 2, win=np.hanning(nfft)
     )
     X = np.swapaxes(X, 2, 0)
 
-    # perform DOA estimation
-    doa = pra.doa.algorithms[args.method](mic_locs, fs, nfft)
+    # Perform DOA estimation (DOA expects (dim, n_mics) array layout)
+    doa = pra.doa.algorithms[args.method](mic_locs.T, fs, nfft)
     doa.locate_sources(X)
 
-    # evaluate result
+    # Evaluate result
     print("Source is estimated at:", doa.azimuth_recon)
     print("Real source is at:", azimuth_true)
     print("Error:", pra.doa.circ_dist(azimuth_true, doa.azimuth_recon))

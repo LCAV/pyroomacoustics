@@ -23,6 +23,20 @@
 # not, see <https://opensource.org/licenses/MIT>.
 
 r"""
+.. note::
+
+    For new code, we recommend the stateless, thread-safe 3D simulation API in
+    :doc:`pyroomacoustics.simulation`, which decouples room geometry
+    (:py:class:`~pyroomacoustics.simulation.geometry.RoomGeometry`,
+    :py:class:`~pyroomacoustics.simulation.geometry.ShoeBoxGeometry`,
+    :py:class:`~pyroomacoustics.simulation.geometry.AnechoicGeometry`),
+    configuration, RIR computation, signal rendering, and background noise.
+    The stateful :py:class:`Room`, :py:class:`ShoeBox`, and
+    :py:class:`AnechoicRoom` classes documented on this page remain available
+    as a backwards-compatible 3D facade (with :py:meth:`Room.to_geometry`,
+    :py:meth:`Room.to_simulator`, and :py:meth:`Room.to_rir_result` bridge
+    methods). Note that 2D room simulation has been removed.
+
 Pyroomacoustics has a large number of configuration options for the simulation.
 Please consult the dedicated section about
 :py:mod:`pyroomacoustics.parameters`.
@@ -190,10 +204,12 @@ Adding source or microphone directivity
 The directivity pattern of a source or microphone can be conveniently set
 through the ``directivity`` keyword argument.
 
-First, a :py:obj:`pyroomacoustics.directivities.Directivity` object needs to be created. As of
-Sep 6, 2021, only frequency-independent directivities from the
+First, a :py:obj:`pyroomacoustics.directivities.Directivity` object needs to be created.
+Pyroomacoustics supports analytic frequency-independent directivities from the
 `cardioid family <https://en.wikipedia.org/wiki/Microphone#Cardioid,_hypercardioid,_supercardioid,_subcardioid>`_
-are supported, namely figure-eight, hypercardioid, cardioid, and subcardioid.
+(figure-eight, hypercardioid, cardioid, and subcardioid), real spherical harmonics
+directivities, and measured directivities (such as SOFA HRTFs and speaker/microphone
+measurements); see :doc:`pyroomacoustics.directivities`.
 
 Below is how a :py:obj:`pyroomacoustics.directivities.Directivity` object can be created, for
 example a hypercardioid pattern pointing at an azimuth angle of 90 degrees and a colatitude
@@ -250,11 +266,8 @@ Or a different directivity can be used for each microphone by passing a list of
     # place the microphone array in the room
     room.add_microphone_array(mic_locs, directivity=[dir_1, dir_2])
 
-.. warning::
-
-    As of Sep 6, 2021, setting directivity patterns for sources and microphone is only supported for
-    the image source method (ISM). Moreover, source direcitivities are only supported for
-    shoebox-shaped rooms.
+Directivity patterns are supported for both sources and microphones in ISM and
+ray tracing, as well as in general 3D polyhedral and mesh rooms.
 
 
 Create the Room Impulse Response
@@ -345,7 +358,7 @@ This example is partly exctracted from `./examples/room_from_rt60.py`.
     room.simulate()
 
     room.mic_array.to_wav(
-        f"examples/samples/guitar_16k_reverb_{args.method}.wav",
+        "examples/samples/guitar_16k_reverb.wav",
         norm=True,
         bitdepth=np.int16,
     )
@@ -428,7 +441,7 @@ We suggest to use ``max_order=3`` with the hybrid simulator.
 
 A few example programs are provided in ``./examples``.
 
-- ``./examples/ray_tracing.py`` demonstrates use of ray tracing for rooms of different sizes
+- ``./examples/raytracing.py`` demonstrates use of ray tracing for rooms of different sizes
   and with different amounts of reverberation
 - ``./examples/room_L_shape_3d_rt.py`` shows how to simulate a polyhedral room
 - ``./examples/room_from_stl.py`` demonstrates how to import a model from an STL file

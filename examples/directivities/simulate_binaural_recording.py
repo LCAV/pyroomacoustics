@@ -1,6 +1,6 @@
 # 2023 Robin Scheibler
 """
-This scripts simulates a binaural room impulse response
+This script simulates a binaural room impulse response.
 
 The directivity patterns are loaded from SOFA files.
 The SOFA format is described at https://www.sofaconventions.org
@@ -13,10 +13,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy import signal
-from scipy.fft import fft, fftfreq
 from scipy.io import wavfile
-from scipy.signal import fftconvolve
 
 import pyroomacoustics as pra
 from pyroomacoustics.directivities import MeasuredDirectivityFile, Rotation3D
@@ -55,12 +52,9 @@ if __name__ == "__main__":
         "--interp-n-points",
         type=int,
         default=1000,
-        help="Maximum order to use in the spherical harmonics interpolation",
+        help="Number of points to use in the spherical harmonics interpolation",
     )
     args = parser.parse_args()
-
-    interp_order = 12
-    interp_n_points = 1000
 
     fs, speech = wavfile.read(args.source)
     speech = speech * (0.95 / abs(speech).max())
@@ -77,7 +71,7 @@ if __name__ == "__main__":
     dir_left = hrtf.get_mic_directivity("left", orientation=orientation)
     dir_right = hrtf.get_mic_directivity("right", orientation=orientation)
 
-    room_dim = [6, 6, 2.4]
+    room_dim = [6.0, 6.0, 2.4]
 
     all_materials = {
         "east": pra.Material(
@@ -124,33 +118,31 @@ if __name__ == "__main__":
         ),
     }
 
-    room = pra.ShoeBox(
-        room_dim,
+    geom = pra.ShoeBoxGeometry(room_dim, materials=all_materials)
+    source = [1.5, 3.01, 1.044]
+    mics = [
+        pra.Microphone([1.1, 3.01, 2.2], directivity=dir_left, name="left"),
+        pra.Microphone([1.1, 3.01, 2.2], directivity=dir_right, name="right"),
+    ]
+
+    result = pra.compute_rir(
+        geom,
         fs=fs,
-        max_order=40,
-        # materials=pra.Material(0.5),
-        materials=all_materials,
-        air_absorption=True,
-        ray_tracing=False,
-        min_phase=False,
-        use_rand_ism=True,
-        max_rand_disp=0.05,
+        sources=source,
+        mics=mics,
+        medium=pra.Medium(air_absorption=True),
+        ism=pra.ISMConfig(max_order=40, use_rand_ism=True, max_rand_disp=0.05),
+        rir=pra.RIRConfig(min_phase=False),
+        seed=0,
     )
 
-    room.add_source([1.5, 3.01, 1.044], signal=speech)
-
-    room.add_microphone([1.1, 3.01, 2.2], directivity=dir_left)
-    room.add_microphone([1.1, 3.01, 2.2], directivity=dir_right)
-
-    room.simulate()
-
-    signals = room.mic_array.signals
+    signals = result.render([speech])
     signals *= 0.95 / abs(signals).max()
-    signals = (signals * 2**15).astype(np.int16)
+    signals = (signals * (2**15 - 1)).astype(np.int16)
     wavfile.write(args.output, fs, signals.T)
 
-    room.plot_rir(FD=True)
-    room.plot_rir(FD=False)
+    pra.plot_rir(result, FD=True)
+    pra.plot_rir(result, FD=False)
 
     fig = plt.figure()
     for idx, fb in enumerate(range(44)):
@@ -158,8 +150,5 @@ if __name__ == "__main__":
             break
         ax = fig.add_subplot(5, 10, idx + 1, projection="3d")
         dir_left.plot(freq_bin=fb, ax=ax, depth=True)
-        # ax.set_xticks([])
-        # ax.set_yticks([])
-        # ax.set_zticks([])
         ax.set_title(idx)
     plt.show()

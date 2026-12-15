@@ -15,29 +15,34 @@ source_dir = HyperCardioid(
     orientation=DirectionVector(azimuth=45, colatitude=90, degrees=True),
 )
 
-# create room
-room = pra.ShoeBox(
-    p=[7, 7, 3],
-    materials=pra.Material(0.4),
+# Create room geometry
+geom = pra.ShoeBoxGeometry([7.0, 7.0, 3.0], materials=pra.Material(0.4))
+
+# Source with directivity
+source = pra.Source([1.0, 1.0, 1.7], directivity=source_dir)
+
+# Linear microphone array with per-microphone directivities
+M = 2
+R_2d = pra.linear_2D_array(center=[5, 5], M=M, phi=0, d=0.7)
+mic_positions = np.column_stack((R_2d.T, np.ones(M)))
+mics = [
+    pra.Microphone(pos, directivity=d) for pos, d in zip(mic_positions, [dir_1, dir_2])
+]
+
+# Compute RIR
+result = pra.compute_rir(
+    geom,
     fs=16000,
-    max_order=40,
+    sources=source,
+    mics=mics,
+    ism=pra.ISMConfig(max_order=40),
 )
 
-# add source
-room.add_source([1, 1, 1.7], directivity=source_dir)
-
-# add linear microphone array
-M = 2
-R = pra.linear_2D_array(center=[5, 5], M=M, phi=0, d=0.7)
-R = np.concatenate((R, np.ones((1, M))))
-room.add_microphone_array(R, directivity=[dir_1, dir_2])
-
-# plot room
-fig, ax = room.plot()
+# Plot room and RIRs
+fig, ax = pra.plot_scene(geom, sources=source, mics=mics)
 ax.set_xlim([-1, 8])
 ax.set_ylim([-1, 8])
 ax.set_zlim([-1, 4])
 
-# plot
-room.plot_rir()
+pra.plot_rir(result)
 plt.show()
