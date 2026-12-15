@@ -20,6 +20,16 @@ Deprecated
   ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
   room simulation will be removed in a future release.
 
+Fixed
+~~~~~
+
+- Fix ``windows.blackman``, ``blackman_harris``, ``flattop``, ``bart`` and
+  ``bart_hann`` returning values that differ from their documented formulas
+  (and from ``scipy.signal.windows``): ``blackman`` and ``bart_hann`` normalized
+  the sample index twice, ``bart`` used the normalized index as a sample index,
+  and ``blackman_harris`` and ``flattop`` added the :math:`a_3` term instead of
+  subtracting it.
+
 
 `0.11.0`_ - 2026-12-12
 ----------------------
