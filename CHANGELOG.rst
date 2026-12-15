@@ -71,6 +71,12 @@ Added
   ``README.rst``, ``pyroomacoustics/room.py``) and tracked simulation examples
   in ``examples/`` for the stateless 3D simulation API, and fixed ReadTheDocs
   Sphinx builds when ``pyroomacoustics/version.py`` is absent.
+- Replaced static equal ray splits with a shared dynamic deterministic chunked
+  ray-tracing scheduler (``parallel_rt.hpp``) with chunk-ordered hit reduction
+  in both ``libroom.Geometry.ray_tracing`` and legacy ``libroom.Room.ray_tracing``,
+  eliminating hybrid-CPU P/E-core tail latency, removing ``n_workers`` copies
+  of directional histogram grids, and guaranteeing bit-for-bit identical
+  histograms across any ``num_threads``.
 
 Removed
 ~~~~~~~

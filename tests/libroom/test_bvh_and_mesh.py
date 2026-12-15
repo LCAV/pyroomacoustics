@@ -296,7 +296,7 @@ def test_from_mesh_minimal_tetrahedron():
 
 def test_multithreaded_ray_tracing_equivalence_and_determinism():
     """Multi-threaded ray tracing must match single-threaded specular results and be deterministic."""
-    # 1. Specular-only (no scattering): 1 thread vs 4 threads must match to float precision.
+    # 1. Specular-only (no scattering): 1 thread vs 4 threads must match bit-for-bit.
     room = _make_u_room_3d(
         height=3.0, absorption=0.25, scattering=0.0, max_order=1, ray_tracing=True
     )
@@ -315,9 +315,9 @@ def test_multithreaded_ray_tracing_equivalence_and_determinism():
         hist_4t = [h[0][0].copy() for h in room.rt_histograms]
 
         for h1, h4 in zip(hist_1t, hist_4t):
-            assert np.allclose(h1, h4, rtol=1e-5, atol=1e-5)
+            assert np.array_equal(h1, h4)
 
-        # 2. Directional mic specular equivalence (exercises lazy per-worker histograms).
+        # 2. Directional mic specular equivalence (exercises directional bins).
         room_dir = _make_u_room_3d(
             height=3.0, absorption=0.25, scattering=0.0, max_order=1, ray_tracing=True
         )
@@ -339,9 +339,10 @@ def test_multithreaded_ray_tracing_equivalence_and_determinism():
         dir_4t = [h.copy() for h in room_dir.rt_histograms[0][0]]
 
         for h1, h4 in zip(dir_1t, dir_4t):
-            assert np.allclose(h1, h4, rtol=1e-5, atol=1e-5)
+            assert np.array_equal(h1, h4)
 
-        # 3. With scattering + directional mic: deterministic for fixed seed & thread count.
+        # 3. With scattering + directional mic: bit-for-bit deterministic for
+        # fixed seed both across repeated runs and across different thread counts.
         room_scat = _make_u_room_3d(
             height=3.0, absorption=0.25, scattering=0.25, max_order=1, ray_tracing=True
         )
@@ -349,16 +350,64 @@ def test_multithreaded_ray_tracing_equivalence_and_determinism():
         room_scat.add_microphone([2.5, 1.0, 1.5], directivity=dir_obj)
         room_scat.set_ray_tracing(n_rays=2000, receiver_radius=0.5, time_thres=1.0)
 
+        pra.constants.set("num_threads", 1)
+        pra.random.seed(123)
+        room_scat.ray_tracing()
+        h_1t = [h.copy() for h in room_scat.rt_histograms[0][0]]
+
         pra.constants.set("num_threads", 4)
         pra.random.seed(123)
         room_scat.ray_tracing()
-        h_run1 = [h.copy() for h in room_scat.rt_histograms[0][0]]
+        h_4t_run1 = [h.copy() for h in room_scat.rt_histograms[0][0]]
 
         pra.random.seed(123)
         room_scat.ray_tracing()
-        h_run2 = [h.copy() for h in room_scat.rt_histograms[0][0]]
+        h_4t_run2 = [h.copy() for h in room_scat.rt_histograms[0][0]]
 
-        for a, b in zip(h_run1, h_run2):
+        for a, b, c in zip(h_1t, h_4t_run1, h_4t_run2):
             assert np.array_equal(a, b)
+            assert np.array_equal(b, c)
+
+        # 4. Multi-source legacy Room with multiband materials & scattering:
+        # bit-for-bit identical across thread counts (single base seed per source).
+        mb_mat = pra.Material(
+            energy_absorption={
+                "coeffs": [0.15, 0.2, 0.25, 0.3, 0.35, 0.4],
+                "center_freqs": [125, 250, 500, 1000, 2000, 4000],
+            },
+            scattering=0.25,
+        )
+        room_ms = pra.ShoeBox(
+            [7.0, 5.5, 3.0],
+            fs=16000,
+            materials=mb_mat,
+            max_order=1,
+            ray_tracing=True,
+        )
+        room_ms.add_source([1.5, 1.5, 1.5])
+        room_ms.add_source([5.0, 4.0, 1.8])
+        room_ms.add_microphone([3.5, 2.5, 1.4])
+        room_ms.set_ray_tracing(n_rays=1500, receiver_radius=0.5, time_thres=0.8)
+
+        pra.constants.set("num_threads", 1)
+        pra.random.seed(777)
+        room_ms.ray_tracing()
+        ms_1t = [room_ms.rt_histograms[0][s][0].copy() for s in range(2)]
+
+        pra.constants.set("num_threads", 4)
+        pra.random.seed(777)
+        room_ms.ray_tracing()
+        ms_4t = [room_ms.rt_histograms[0][s][0].copy() for s in range(2)]
+
+        for a, b in zip(ms_1t, ms_4t):
+            assert np.array_equal(a, b)
+
+        # 5. Legacy Room.ray_tracing rejects mismatched energy band count.
+        unit_vecs = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+        bad_energies = np.ones((2, 1), dtype=np.float32)
+        with pytest.raises(RuntimeError, match="energy bands"):
+            room_ms.room_engine.ray_tracing(
+                unit_vecs, bad_energies, np.array([1.5, 1.5, 1.5], dtype=np.float32), 2
+            )
     finally:
         pra.constants.set("num_threads", old_threads)

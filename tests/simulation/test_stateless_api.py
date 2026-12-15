@@ -924,3 +924,121 @@ def test_fractional_fs_and_seed_types():
             Simulator(geo, fs=bad_fs)
     with pytest.raises(TypeError, match="fs"):
         Simulator(geo, fs=True)
+
+
+@pytest.mark.parametrize("n_rays", [1, 63, 64, 65, 129, 5000])
+def test_dynamic_chunked_rt_bit_exact_across_thread_counts_and_sizes(n_rays):
+    """Dynamic deterministic chunking must be bit-for-bit identical across thread counts."""
+    mat = pra.Material(
+        energy_absorption={
+            "coeffs": [0.15, 0.2, 0.25, 0.3, 0.35, 0.4],
+            "center_freqs": [125, 250, 500, 1000, 2000, 4000],
+        },
+        scattering=0.25,
+    )
+    geo = RoomGeometry.from_floorplan(
+        [[0.0, 0.0], [0.0, 5.0], [3.0, 5.0], [3.0, 2.5], [6.0, 2.5], [6.0, 0.0]],
+        height=3.0,
+        materials=mat,
+    )
+    src = Source(
+        [1.5, 1.5, 1.5],
+        directivity=pra.directivities.Cardioid(
+            orientation=pra.directivities.DirectionVector(
+                azimuth=45, colatitude=90, degrees=True
+            )
+        ),
+    )
+    mics = [
+        Microphone([1.5, 4.0, 1.5]),
+        Microphone(
+            [4.5, 1.2, 1.5],
+            directivity=pra.directivities.Cardioid(
+                orientation=pra.directivities.DirectionVector(
+                    azimuth=180, colatitude=90, degrees=True
+                )
+            ),
+        ),
+    ]
+
+    ref = compute_rir(
+        geo,
+        sources=src,
+        mics=mics,
+        fs=16000,
+        ism=None,
+        rt=RayTracingConfig(n_rays=n_rays, receiver_radius=0.5, time_thres=0.5),
+        num_threads=1,
+        seed=2026,
+    )
+    for nt in (2, 4, 8):
+        cur = compute_rir(
+            geo,
+            sources=src,
+            mics=mics,
+            fs=16000,
+            ism=None,
+            rt=RayTracingConfig(n_rays=n_rays, receiver_radius=0.5, time_thres=0.5),
+            num_threads=nt,
+            seed=2026,
+        )
+        np.testing.assert_array_equal(cur.rirs, ref.rirs)
+        np.testing.assert_array_equal(cur.lengths, ref.lengths)
+
+
+def test_dynamic_chunked_rt_sliding_window_and_concurrent_oversubscription():
+    """Exercise sliding-window (>64 chunks) and nested ThreadPoolExecutor oversubscription."""
+    geo = ShoeBoxGeometry([8.0, 6.0, 3.0], materials=pra.Material(0.2, 0.2))
+    # 6000 rays -> 94 chunks (> 64-chunk window for 2-4 workers)
+    sim_1t = Simulator(
+        geo,
+        fs=16000,
+        ism=None,
+        rt=RayTracingConfig(n_rays=6000, receiver_radius=0.5, time_thres=0.8),
+        num_threads=1,
+    )
+    sim_4t = Simulator(
+        geo,
+        fs=16000,
+        ism=None,
+        rt=RayTracingConfig(n_rays=6000, receiver_radius=0.5, time_thres=0.8),
+        num_threads=4,
+    )
+
+    jobs = [
+        ([1.5 + 0.3 * i, 1.5, 1.5], [[6.0, 4.0, 1.5], [5.5, 2.0, 1.5]], 700 + i)
+        for i in range(4)
+    ]
+    ref_results = [sim_1t.compute_rir(s, m, seed=sd) for s, m, sd in jobs]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        par_results = list(
+            pool.map(lambda j: sim_4t.compute_rir(j[0], j[1], seed=j[2]), jobs)
+        )
+
+    for ref, par in zip(ref_results, par_results):
+        np.testing.assert_array_equal(par.rirs, ref.rirs)
+        np.testing.assert_array_equal(par.lengths, ref.lengths)
+
+    # Low-level C++ Geometry.ray_tracing edge cases: num_threads=0, n_rays=0, n_mics=0
+    cpp_geo = geo.compile()
+    rt_params = pra.libroom.RTParams(
+        sound_speed=343.0,
+        energy_thres=1e-7,
+        time_thres=0.5,
+        receiver_radius=0.5,
+        hist_bin_size=0.004,
+    )
+    mic_spec = [pra.libroom.MicSpec3D(np.array([6.0, 4.0, 1.5], dtype=np.float32))]
+    src_pt = np.array([1.5, 1.5, 1.5], dtype=np.float32)
+
+    rt_nt0 = cpp_geo.ray_tracing(src_pt, mic_spec, 400, rt_params, 0, 123)
+    rt_nt1 = cpp_geo.ray_tracing(src_pt, mic_spec, 400, rt_params, 1, 123)
+    assert np.any(rt_nt0.histograms[0][0] > 0.0)
+    np.testing.assert_array_equal(rt_nt0.histograms[0][0], rt_nt1.histograms[0][0])
+
+    rt_zero_rays = cpp_geo.ray_tracing(src_pt, mic_spec, 0, rt_params, 4, 123)
+    assert np.all(rt_zero_rays.histograms[0][0] == 0.0)
+
+    rt_no_mics = cpp_geo.ray_tracing(src_pt, [], 200, rt_params, 4, 123)
+    assert len(rt_no_mics.histograms) == 0

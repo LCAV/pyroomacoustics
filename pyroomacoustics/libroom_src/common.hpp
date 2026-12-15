@@ -150,6 +150,27 @@ class Histogram2D
       counts.col(col) += 1;
     }
 
+    void log_col_raw(Eigen::Index col, const float *val, Eigen::Index n_bands)
+    {
+      static_assert(!Eigen::ArrayXXf::IsRowMajor && !Eigen::ArrayXXi::IsRowMajor,
+                    "Histogram2D::log_col_raw assumes column-major Eigen storage");
+      if (col < 0 || n_bands <= 0)
+        return;
+
+      if (n_bands > array.rows())
+        resize_rows(static_cast<int>(n_bands));
+      if (col >= array.cols())
+        resize_cols(get_new_size(col, array.cols()));
+
+      float *dst = array.data() + col * array.rows();
+      int *cnt = counts.data() + col * counts.rows();
+      for (Eigen::Index b = 0; b < n_bands; ++b)
+      {
+        dst[b] += val[b];
+        cnt[b] += 1;
+      }
+    }
+
     void log_row(Eigen::Index row, const Eigen::ArrayXf &val)
     {
       if (row >= array.rows())
