@@ -26,11 +26,11 @@ size_opts = {
 
 def get_rir(size, reverb):
     mult = size_opts[size]["mult"]
-    footprint = mult * np.array([[0, 0], [0, 4], [3, 2], [3, 0]])
+    floorplan = mult * np.array([[0, 0], [0, 4], [3, 2], [3, 0]])
     mat = pra.Material(reverb_opts[reverb]["e_abs"])
 
-    geom = pra.RoomGeometry.from_footprint(
-        footprint,
+    geom = pra.RoomGeometry.from_floorplan(
+        floorplan,
         height=mult * 2.5,
         materials=mat,
     )

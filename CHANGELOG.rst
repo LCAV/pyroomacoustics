@@ -80,7 +80,7 @@ Removed
   Python API (2D ``ShoeBox``, ``AnechoicRoom(dim=2)``, ``wall_factory`` with 2D
   corners, and 2D room plotting/simulation paths). Creating a 3D room from a 2D
   floor polygon via ``Room.from_corners(...).extrude(height)`` (and the new
-  ``RoomGeometry.from_footprint(...)``) continues to work, as do 2D microphone
+  ``RoomGeometry.from_floorplan(...)``) continues to work, as do 2D microphone
   array geometry helpers for DOA and beamforming.
 
 

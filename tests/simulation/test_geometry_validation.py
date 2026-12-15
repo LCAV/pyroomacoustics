@@ -194,7 +194,7 @@ def test_valid_geometries():
 
     # Non-convex L-shaped and U-shaped extruded polygon rooms
     l_corners = [[0, 0], [5, 0], [5, 2], [2, 2], [2, 4], [0, 4]]
-    geo_l = RoomGeometry.from_footprint(l_corners, height=3.0)
+    geo_l = RoomGeometry.from_floorplan(l_corners, height=3.0)
     rep_l = geo_l.validate()
     assert rep_l.is_valid
     assert np.isclose(rep_l.volume, (5 * 2 + 2 * 2) * 3.0)
@@ -212,7 +212,7 @@ def test_valid_geometries():
         [2, 5],
         [0, 5],
     ]
-    geo_u = RoomGeometry.from_footprint(u_corners, height=3.0)
+    geo_u = RoomGeometry.from_floorplan(u_corners, height=3.0)
     rep_u = geo_u.validate()
     assert rep_u.is_valid
     assert np.isclose(rep_u.volume, (6 * 5 - 2 * 3) * 3.0)
@@ -637,7 +637,7 @@ def test_non_convex_polygon_t_junction_bvh_and_translated_walls():
     # L-shaped extruded room with a split side wall (T-junction) forcing BVH parity
     # on non-convex floor and ceiling polygons (exercises 2D ear-finding).
     l_corners = [[0, 0], [5, 0], [5, 2], [2, 2], [2, 4], [0, 4]]
-    geo_l = RoomGeometry.from_footprint(l_corners, height=3.0)
+    geo_l = RoomGeometry.from_floorplan(l_corners, height=3.0)
     walls = list(geo_l.wall_corners)
     # Wall 0 runs from (0,0) to (5,0); split it at x=2.5 into two half-walls.
     w0_a = np.array([[0, 0, 0], [2.5, 0, 0], [2.5, 0, 3], [0, 0, 3]], dtype=np.float64)
@@ -842,9 +842,9 @@ def test_tol_validation_and_constructor_edge_cases():
     with pytest.raises(ValueError, match="inward-pointing"):
         RoomGeometry.from_walls(room_raw.walls, validate=True)
 
-    # RoomGeometry.from_footprint rejects duplicate consecutive vertices
+    # RoomGeometry.from_floorplan rejects duplicate consecutive vertices
     with pytest.raises(ValueError, match="duplicate consecutive"):
-        RoomGeometry.from_footprint(
+        RoomGeometry.from_floorplan(
             [[0.0, 0.0], [4.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]], height=2.5
         )
 

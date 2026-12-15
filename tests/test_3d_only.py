@@ -224,10 +224,10 @@ def test_is_inside_validates_shape_for_all_room_types():
 def test_extrude_normalizes_v_vec_and_from_corners_accepts_material_tuple():
     mats_tuple = tuple(pra.Material(0.1 * (i + 1)) for i in range(4))
     room = pra.Room.from_corners(_square_corners(), fs=8000, materials=mats_tuple)
-    # Non-unit v_vec is normalized to match RoomGeometry.from_footprint
+    # Non-unit v_vec is normalized to match RoomGeometry.from_floorplan
     room.extrude(3.0, v_vec=[0.0, 0.0, 2.0])
     assert np.isclose(room.get_volume(), 36.0)
-    geo = pra.RoomGeometry.from_footprint(
+    geo = pra.RoomGeometry.from_floorplan(
         _square_corners().T, height=3.0, v_vec=[0.0, 0.0, 2.0]
     )
     assert np.isclose(room.get_volume(), geo.volume)
