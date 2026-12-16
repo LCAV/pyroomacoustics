@@ -184,6 +184,8 @@ def plot_scene(
         ax.add_collection3d(poly)
 
     has_drawn_img = False
+    dir_az = None
+    dir_co = None
     src_ch_offset = 0
     for i, src in enumerate(src_tuple):
         ax.scatter(
@@ -196,13 +198,14 @@ def plot_scene(
             edgecolor=cmap(1.0),
         )
         if plot_directivity:
-            az = np.linspace(0, 360, 361)
-            co = np.linspace(0, 180, 180)
             for d in src.directivities:
                 if d is not None and hasattr(d, "plot_response"):
+                    if dir_az is None:
+                        dir_az = np.linspace(0, 360, 361)
+                        dir_co = np.linspace(0, 180, 180)
                     ax = d.plot_response(
-                        azimuth=az,
-                        colatitude=co,
+                        azimuth=dir_az,
+                        colatitude=dir_co,
                         degrees=True,
                         ax=ax,
                         offset=src.position,
@@ -242,13 +245,14 @@ def plot_scene(
             c="k",
         )
         if plot_directivity:
-            az = np.linspace(0, 360, 361)
-            co = np.linspace(0, 180, 180)
             for d in mic.directivities:
                 if d is not None and hasattr(d, "plot_response"):
+                    if dir_az is None:
+                        dir_az = np.linspace(0, 360, 361)
+                        dir_co = np.linspace(0, 180, 180)
                     ax = d.plot_response(
-                        azimuth=az,
-                        colatitude=co,
+                        azimuth=dir_az,
+                        colatitude=dir_co,
                         degrees=True,
                         ax=ax,
                         offset=mic.position,

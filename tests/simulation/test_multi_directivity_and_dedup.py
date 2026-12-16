@@ -14,9 +14,11 @@ from pyroomacoustics.directivities import (
     FigureEight,
     HyperCardioid,
     MeasuredDirectivity,
+    Omnidirectional,
     Rotation3D,
 )
 from pyroomacoustics.simulation import (
+    DiffuseNoise,
     ISMConfig,
     Medium,
     Microphone,
@@ -256,20 +258,39 @@ def test_colocated_rt_preserves_spatial_coherence_and_foa_energy():
     )
     np.testing.assert_allclose(res_opp.rirs[0, 0], -res_opp.rirs[1, 0], atol=1e-12)
 
-    # 3. FOA B-format [None (W), X, Y, Z]: E[X^2 + Y^2 + Z^2] == E[W^2] for unit-norm DOAs
+    # 3. FOA B-format [None (W), X, Y, Z] + Cardioid (+x):
+    #    - E[X^2 + Y^2 + Z^2] == E[W^2] for unit-norm DOAs
+    #    - Cardioid(+x) == 0.5 * W + 0.5 * X identically when sharing RT draws
+    #    - Merged W energy matches standalone omni Microphone energy
     fy = FigureEight(
         orientation=DirectionVector(azimuth=90, colatitude=90, degrees=True)
     )
     fz = FigureEight(orientation=DirectionVector(azimuth=0, colatitude=0, degrees=True))
+    card_x = Cardioid(
+        orientation=DirectionVector(azimuth=0, colatitude=90, degrees=True)
+    )
     res_foa = sim.compute_rir(
         [1.5, 1.5, 1.5],
-        Microphone([5.0, 3.8, 1.6], directivity=[None, fx_pos, fy, fz]),
+        Microphone([5.0, 3.8, 1.6], directivity=[None, fx_pos, fy, fz, card_x]),
         seed=42,
     )
     e_w = float(np.sum(res_foa.rirs[0, 0] ** 2))
     e_xyz = float(np.sum(res_foa.rirs[1:4, 0] ** 2))
     assert e_w > 0.0
     assert abs(e_xyz / e_w - 1.0) < 0.1
+    np.testing.assert_allclose(
+        res_foa.rirs[4, 0],
+        0.5 * (res_foa.rirs[0, 0] + res_foa.rirs[1, 0]),
+        atol=1e-12,
+    )
+
+    res_omni_only = sim.compute_rir(
+        [1.5, 1.5, 1.5],
+        Microphone([5.0, 3.8, 1.6]),
+        seed=42,
+    )
+    e_omni = float(np.sum(res_omni_only.rirs[0, 0] ** 2))
+    assert abs(e_w / e_omni - 1.0) < 0.15
 
 
 def test_colocated_measured_directivities_same_and_different_grids():
@@ -489,6 +510,15 @@ def test_review_edge_cases_validation_dedup_sources_hoa_and_plateaus():
         view="3d",
     )
     plt.close(fig)
+    fig_top, _ = plot_scene(
+        geo,
+        sources=srcs_multi,
+        mics=[hoa_mic],
+        result=res_hoa,
+        img_order=1,
+        view="top",
+    )
+    plt.close(fig_top)
 
     # 4. AnechoicGeometry + multi-directivity + return_paths
     res_an = compute_rir(
@@ -501,21 +531,224 @@ def test_review_edge_cases_validation_dedup_sources_hoa_and_plateaus():
     assert res_an.rirs.shape[:2] == (2, 2)
     assert len(res_an.ism_paths) == 2
 
-    # 5. directional_sequence with interior zero-probability CDF plateaus and n_taps > 1
+    # 5. directional_sequence with interior zero-probability CDF plateaus and n_taps > 1:
+    #    poison zero-probability rows with 1e6 and verify exact match to brute-force z > cdf
     rng_data = np.random.default_rng(7)
     n_dirs, n_bins, n_taps = 16, 10, 8
     hist = rng_data.uniform(0.0, 1.0, size=(n_dirs, n_bins))
     hist[3:10, :] = 0.0  # interior zero plateau
-    times = np.sort(0.01 + rng_data.uniform(0.0, n_bins * 0.004, size=100))
+    t0, hist_bin_size, fs = 0.01, 0.004, 16000
+    times = np.sort(t0 + rng_data.uniform(0.0, n_bins * hist_bin_size, size=100))
     resp_ir = rng_data.standard_normal((n_dirs, n_taps))
+    resp_ir[3:10, :] = 1e6  # must never be sampled
     seq_ir = directional_sequence(
-        0.01,
+        t0,
         times,
         resp_ir,
         hist,
-        0.004,
-        16000,
+        hist_bin_size,
+        fs,
         rng=np.random.default_rng(5),
         num_threads=1,
     )
-    assert seq_ir.ndim == 1 and np.all(np.isfinite(seq_ir)) and np.any(seq_ir != 0.0)
+
+    from pyroomacoustics import libroom
+    from pyroomacoustics.simulation.rt import binary_sequence, seq_rolling_power
+
+    rng_ref = np.random.default_rng(5)
+    seq_bp = binary_sequence(times, fs, rng=rng_ref)
+    hbss_local = max(1, int(round(hist_bin_size * fs)))
+    seq_power = seq_rolling_power(seq_bp, hbss_local, filter_length_mult=2)
+    nonzero = seq_power > 1e-10
+    seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
+    indices = (times * fs).astype(np.int64)
+    bins = np.clip(
+        np.floor((times - t0) / hist_bin_size).astype(np.int64), 0, n_bins - 1
+    )
+    cumul_hist = np.cumsum(hist, axis=0)
+    cdf = cumul_hist / cumul_hist[[-1], :]
+    z = rng_ref.uniform(size=bins.shape[0])
+    r_ind = np.minimum(np.sum(z[None, :] > cdf[:, bins], axis=0), n_dirs - 1)
+    assert not np.any((r_ind >= 3) & (r_ind < 10))
+    signs = 2.0 * rng_ref.integers(0, 2, size=len(indices)) - 1.0
+    scale = signs * np.sqrt(seq_power_norm[indices])
+    seq_ref = np.zeros(int(np.max(indices)) + n_taps + 1, dtype=np.float64)
+    weighted_irs = np.ascontiguousarray(
+        resp_ir[r_ind, :] * scale[:, None], dtype=np.float64
+    )
+    libroom.delay_sum(
+        weighted_irs,
+        indices.astype(np.int32),
+        seq_ref,
+        1,
+    )
+    np.testing.assert_array_equal(seq_ir, seq_ref)
+    assert np.max(np.abs(seq_ir)) < 1e3
+
+
+def test_omnidirectional_gain_and_colocated_merge():
+    """Omnidirectional(gain=g) uses 1-bin omni RT standalone and merges cleanly when co-located."""
+    geo = ShoeBoxGeometry([6.0, 5.0, 3.0], materials=pra.Material(0.25, 0.2))
+    sim = Simulator(
+        geo,
+        fs=16000,
+        ism=ISMConfig(max_order=1),
+        rt=RayTracingConfig(n_rays=1000, receiver_radius=0.5, time_thres=0.4),
+        num_threads=2,
+    )
+
+    # 1. Standalone Omnidirectional(gain=2.0) matches 2.0 * None (1-bin omni parity)
+    omni_2 = Omnidirectional(gain=2.0)
+    res_none = sim.compute_rir([1.5, 1.5, 1.5], Microphone([4.5, 3.5, 1.5]), seed=33)
+    res_omni2 = sim.compute_rir(
+        [1.5, 1.5, 1.5],
+        Microphone([4.5, 3.5, 1.5], directivity=omni_2),
+        seed=33,
+    )
+    assert np.any(res_none.rirs != 0.0)
+    np.testing.assert_allclose(res_omni2.rirs, 2.0 * res_none.rirs, atol=1e-12)
+
+    # 2. Co-located [Omnidirectional(gain=2.0), md_l] merges into md_l's grid with exact 2x gain
+    md_l = _make_synthetic_measured_directivity(
+        n_dirs=32, n_taps=128, scale=1.0, seed=1
+    )
+    md_r = _make_synthetic_measured_directivity(
+        n_dirs=32, n_taps=128, scale=-1.0, seed=1
+    )
+    res_none_md = sim.compute_rir(
+        [1.5, 1.5, 1.5],
+        Microphone([4.5, 3.5, 1.5], directivity=[None, md_l]),
+        seed=33,
+    )
+    res_omni2_md = sim.compute_rir(
+        [1.5, 1.5, 1.5],
+        Microphone([4.5, 3.5, 1.5], directivity=[omni_2, md_l]),
+        seed=33,
+    )
+    np.testing.assert_allclose(
+        res_omni2_md.rirs[0, 0], 2.0 * res_none_md.rirs[0, 0], atol=1e-12
+    )
+    np.testing.assert_array_equal(res_omni2_md.rirs[1, 0], res_none_md.rirs[1, 0])
+
+    # 3. [None, md_l, md_r]: omni merged into binaural measured grid preserves exact L/R negation
+    res_omni_bin = sim.compute_rir(
+        [1.5, 1.5, 1.5],
+        Microphone([4.5, 3.5, 1.5], directivity=[None, md_l, md_r]),
+        seed=33,
+    )
+    assert res_omni_bin.rirs.shape[:2] == (3, 1)
+    assert np.any(res_omni_bin.rirs[0, 0] != 0.0)
+    np.testing.assert_allclose(
+        res_omni_bin.rirs[1, 0], -res_omni_bin.rirs[2, 0], atol=1e-10
+    )
+
+
+def test_multiband_air_abs_interleaved_mics_diffuse_noise_and_empty_result():
+    """Cover multiband + air absorption RT groups, interleaved mics, DiffuseNoise, and edge RIRResult."""
+    mat = pra.Material(
+        {
+            "coeffs": [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4],
+            "center_freqs": [125, 250, 500, 1000, 2000, 4000, 8000],
+        },
+        scattering=0.2,
+    )
+    geo = ShoeBoxGeometry([6.0, 5.0, 3.0], materials=mat)
+    fx_pos = FigureEight(
+        orientation=DirectionVector(azimuth=0, colatitude=90, degrees=True)
+    )
+    fx_neg = FigureEight(
+        orientation=DirectionVector(azimuth=180, colatitude=90, degrees=True)
+    )
+    d_src = Cardioid(
+        orientation=DirectionVector(azimuth=0, colatitude=90, degrees=True)
+    )
+
+    # 1. Multiband + Medium(air_absorption=True) + return_components with identical co-located sources
+    sim = Simulator(
+        geo,
+        fs=16000,
+        medium=Medium(air_absorption=True),
+        ism=ISMConfig(max_order=1),
+        rt=RayTracingConfig(n_rays=800, receiver_radius=0.5, time_thres=0.4),
+        num_threads=2,
+    )
+    res_mb = sim.compute_rir(
+        sources=Source([1.5, 1.5, 1.5], directivity=[d_src, d_src]),
+        mics=Microphone([4.5, 3.5, 1.5], directivity=[None, fx_pos, fx_neg]),
+        seed=51,
+        return_components=True,
+    )
+    assert np.all(np.isfinite(res_mb.rirs))
+    assert np.any(res_mb.rt_rirs != 0.0)
+    # Co-located opposite FigureEights stay exact negatives through multiband + air absorption
+    np.testing.assert_allclose(res_mb.rt_rirs[1, 0], -res_mb.rt_rirs[2, 0], atol=1e-12)
+    # Identical co-located sources have identical ISM and RT components
+    np.testing.assert_array_equal(res_mb.ism_rirs[:, 0, :], res_mb.ism_rirs[:, 1, :])
+    np.testing.assert_array_equal(res_mb.rt_rirs[:, 0, :], res_mb.rt_rirs[:, 1, :])
+
+    # 2. Interleaved co-located mics [Mic(A, fx_pos), Mic(B, None), Mic(A, fx_neg)]
+    #    still share RT draws at A and map back to original channel order
+    res_interleaved = sim.compute_rir(
+        sources=[1.5, 1.5, 1.5],
+        mics=[
+            Microphone([4.5, 3.5, 1.5], directivity=fx_pos),
+            Microphone([2.5, 3.5, 1.5]),
+            Microphone([4.5, 3.5, 1.5], directivity=fx_neg),
+        ],
+        seed=51,
+        return_components=True,
+    )
+    assert res_interleaved.rirs.shape[:2] == (3, 1)
+    assert res_interleaved.mic_channel_counts == (1, 1, 1)
+    np.testing.assert_allclose(
+        res_interleaved.rt_rirs[0, 0], -res_interleaved.rt_rirs[2, 0], atol=1e-12
+    )
+
+    # 3. DiffuseNoise accepts multi-channel all-omni mics and rejects directional multi-channel mics
+    geo_sb = ShoeBoxGeometry([6.0, 5.0, 3.0], materials=pra.Material(0.3))
+    res_omni_multi = compute_rir(
+        geo_sb,
+        sources=[1.5, 1.5, 1.5],
+        mics=[
+            Microphone([4.0, 3.0, 1.5], directivity=[None, Omnidirectional(gain=1.0)]),
+            Microphone([4.2, 3.0, 1.5]),
+        ],
+        fs=16000,
+        ism=ISMConfig(max_order=1),
+    )
+    assert res_omni_multi.has_directional_mics is False
+    sig = np.random.default_rng(0).standard_normal(512)
+    noisy = res_omni_multi.render([sig], noise=DiffuseNoise(snr=10.0), seed=0)
+    assert noisy.shape[0] == 3 and np.all(np.isfinite(noisy))
+
+    res_dir_multi = compute_rir(
+        geo_sb,
+        sources=[1.5, 1.5, 1.5],
+        mics=[
+            Microphone([4.0, 3.0, 1.5], directivity=[None, fx_pos]),
+            Microphone([4.2, 3.0, 1.5]),
+        ],
+        fs=16000,
+        ism=ISMConfig(max_order=1),
+    )
+    assert res_dir_multi.has_directional_mics is True
+    with pytest.raises(ValueError, match="directional"):
+        res_dir_multi.render([sig], noise=DiffuseNoise(snr=10.0), seed=0)
+
+    # 4. RIRResult edge cases: n_mics == 0 and negative channel counts
+    empty_res = RIRResult(
+        rirs=np.zeros((0, 1, 8), dtype=np.float64),
+        lengths=np.zeros((0, 1), dtype=np.int64),
+        fs=16000,
+        mic_channel_counts=(),
+    )
+    assert empty_res.n_mics == 0
+    assert empty_res.mic_channel_counts == ()
+
+    with pytest.raises(ValueError, match="mic_channel_counts"):
+        RIRResult(
+            rirs=np.zeros((3, 1, 8), dtype=np.float64),
+            lengths=np.full((3, 1), 8, dtype=np.int64),
+            fs=16000,
+            mic_channel_counts=(-1, 4),
+        )

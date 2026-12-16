@@ -730,12 +730,12 @@ class RIRResult:
 
     @property
     def n_mics(self) -> int:
-        """Number of microphones."""
+        """Total number of flattened microphone channels (``sum(mic_channel_counts)``)."""
         return int(self.rirs.shape[0])
 
     @property
     def n_sources(self) -> int:
-        """Number of sources."""
+        """Total number of flattened source channels (``sum(source_channel_counts)``)."""
         return int(self.rirs.shape[1])
 
     @property

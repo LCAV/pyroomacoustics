@@ -582,7 +582,7 @@ class Simulator:
 
                 for rx_idx in rx_list:
                     d = rx_dirs[rx_idx]
-                    if d is None:
+                    if not _is_directional_directivity(d):
                         omni_rxs.append(rx_idx)
                     else:
                         if isinstance(d, MeasuredDirectivity):
@@ -608,10 +608,18 @@ class Simulator:
                     mic_specs.append(libroom.MicSpec3D(pos_f32))
                     dir_resps = [
                         {
-                            "response": np.ones(1, dtype=np.float64),
+                            "response": np.full(
+                                1,
+                                (
+                                    1.0
+                                    if rx_dirs[rx_idx] is None
+                                    else float(rx_dirs[rx_idx]._gain)
+                                ),
+                                dtype=np.float64,
+                            ),
                             "is_impulse_response": False,
                         }
-                        for _ in omni_rxs
+                        for rx_idx in omni_rxs
                     ]
                     rt_groups.append(
                         {
@@ -635,11 +643,12 @@ class Simulator:
                         dir_resps = []
                         for rx_idx in grp_rxs:
                             d = rx_dirs[rx_idx]
-                            if d is None:
+                            if not _is_directional_directivity(d):
+                                gain = 1.0 if d is None else float(d._gain)
                                 dir_resps.append(
                                     {
-                                        "response": np.ones(
-                                            dv.shape[0], dtype=np.float64
+                                        "response": np.full(
+                                            dv.shape[0], gain, dtype=np.float64
                                         ),
                                         "is_impulse_response": False,
                                     }
@@ -666,22 +675,19 @@ class Simulator:
             )
             rt_groups = [rt_groups[i] for i in order]
             mic_specs = [mic_specs[i] for i in order]
-            n_groups = len(rt_groups)
 
             # Deduplicate identical co-located (source_pos, source_directivity) RT passes
             # and track `tx_to_rt_src` so Stage 3 RT synthesis also shares draws across
             # identical co-located source channels.
             rt_group_histograms = []
-            cached_src_rt: List[Tuple[int, object, object]] = []
+            cached_src_rt: List[Tuple[int, object]] = []
             tx_to_rt_src: List[int] = []
             rt_src_positions: List[np.ndarray] = []
             for tx in range(n_tx):
                 u_s = tx_to_usrc[tx]
                 s_dir = tx_dirs[tx]
                 rt_src_idx = None
-                for idx_prev, (prev_u_s, prev_dir, _prev_res) in enumerate(
-                    cached_src_rt
-                ):
+                for idx_prev, (prev_u_s, prev_dir) in enumerate(cached_src_rt):
                     if prev_u_s != u_s:
                         continue
                     same_dir = False
@@ -740,7 +746,7 @@ class Simulator:
                             cpp_seed,
                         )
                     rt_src_idx = len(cached_src_rt)
-                    cached_src_rt.append((u_s, s_dir, rt_res))
+                    cached_src_rt.append((u_s, s_dir))
                     rt_src_positions.append(tx_positions[tx])
                     per_group_hists = []
                     for g_idx, grp in enumerate(rt_groups):
