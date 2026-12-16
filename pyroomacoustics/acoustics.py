@@ -841,10 +841,12 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             The per-band energy of the input signal.
         """
         coeffs, _ = self.wavelet_analysis(x, oversampling=oversampling)
-        energy = 2.0 * np.array([(abs(w) ** 2).sum() for w in coeffs])
+        energy = 2.0 * np.stack(
+            [(np.abs(w) ** 2).sum(axis=-1) for w in coeffs], axis=-1
+        )
         return energy
 
-    def analysis(self, x, band=None, oversampling=2):
+    def analysis(self, x, band=None, oversampling=2, workers=None):
         """
         Process a signal x through the filter bank
 
@@ -857,6 +859,9 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             analyzed and returned.
         oversampling: int
             Oversampling of FFT to use (default: 2).
+        workers: int, optional
+            Maximum number of workers for parallel FFT computation (forwarded
+            to ``scipy.fft``).
 
         Returns
         -------
@@ -879,14 +884,18 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         n_samples = x.shape[-1]
         n_fft = 2 ** math.ceil(math.log2(max(2, oversampling * n_samples)))
         fft_dtype = np.float32 if x.dtype == np.float32 else np.float64
-        X = sp_fft.rfft(x, axis=-1, n=n_fft)
+        X = sp_fft.rfft(x, axis=-1, n=n_fft, workers=workers)
         G_sq = self._get_window_sq(n_fft, dtype=fft_dtype)
 
         if isinstance(bands, int):
-            return sp_fft.irfft(X * G_sq[bands], axis=-1, n=n_fft)[..., :n_samples]
+            return sp_fft.irfft(X * G_sq[bands], axis=-1, n=n_fft, workers=workers)[
+                ..., :n_samples
+            ]
 
         W = G_sq if bands is None else G_sq[bands]
-        y = sp_fft.irfft(X[..., None, :] * W, axis=-1, n=n_fft)[..., :n_samples]
+        y = sp_fft.irfft(X[..., None, :] * W, axis=-1, n=n_fft, workers=workers)[
+            ..., :n_samples
+        ]
         if y.shape[-2] == 1:
             return y[..., 0, :]
         return np.moveaxis(y, -2, -1)

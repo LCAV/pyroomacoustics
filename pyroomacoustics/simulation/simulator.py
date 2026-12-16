@@ -43,7 +43,7 @@ from .ism import compute_ism_rir
 from .medium import Medium
 from .noise import _is_directional_directivity
 from .result import ISMPaths, RIRResult
-from .rt import compute_rt_rirs_group
+from .rt import MarginalRTHistogram, compute_rt_rirs_group
 from .transducers import (
     MicrophonesInput,
     SourcesInput,
@@ -248,6 +248,7 @@ class Simulator:
                 fibonacci_spherical_sampling(self._rt.receiver_n_directions).T,
                 dtype=np.float32,
             )
+            self._rt_default_dir_grid = libroom.DirectionGrid(self._rt_default_mic_dirs)
 
     @property
     def geometry(self) -> RoomGeometry:
@@ -571,12 +572,18 @@ class Simulator:
 
             mic_specs = []
             rt_groups = []  # list of dicts: {u_m, rx_indices, dir_responses}
+            # Share one C++ DirectionGrid across rotated orientations of the same
+            # measured grid (rotating incoming ray directions into local frame).
+            local_dir_grids = {}
+            max_rt_dirs = self._rt.receiver_n_directions
+
             for u_m in range(n_umics):
                 pos_f32 = umic_locs_f32[u_m]
                 rx_list = umic_rx_indices[u_m]
 
-                # Group channels at u_m by their directional grid.
-                dir_grid_groups = []  # list of (dir_vectors, [rx_idx, ...])
+                # Group channels at u_m by their directional grid & orientation.
+                # Each entry: (dv_world, c_grid, inv_rot_or_None, [rx_idx, ...])
+                dir_grid_groups = []
                 grid_key_to_idx = {}
                 omni_rxs = []
 
@@ -585,23 +592,41 @@ class Simulator:
                     if not _is_directional_directivity(d):
                         omni_rxs.append(rx_idx)
                     else:
-                        if isinstance(d, MeasuredDirectivity):
-                            dv = np.ascontiguousarray(
-                                d.get_direction_vectors(), dtype=np.float32
+                        if (
+                            isinstance(d, MeasuredDirectivity)
+                            and d.n_directions <= max_rt_dirs
+                        ):
+                            local_f32 = np.ascontiguousarray(
+                                d._local_dirs, dtype=np.float32
                             )
-                            # Normalize -0.0f -> +0.0f so equivalent grids share keys.
-                            dv_key_arr = dv + np.float32(0.0)
-                            g_key = ("measured", dv.shape, dv_key_arr.tobytes())
+                            local_key_arr = local_f32 + np.float32(0.0)
+                            l_key = (local_f32.shape, local_key_arr.tobytes())
+                            c_grid = local_dir_grids.get(l_key)
+                            if c_grid is None:
+                                c_grid = libroom.DirectionGrid(local_f32)
+                                local_dir_grids[l_key] = c_grid
+                            inv_rot = np.ascontiguousarray(
+                                d._orientation._rot_matrix.T, dtype=np.float32
+                            )
+                            inv_rot_key = (inv_rot + np.float32(0.0)).tobytes()
+                            g_key = ("measured", l_key, inv_rot_key)
+                            dv = None  # lazily computed only if group is new
                         else:
                             dv = self._rt_default_mic_dirs
+                            c_grid = self._rt_default_dir_grid
+                            inv_rot = None
                             g_key = ("default",)
                         g_idx = grid_key_to_idx.get(g_key)
                         if g_idx is None:
+                            if dv is None:
+                                dv = np.ascontiguousarray(
+                                    d.get_direction_vectors(), dtype=np.float32
+                                )
                             g_idx = len(dir_grid_groups)
                             grid_key_to_idx[g_key] = g_idx
-                            dir_grid_groups.append((dv, [rx_idx]))
+                            dir_grid_groups.append((dv, c_grid, inv_rot, [rx_idx]))
                         else:
-                            dir_grid_groups[g_idx][1].append(rx_idx)
+                            dir_grid_groups[g_idx][3].append(rx_idx)
 
                 if not dir_grid_groups:
                     # Pure omnidirectional group at u_m
@@ -634,12 +659,22 @@ class Simulator:
                     # co-located channels trace once and share stochastic draws.
                     if omni_rxs:
                         # Preserve original channel order inside the group.
-                        first_dv, first_rxs = dir_grid_groups[0]
+                        first_dv, first_grid, first_rot, first_rxs = dir_grid_groups[0]
                         merged_rxs = sorted(first_rxs + omni_rxs)
-                        dir_grid_groups[0] = (first_dv, merged_rxs)
+                        dir_grid_groups[0] = (
+                            first_dv,
+                            first_grid,
+                            first_rot,
+                            merged_rxs,
+                        )
 
-                    for dv, grp_rxs in dir_grid_groups:
-                        mic_specs.append(libroom.MicSpec3D(pos_f32, dv))
+                    for dv, c_grid, inv_rot, grp_rxs in dir_grid_groups:
+                        if inv_rot is None:
+                            mic_specs.append(libroom.MicSpec3D(pos_f32, c_grid))
+                        else:
+                            mic_specs.append(
+                                libroom.MicSpec3D(pos_f32, c_grid, inv_rot)
+                            )
                         dir_resps = []
                         for rx_idx in grp_rxs:
                             d = rx_dirs[rx_idx]
@@ -751,13 +786,22 @@ class Simulator:
                     per_group_hists = []
                     for g_idx, grp in enumerate(rt_groups):
                         if umics_inside[grp["u_m"]]:
-                            per_group_hists.append(rt_res.histograms[g_idx])
+                            per_group_hists.append(
+                                MarginalRTHistogram(
+                                    band_hist=rt_res.band_histograms[g_idx],
+                                    dir_hist=rt_res.dir_histograms[g_idx],
+                                )
+                            )
                         else:
                             per_group_hists.append(
-                                [
-                                    np.zeros((self._n_bands, 1), dtype=np.float32)
-                                    for _ in range(mic_specs[g_idx].n_dirs)
-                                ]
+                                MarginalRTHistogram(
+                                    band_hist=np.zeros(
+                                        (self._n_bands, 0), dtype=np.float32
+                                    ),
+                                    dir_hist=np.zeros(
+                                        (mic_specs[g_idx].n_dirs, 0), dtype=np.float32
+                                    ),
+                                )
                             )
                     rt_group_histograms.append(per_group_hists)
 

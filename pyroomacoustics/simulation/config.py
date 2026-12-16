@@ -106,10 +106,13 @@ class RayTracingConfig:
         down to an integer number of samples at the simulator sampling rate.
         Default: ``0.004``.
     receiver_n_directions : int, optional
-        Number of spherical directions used to bin incoming directional energy
-        for continuous/analytic microphone directivities during ray tracing.
-        Measured directivities (e.g., SOFA) use their own direction grid
-        instead. Default: ``720``.
+        Maximum number of spherical directions used to bin incoming directional
+        energy during ray tracing. Analytic directivities are discretized on a
+        uniform sphere of this size. Measured directivities (e.g., SOFA HRTFs)
+        use their native measurement grid when it has at most
+        ``receiver_n_directions`` directions, and otherwise bin late-tail ray
+        tracing energy onto the shared uniform sphere of this size (early ISM
+        reflections always use the full measured resolution). Default: ``360``.
     """
 
     n_rays: Optional[int] = None
@@ -117,7 +120,7 @@ class RayTracingConfig:
     energy_thres: float = 1e-7
     time_thres: float = 10.0
     hist_bin_size: float = 0.004
-    receiver_n_directions: int = 720
+    receiver_n_directions: int = 360
 
     def __post_init__(self):
         if self.n_rays is not None:

@@ -435,7 +435,8 @@ def test_directional_sequence_searchsorted_matches_reference(unsorted):
     seq_ref = np.zeros(int(np.max(indices)) + 2, dtype=np.float64)
     np.add.at(seq_ref, indices, scale * response[r_ind, 0])
 
-    np.testing.assert_array_equal(seq_fast, seq_ref)
+    # C++ directional_delay_sum may use hardware FMA (<= 1 ULP diff vs mul + add)
+    np.testing.assert_allclose(seq_fast, seq_ref, rtol=1e-14, atol=1e-14)
 
 
 def test_review_edge_cases_validation_dedup_sources_hoa_and_plateaus():
@@ -582,7 +583,8 @@ def test_review_edge_cases_validation_dedup_sources_hoa_and_plateaus():
         seq_ref,
         1,
     )
-    np.testing.assert_array_equal(seq_ir, seq_ref)
+    # C++ directional_delay_sum may use hardware FMA (<= 1 ULP diff vs mul + add)
+    np.testing.assert_allclose(seq_ir, seq_ref, rtol=1e-14, atol=1e-14)
     assert np.max(np.abs(seq_ir)) < 1e3
 
 

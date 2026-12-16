@@ -104,11 +104,16 @@ class MeasuredDirectivityEnergyDistribution(random.distributions.Distribution):
     areas: array_like
         The areas of the spherical voronoi of the kd-tree.
         If not provided, they are computed.
+    orientation: Rotation3D, optional
+        If provided, ``kdtree`` is assumed to be in the local (unrotated) frame
+        and world-frame query vectors are rotated into the local frame via
+        ``orientation`` before querying ``kdtree``.
     """
 
-    def __init__(self, kdtree, energy, areas=None):
+    def __init__(self, kdtree, energy, areas=None, orientation=None):
         super().__init__(kdtree.m)
         self._kdtree = kdtree
+        self._orientation = orientation
         self._energy = energy / energy.max()
 
         self._sampler = random.sampler.RejectionSampler(
@@ -123,6 +128,8 @@ class MeasuredDirectivityEnergyDistribution(random.distributions.Distribution):
         self._normalizing_constant = np.sum(areas * self._energy)
 
     def _pattern(self, x):
+        if self._orientation is not None:
+            x = np.asarray(x, dtype=np.float64) @ self._orientation._rot_matrix
         _, index = self._kdtree.query(x)
         return self._energy[index]
 
@@ -137,6 +144,10 @@ class MeasuredDirectivity(Directivity):
     """
     A class to store directivity patterns obtained by measurements.
 
+    The underlying spherical KD-tree is built in the unrotated local frame and
+    can be shared across rotated orientations of the same measurement grid;
+    query directions are rotated into the local frame on lookup.
+
     Parameters
     ----------
     orientation: Rotation3D
@@ -149,7 +160,17 @@ class MeasuredDirectivity(Directivity):
         The sampling frequency of the impulse responses
     """
 
-    def __init__(self, orientation, grid, impulse_responses, fs):
+    def __init__(
+        self,
+        orientation,
+        grid,
+        impulse_responses,
+        fs,
+        *,
+        _local_kdtree=None,
+        _areas_cache=None,
+        _band_energy_cache=None,
+    ):
         if not isinstance(orientation, Rotation3D):
             raise ValueError("Orientation must be a Rotation3D object")
 
@@ -157,13 +178,22 @@ class MeasuredDirectivity(Directivity):
             raise ValueError("Grid must be a Grid object")
 
         self._original_grid = grid
+        self._local_dirs = np.ascontiguousarray(grid.cartesian.T, dtype=np.float64)
         self._irs = impulse_responses
         self.fs = fs
 
-        self._compute_band_energies()
+        # Share head-local KD-tree when provided by MeasuredDirectivityFile.
+        self._local_kdtree = (
+            _local_kdtree if _local_kdtree is not None else cKDTree(self._local_dirs)
+        )
+        self._areas_cache = _areas_cache
+        self._band_energy_cache = _band_energy_cache
+        self._band_energies = None
 
-        # set the initial orientation
-        self.set_orientation(orientation)
+        self._orientation = orientation
+        self._grid_cache = None
+        self._kdtree_cache = None
+        self._energy_distribution_cache = None
 
     @property
     def is_impulse_response(self):
@@ -174,6 +204,25 @@ class MeasuredDirectivity(Directivity):
         """Length of the impulse response in samples"""
         return self._irs.shape[-1]
 
+    @property
+    def n_directions(self):
+        """Number of measured directions in the underlying grid."""
+        return int(self._local_dirs.shape[0])
+
+    @property
+    def _grid(self):
+        if self._grid_cache is None:
+            self._grid_cache = GridSphere(
+                cartesian_points=self._orientation.rotate(self._original_grid.cartesian)
+            )
+        return self._grid_cache
+
+    @property
+    def _kdtree(self):
+        if self._kdtree_cache is None:
+            self._kdtree_cache = cKDTree(self.get_direction_vectors())
+        return self._kdtree_cache
+
     def get_direction_vectors(self):
         """
         Get the direction vectors of the measurements.
@@ -182,36 +231,114 @@ class MeasuredDirectivity(Directivity):
         -------
         A (n_directions, 3) numpy ndarray of unit vectors.
         """
-        return self._grid.cartesian.T
+        return self._local_dirs @ self._orientation._rot_matrix.T
+
+    def _query_world_directions(self, directions):
+        """Rotate world-frame Cartesian directions into local frame and query KD-tree."""
+        dirs = np.asarray(directions, dtype=np.float64)
+        local_dirs = dirs @ self._orientation._rot_matrix
+        _, index = self._local_kdtree.query(local_dirs)
+        return index
 
     def _compute_band_energies(self):
         # Use an energy preserving octave band to compute the per octave
-        # band energy of the impulse responses.
+        # band energy of the impulse responses (computed lazily on demand,
+        # e.g. for source ray sampling, and cached per SOFA measurement).
+        base_freq = constants.get("octave_bands_base_freq")
+        n_fft = constants.get("octave_bands_n_fft")
+        cache_key = (base_freq, n_fft)
+
+        if (
+            self._band_energies is not None
+            and self._band_energies["cache_key"] == cache_key
+        ):
+            return self._band_energies
+
+        if self._band_energy_cache is not None and cache_key in self._band_energy_cache:
+            self._band_energies = self._band_energy_cache[cache_key]
+            return self._band_energies
+
         octave_bands = AntoniOctaveFilterBank(
-            base_frequency=constants.get("octave_bands_base_freq"),
+            base_frequency=base_freq,
             fs=self.fs,
-            n_fft=constants.get("octave_bands_n_fft"),
+            n_fft=n_fft,
         )
 
         # Energies per direction and octave band, shape == (n_grid, n_bands).
         # Normalized per bandwidth and area.
-        self.areas = robust_spherical_voronoi_areas(self._original_grid.cartesian.T)
+        if self._areas_cache is not None and "areas" in self._areas_cache:
+            areas = self._areas_cache["areas"]
+        else:
+            areas = robust_spherical_voronoi_areas(self._local_dirs)
+            if self._areas_cache is not None:
+                self._areas_cache["areas"] = areas
+
         norm = octave_bands.get_bw() / np.sum(octave_bands.get_bw())
-        self.energies = np.array([octave_bands.energy(ir) / norm for ir in self._irs])
+        energies = octave_bands.energy(self._irs) / norm
 
         # The total energy per direction over all bands.
-        self.energy_per_direction = self.energies.sum(axis=-1)
+        energy_per_direction = energies.sum(axis=-1)
 
         # We need to normalize by the total band energy because the rays are drawn
         # over all the bands together.
-        self.total_energy = np.sum(self.energies * self.areas[:, None])
+        total_energy = np.sum(energies * areas[:, None])
 
         # Ray energies to use with the deterministic sampler.
-        self.energies_coeff_deterministic = self.energies
+        energies_coeff_deterministic = energies
 
         # Ray energies to use with the random sampler.
-        norm = (self.energy_per_direction / self.total_energy)[:, None]
-        self.energies_coeff_random = self.energies / norm
+        e_norm = (energy_per_direction / total_energy)[:, None]
+        energies_coeff_random = energies / e_norm
+
+        data = {
+            "cache_key": cache_key,
+            "areas": areas,
+            "energies": energies,
+            "energy_per_direction": energy_per_direction,
+            "total_energy": total_energy,
+            "energies_coeff_deterministic": energies_coeff_deterministic,
+            "energies_coeff_random": energies_coeff_random,
+        }
+        self._band_energies = data
+        if self._band_energy_cache is not None:
+            self._band_energy_cache[cache_key] = data
+        return data
+
+    @property
+    def areas(self):
+        return self._compute_band_energies()["areas"]
+
+    @property
+    def energies(self):
+        return self._compute_band_energies()["energies"]
+
+    @property
+    def energy_per_direction(self):
+        return self._compute_band_energies()["energy_per_direction"]
+
+    @property
+    def total_energy(self):
+        return self._compute_band_energies()["total_energy"]
+
+    @property
+    def energies_coeff_deterministic(self):
+        return self._compute_band_energies()["energies_coeff_deterministic"]
+
+    @property
+    def energies_coeff_random(self):
+        return self._compute_band_energies()["energies_coeff_random"]
+
+    @property
+    def energy_distribution(self):
+        if self._energy_distribution_cache is None:
+            data = self._compute_band_energies()
+            self._energy_distribution_cache = MeasuredDirectivityEnergyDistribution(
+                self._local_kdtree,
+                data["energy_per_direction"],
+                areas=data["areas"],
+                orientation=self._orientation,
+            )
+        return self._energy_distribution_cache
 
     def set_orientation(self, orientation):
         """
@@ -226,19 +353,9 @@ class MeasuredDirectivity(Directivity):
             raise ValueError("Orientation must be a Rotation3D object")
 
         self._orientation = orientation
-
-        # rotate the grid and re-build the KD-tree
-        self._grid = GridSphere(
-            cartesian_points=self._orientation.rotate(self._original_grid.cartesian)
-        )
-
-        # create the kd-tree
-        self._kdtree = cKDTree(self._grid.cartesian.T)
-
-        # Create the energy directional distribution.
-        self.energy_distribution = MeasuredDirectivityEnergyDistribution(
-            self._kdtree, self.energy_per_direction, areas=self.areas
-        )
+        self._grid_cache = None
+        self._kdtree_cache = None
+        self._energy_distribution_cache = None
 
     def get_response_cartesian(self, directions, magnitude=False):
         """
@@ -256,7 +373,7 @@ class MeasuredDirectivity(Directivity):
         resp : :py:class:`~numpy.ndarray`
             Response at provided directions.
         """
-        _, index = self._kdtree.query(directions)
+        index = self._query_world_directions(directions)
         return self._irs[index, :]
 
     def get_response(self, azimuth, colatitude=None, magnitude=False, degrees=True):
@@ -290,7 +407,7 @@ class MeasuredDirectivity(Directivity):
             rays = self.energy_distribution.sample(size=n_rays, rng=rng)
             energies_coeff = self.energies_coeff_random / (4.0 * np.pi)
 
-        _, index = self._kdtree.query(rays)
+        index = self._query_world_directions(rays)
         energies = energies_coeff[index, :]
         return rays, energies
 
@@ -485,7 +602,7 @@ class MeasuredDirectivity(Directivity):
             # look up the closest measured direction for every point of the grid
             AZI, COL = np.meshgrid(azimuth, colatitude)
             cart = spher2cart(AZI.flatten(), COL.flatten())
-            _, index = self._kdtree.query(cart.T)
+            index = self._query_world_directions(cart.T)
             RESP = magnitude[index].reshape(AZI.shape)
 
             # create surface plot, need cartesian coordinates
@@ -506,7 +623,7 @@ class MeasuredDirectivity(Directivity):
 
             # response in the horizontal plane
             cart = spher2cart(azimuth)
-            _, index = self._kdtree.query(cart.T)
+            index = self._query_world_directions(cart.T)
             RESP = magnitude[index]
 
             X = RESP * np.cos(azimuth) + x_offset
@@ -580,7 +697,6 @@ class MeasuredDirectivityFile:
             self.mic_labels = mic_labels_file
         else:
             if len(mic_labels) != self.mic_locs.shape[1]:
-                breakpoint()
                 raise ValueError(
                     f"Number of labels provided ({len(mic_labels)}) does not match the "
                     f"number of microphones ({self.mic_locs.shape[1]})"
@@ -601,12 +717,26 @@ class MeasuredDirectivityFile:
         self.interp_n_points = interp_n_points
 
         self._ir_interp_cache = {}
+        self._src_grid_cache = None
+        self._mic_grid_cache = None
+        self._local_kdtree_cache = {}
+        self._areas_cache = {}
+        self._band_energy_cache = {}
         if interp_order is not None:
             self.interp_grid = GridSphere(
                 cartesian_points=fibonacci_spherical_sampling(n_points=interp_n_points)
             )
         else:
             self.interp_grid = None
+
+    def _get_shared_grid_caches(self, grid):
+        gid = id(grid)
+        kdtree = self._local_kdtree_cache.get(gid)
+        if kdtree is None:
+            kdtree = cKDTree(np.ascontiguousarray(grid.cartesian.T, dtype=np.float64))
+            self._local_kdtree_cache[gid] = kdtree
+        areas_cache = self._areas_cache.setdefault(gid, {})
+        return kdtree, areas_cache
 
     def _interpolate(self, type, mid, grid, impulse_responses):
         if self.interp_order is None:
@@ -691,12 +821,24 @@ class MeasuredDirectivityFile:
 
         # select the measurements corresponding to the mic id
         ir = self.impulse_responses[:, mid, :]
-        src_grid = GridSphere(spherical_points=self.source_locs[:2])
+        if self._src_grid_cache is None:
+            self._src_grid_cache = GridSphere(spherical_points=self.source_locs[:2])
+        src_grid = self._src_grid_cache
 
         # interpolate the IR
         grid, ir = self._interpolate("mic", mid, src_grid, ir)
 
-        dir_obj = MeasuredDirectivity(orientation, grid, ir, self.fs)
+        local_kdtree, areas_cache = self._get_shared_grid_caches(grid)
+        band_cache = self._band_energy_cache.setdefault(("mic", mid), {})
+        dir_obj = MeasuredDirectivity(
+            orientation,
+            grid,
+            ir,
+            self.fs,
+            _local_kdtree=local_kdtree,
+            _areas_cache=areas_cache,
+            _band_energy_cache=band_cache,
+        )
         return dir_obj
 
     def get_source_directivity(self, measurement_id, orientation):
@@ -719,11 +861,23 @@ class MeasuredDirectivityFile:
         ir = self.impulse_responses[mid, :, :]
 
         # here we need to swap the coordinate types
-        mic_pos = np.array(cart2spher(self.mic_locs))
-        mic_grid = GridSphere(spherical_points=mic_pos[:2])
+        if self._mic_grid_cache is None:
+            mic_pos = np.array(cart2spher(self.mic_locs))
+            self._mic_grid_cache = GridSphere(spherical_points=mic_pos[:2])
+        mic_grid = self._mic_grid_cache
 
         # interpolate the IR
         grid, ir = self._interpolate("source", mid, mic_grid, ir)
 
-        dir_obj = MeasuredDirectivity(orientation, grid, ir, self.fs)
+        local_kdtree, areas_cache = self._get_shared_grid_caches(grid)
+        band_cache = self._band_energy_cache.setdefault(("source", mid), {})
+        dir_obj = MeasuredDirectivity(
+            orientation,
+            grid,
+            ir,
+            self.fs,
+            _local_kdtree=local_kdtree,
+            _areas_cache=areas_cache,
+            _band_energy_cache=band_cache,
+        )
         return dir_obj
