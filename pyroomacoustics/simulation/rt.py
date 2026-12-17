@@ -156,7 +156,7 @@ def binary_sequence(times, fs, rng=None):
     return seq
 
 
-def _sample_directional_draws(t0, times, hist, hist_bin_size, fs, rng):
+def _sample_directional_draws(times, hist, hist_bin_size, fs, rng):
     """
     Draw shared stochastic Poisson arrival scales and DOA indices for one
     co-located receiver group using C++ per-bin CDF binary search
@@ -222,7 +222,8 @@ def directional_sequence(
     Parameters
     ----------
     t0: float
-        Time of the first delta.
+        Unused (retained for backwards compatibility; ``hist`` is indexed by
+        absolute arrival time from ``t = 0``).
     times: (n_deltas,)
         The time of the deltas in the sequence.
     response: (n_dirs, n_taps)
@@ -246,7 +247,7 @@ def directional_sequence(
     n_threads = max(1, int(raw_threads or 1))
 
     indices, scale, r_ind = _sample_directional_draws(
-        t0, times, hist, hist_bin_size, fs, rng
+        times, hist, hist_bin_size, fs, rng
     )
     return _synthesize_directional_sequence(indices, scale, r_ind, response, n_threads)
 
@@ -440,9 +441,9 @@ def compute_rt_rirs_group(
         )
 
     # Shared stochastic sequence draws for physical inter-channel coherence.
-    t0, delta_times = poisson_sequence(volume_room, N / fs, c, t0=t0, rng=rng)
+    _, delta_times = poisson_sequence(volume_room, N / fs, c, t0=t0, rng=rng)
     indices, scale, r_ind = _sample_directional_draws(
-        t0, delta_times, hist_directions, hist_bin_size, fs, rng
+        delta_times, hist_directions, hist_bin_size, fs, rng
     )
 
     out_rirs = []
