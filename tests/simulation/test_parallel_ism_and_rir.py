@@ -183,23 +183,33 @@ def test_octave_filterbank_synthesis_edge_cases_cold_concurrency_and_pickle():
     # Validation errors
     with pytest.raises(ValueError, match="dimension"):
         fb.synthesis(1.0)
+    with pytest.raises(TypeError, match="real-valued"):
+        fb.synthesis(np.ones((2, fb.n_bands), dtype=np.complex128))
     with pytest.raises(ValueError, match="must match"):
         fb.synthesis(np.ones((3, fb.n_bands - 1)))
     with pytest.raises(ValueError, match="must match"):
         fb.synthesis(np.ones((3, fb.n_bands + 1)))
     with pytest.raises(ValueError, match="filter_length"):
         fb.synthesis(np.ones((2, fb.n_bands)), filter_length=0)
+    with pytest.raises(TypeError, match="filter_length"):
+        fb.synthesis(np.ones((2, fb.n_bands)), filter_length=True)
     with pytest.raises(ValueError, match="oversampling"):
         fb.synthesis(np.ones((2, fb.n_bands)), oversampling=0)
+    with pytest.raises(ValueError, match="oversampling"):
+        fb.synthesis(np.ones((2, fb.n_bands)), oversampling=0.5)
+    with pytest.raises(TypeError, match="oversampling"):
+        fb.synthesis(np.ones((2, fb.n_bands)), oversampling=True)
 
     # Empty batch
     empty_out = fb.synthesis(np.zeros((0, fb.n_bands), dtype=np.float32))
     assert empty_out.shape == (0, fb.n_fft) and empty_out.dtype == np.float32
 
-    # Non-default / odd filter_length and float oversampling=1.5 vs 1 (no cache key collision!)
+    # Non-default / odd filter_length (both linear & min_phase) and float oversampling=1.5 vs 1
     c = rng.uniform(0.1, 1.0, size=(4, fb.n_bands))
     ir_odd = fb.synthesis(c, filter_length=129)
     assert ir_odd.shape == (4, 129) and np.all(np.isfinite(ir_odd))
+    ir_odd_mp = fb.synthesis(c, filter_length=129, min_phase=True)
+    assert ir_odd_mp.shape == (4, 129) and np.all(np.isfinite(ir_odd_mp))
 
     ir_os1 = fb.synthesis(c, oversampling=1)
     ir_os15 = fb.synthesis(c, oversampling=1.5)
@@ -332,23 +342,38 @@ def test_parallel_stage3_binaural_hrtf_ism_multiband_and_singleband(min_phase):
         dr = MeasuredDirectivity(ori, grid, ir_r, fs, _local_kdtree=shared_tree)
         mics_hrtf.append(Microphone([2.0 + i * 0.6, 3.0, 1.5], directivity=[dl, dr]))
 
-    for mat in (
-        pra.Material(0.25),  # single-band Case 3 (exercises has_ir_dir pool trigger)
-        pra.Material(
-            {
-                "coeffs": [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4],
-                "center_freqs": [125, 250, 500, 1000, 2000, 4000, 8000],
-            },
-            scattering=0.1,
+    for mat, order in (
+        # Single-band Case 3 with max_order=1 (7 images x 24 pairs = 168 < 4096, >= 64):
+        # isolates the has_ir_dir pool trigger branch.
+        (pra.Material(0.25), 1),
+        (
+            pra.Material(
+                {
+                    "coeffs": [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4],
+                    "center_freqs": [125, 250, 500, 1000, 2000, 4000, 8000],
+                },
+                scattering=0.1,
+            ),
+            3,
         ),
     ):
         geo = ShoeBoxGeometry([7.0, 5.5, 3.2], materials=mat)
-        srcs = [Source([1.2, 1.5, 1.5]), Source([5.8, 1.5, 1.5])]
+        src_dir = MeasuredDirectivity(
+            Rotation3D([0.0, 30.0], "yz", degrees=True),
+            grid,
+            ir_l,
+            fs,
+            _local_kdtree=shared_tree,
+        )
+        srcs = [
+            Source([1.2, 1.5, 1.5]),
+            Source([5.8, 1.5, 1.5], directivity=src_dir),
+        ]
 
         sim_1 = Simulator(
             geo,
             fs=fs,
-            ism=ISMConfig(max_order=3),
+            ism=ISMConfig(max_order=order),
             rt=None,
             rir=RIRConfig(min_phase=min_phase),
             num_threads=1,
@@ -356,7 +381,7 @@ def test_parallel_stage3_binaural_hrtf_ism_multiband_and_singleband(min_phase):
         sim_4 = Simulator(
             geo,
             fs=fs,
-            ism=ISMConfig(max_order=3),
+            ism=ISMConfig(max_order=order),
             rt=None,
             rir=RIRConfig(min_phase=min_phase),
             num_threads=4,
@@ -368,27 +393,74 @@ def test_parallel_stage3_binaural_hrtf_ism_multiband_and_singleband(min_phase):
         np.testing.assert_array_equal(r4.rirs, r1.rirs)
         np.testing.assert_array_equal(r4.lengths, r1.lengths)
 
+    # Also verify use_rand_ism=True determinism across num_threads (single-band >= 4096 images)
+    geo_rand = ShoeBoxGeometry([6.0, 5.0, 3.0], materials=pra.Material(0.2))
+    srcs_rand = [Source([1.5, 1.5, 1.5]), Source([4.5, 3.5, 1.5])]
+    mics_rand = [Microphone([2.0 + i * 0.5, 2.5, 1.5]) for i in range(4)]
+    sim_r1 = Simulator(
+        geo_rand,
+        fs=fs,
+        ism=ISMConfig(max_order=8, use_rand_ism=True, max_rand_disp=0.05),
+        rt=None,
+        num_threads=1,
+    )
+    sim_r4 = Simulator(
+        geo_rand,
+        fs=fs,
+        ism=ISMConfig(max_order=8, use_rand_ism=True, max_rand_disp=0.05),
+        rt=None,
+        num_threads=4,
+    )
+    rr1 = sim_r1.compute_rir(srcs_rand, mics_rand, seed=42)
+    rr4 = sim_r4.compute_rir(srcs_rand, mics_rand, seed=42)
+    np.testing.assert_array_equal(rr4.rirs, rr1.rirs)
+    np.testing.assert_array_equal(rr4.lengths, rr1.lengths)
+
 
 def test_ism_compat_octave_bands_factory_mixed_dtype_and_workers_zero():
-    """Cover OctaveBandsFactory.combine_bands, mixed-dtype multi_convolve, workers=0, and all-False vis."""
+    """Cover OctaveBandsFactory.combine_bands, 1D/2D/3D/mixed-dtype multi_convolve, workers, and Case 3 f32 accuracy."""
     rng = np.random.default_rng(0)
     a32 = rng.standard_normal((8, 64)).astype(np.float32)
     b32 = rng.standard_normal((8, 32)).astype(np.float32)
     b64 = b32.astype(np.float64)
 
-    # workers=0 and workers=-1 guard
+    # workers=0 clamps to 1; workers=-1 delegates to scipy.fft all-CPUs and matches
     np.testing.assert_array_equal(
         multi_convolve(a32, b32, workers=0), multi_convolve(a32, b32, workers=1)
     )
-    np.testing.assert_array_equal(
-        multi_convolve(a32, b32, workers=-1), multi_convolve(a32, b32, workers=1)
+    np.testing.assert_allclose(
+        multi_convolve(a32, b32, workers=-1),
+        multi_convolve(a32, b32, workers=1),
+        rtol=1e-6,
+        atol=1e-6,
     )
+
+    # 1D and 3D inputs work cleanly without IndexError or silent truncation
+    v1 = rng.standard_normal(45)
+    v2 = rng.standard_normal(19)
+    np.testing.assert_allclose(
+        multi_convolve(v1, v2), np.convolve(v1, v2), rtol=1e-12, atol=1e-12
+    )
+    t1 = rng.standard_normal((2, 3, 40))
+    t2 = rng.standard_normal((2, 3, 25))
+    t_conv = multi_convolve(t1, t2)
+    assert t_conv.shape == (2, 3, 64)
+    for i in range(2):
+        for j in range(3):
+            np.testing.assert_allclose(
+                t_conv[i, j], np.convolve(t1[i, j], t2[i, j]), rtol=1e-12, atol=1e-12
+            )
 
     # Mixed float32 + float64 inputs must not raise UFuncTypeError and match float64 reference
     conv_mixed = multi_convolve(a32, b64)
     conv_f64 = multi_convolve(a32.astype(np.float64), b64)
     assert conv_mixed.dtype == np.float64
     np.testing.assert_allclose(conv_mixed, conv_f64, rtol=1e-12, atol=1e-12)
+
+    # Case 3 float32 multi_convolve accuracy vs float64 reference
+    conv_f32 = multi_convolve(a32, b32)
+    assert conv_f32.dtype == np.float32
+    np.testing.assert_allclose(conv_f32, conv_f64, rtol=1e-5, atol=1e-5)
 
     # compute_ism_rir works with legacy OctaveBandsFactory as well as AntoniOctaveFilterBank
     mat_mb = pra.Material(

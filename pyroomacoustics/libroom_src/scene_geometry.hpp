@@ -864,9 +864,13 @@ class Geometry {
           child.order = 1;
           child.parent = &root_copy;
           while (!abort_flag.load(std::memory_order_relaxed)) {
-            const size_t wi =
+            const size_t k =
                 next_wall.fetch_add(1, std::memory_order_relaxed);
-            if (wi >= n_walls) break;
+            if (k >= n_walls) break;
+            // Dispatch in reverse order so large floor/ceiling walls (appended
+            // last by from_floorplan) start early; results still merge in
+            // strict 0 .. n_walls - 1 order for bit-for-bit determinism.
+            const size_t wi = n_walls - 1 - k;
 
             const int dir = walls_[wi].reflect(root_copy.loc, child.loc);
             if (dir <= 0) continue;

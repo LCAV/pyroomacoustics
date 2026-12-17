@@ -112,7 +112,8 @@ class Simulator:
     rir : RIRConfig, optional
         RIR synthesis & filtering configuration (default: ``RIRConfig()``).
     num_threads : int, optional
-        Number of C++ worker threads. Defaults to OS/env thread count from
+        Number of worker threads for C++ simulation kernels and Stage 3
+        RIR synthesis. Defaults to OS/env thread count from
         :py:func:`~pyroomacoustics.parameters.get_num_threads`.
     """
 
@@ -827,183 +828,202 @@ class Simulator:
         # parallel synthesis uses identical stochastic draws across `num_threads`
         # (bit-for-bit identical when inner C++ thread count is unchanged, and
         # equal up to FP reduction order when inner C++ kernels multi-thread).
-        rt_by_rx_tx: Optional[List[List[Optional[np.ndarray]]]] = None
-        if self._rt is not None:
-            n_rt_srcs = len(cached_src_rt)
-            rt_by_rx_rtsrc: List[List[Optional[np.ndarray]]] = [
-                [None] * n_rt_srcs for _ in range(n_rx)
-            ]
-            rt_jobs = [
-                (g_idx, rs_idx)
-                for g_idx in range(len(rt_groups))
-                for rs_idx in range(n_rt_srcs)
-            ]
-            n_rt_jobs = len(rt_jobs)
-            job_seeds = rng.integers(
-                0, np.iinfo(np.uint64).max, size=n_rt_jobs, dtype=np.uint64
+        stage3_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        try:
+            rt_by_rx_tx: Optional[List[List[Optional[np.ndarray]]]] = None
+            if self._rt is not None:
+                n_rt_srcs = len(cached_src_rt)
+                rt_by_rx_rtsrc: List[List[Optional[np.ndarray]]] = [
+                    [None] * n_rt_srcs for _ in range(n_rx)
+                ]
+                rt_jobs = [
+                    (g_idx, rs_idx)
+                    for g_idx in range(len(rt_groups))
+                    for rs_idx in range(n_rt_srcs)
+                ]
+                n_rt_jobs = len(rt_jobs)
+                job_seeds = rng.integers(
+                    0, np.iinfo(np.uint64).max, size=n_rt_jobs, dtype=np.uint64
+                )
+                total_rt_bins = sum(
+                    rt_group_histograms[rs_idx][g_idx].band_hist.shape[1]
+                    for g_idx, rs_idx in rt_jobs
+                )
+                rt_workers = (
+                    min(self._num_threads, n_rt_jobs)
+                    if (self._num_threads > 1 and n_rt_jobs > 1 and total_rt_bins > 0)
+                    else 1
+                )
+                rt_inner_threads = (
+                    max(1, self._num_threads // rt_workers)
+                    if rt_workers > 1
+                    else self._num_threads
+                )
+
+                def _run_rt_job(job_idx: int):
+                    g_idx, rs_idx = rt_jobs[job_idx]
+                    grp = rt_groups[g_idx]
+                    mic_pos = unique_mic_positions[grp["u_m"]]
+                    t0 = float(np.linalg.norm(rt_src_positions[rs_idx] - mic_pos) / c)
+                    job_rng = np.random.default_rng(int(job_seeds[job_idx]))
+                    grp_rirs = compute_rt_rirs_group(
+                        t0,
+                        rt_group_histograms[rs_idx][g_idx],
+                        grp["dir_responses"],
+                        self._rt_hist_bin_size,
+                        self._rt_hist_bin_size_samples,
+                        vol,
+                        fdl,
+                        c,
+                        self._fs,
+                        self._octave_bands,
+                        air_abs_coeffs=self._air_abs_coeffs,
+                        rng=job_rng,
+                        num_threads=rt_inner_threads,
+                    )
+                    return g_idx, rs_idx, grp_rirs
+
+                if rt_workers > 1:
+                    stage3_pool = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=self._num_threads
+                    )
+                    rt_outputs = list(stage3_pool.map(_run_rt_job, range(n_rt_jobs)))
+                else:
+                    rt_outputs = [_run_rt_job(j) for j in range(n_rt_jobs)]
+
+                for g_idx, rs_idx, grp_rirs in rt_outputs:
+                    for rx_idx, ir_rt in zip(rt_groups[g_idx]["rx_indices"], grp_rirs):
+                        rt_by_rx_rtsrc[rx_idx][rs_idx] = ir_rt
+
+                rt_by_rx_tx = [
+                    [rt_by_rx_rtsrc[rx][tx_to_rt_src[tx]] for tx in range(n_tx)]
+                    for rx in range(n_rx)
+                ]
+
+            rir_grid: List[List[np.ndarray]] = [[None] * n_tx for _ in range(n_rx)]
+            ism_grid: Optional[List[List[np.ndarray]]] = (
+                [[None] * n_tx for _ in range(n_rx)]
+                if (return_components and self._ism is not None)
+                else None
             )
-            rt_workers = (
-                min(self._num_threads, n_rt_jobs)
-                if (self._num_threads > 1 and n_rt_jobs > 1)
-                else 1
+            rt_grid: Optional[List[List[np.ndarray]]] = (
+                [[None] * n_tx for _ in range(n_rx)]
+                if (return_components and self._rt is not None)
+                else None
             )
-            rt_inner_threads = (
-                max(1, self._num_threads // rt_workers)
-                if rt_workers > 1
+
+            pairs = [(rx, tx) for rx in range(n_rx) for tx in range(n_tx)]
+            n_pairs = len(pairs)
+            use_pair_pool = False
+            if self._num_threads > 1 and n_pairs > 1:
+                if self._ism is not None:
+                    max_n_img = max(
+                        (d[0].shape[1] for d in ism_data),
+                        default=0,
+                    )
+                    has_ir_dir = any(
+                        d is not None and d.is_impulse_response
+                        for d in (*rx_dirs, *tx_dirs)
+                    )
+                    if (
+                        (has_ir_dir and n_pairs * max_n_img >= 64)
+                        or (
+                            self._n_bands > 1
+                            and n_pairs * max_n_img * self._n_bands >= 256
+                        )
+                        or (n_pairs * max_n_img >= 4096)
+                    ):
+                        use_pair_pool = True
+                if (
+                    not use_pair_pool
+                    and self._rt is not None
+                    and self._hpf_sos is not None
+                ):
+                    max_rt_len = max(
+                        (
+                            rt_by_rx_tx[rx][tx].shape[0]
+                            for rx in range(n_rx)
+                            for tx in range(n_tx)
+                        ),
+                        default=0,
+                    )
+                    if n_pairs * max_rt_len >= 32768:
+                        use_pair_pool = True
+
+            pair_workers = min(self._num_threads, n_pairs) if use_pair_pool else 1
+            pair_inner_threads = (
+                max(1, self._num_threads // pair_workers)
+                if pair_workers > 1
                 else self._num_threads
             )
 
-            def _run_rt_job(job_idx: int):
-                g_idx, rs_idx = rt_jobs[job_idx]
-                grp = rt_groups[g_idx]
-                mic_pos = unique_mic_positions[grp["u_m"]]
-                t0 = float(np.linalg.norm(rt_src_positions[rs_idx] - mic_pos) / c)
-                job_rng = np.random.default_rng(int(job_seeds[job_idx]))
-                grp_rirs = compute_rt_rirs_group(
-                    t0,
-                    rt_group_histograms[rs_idx][g_idx],
-                    grp["dir_responses"],
-                    self._rt_hist_bin_size,
-                    self._rt_hist_bin_size_samples,
-                    vol,
-                    fdl,
-                    c,
-                    self._fs,
-                    self._octave_bands,
-                    air_abs_coeffs=self._air_abs_coeffs,
-                    rng=job_rng,
-                    num_threads=rt_inner_threads,
-                )
-                return g_idx, rs_idx, grp_rirs
+            def _synth_pair(pair_idx: int):
+                rx, tx = pairs[pair_idx]
+                u_m = rx_to_umic[rx]
+                mic_pos = rx_positions[rx]
+                mic_dir = rx_dirs[rx]
+                parts = []
+                ir_ism = None
+                ir_rt = None
 
-            if rt_workers > 1:
-                with concurrent.futures.ThreadPoolExecutor(
-                    max_workers=rt_workers
-                ) as pool:
-                    rt_outputs = list(pool.map(_run_rt_job, range(n_rt_jobs)))
-            else:
-                rt_outputs = [_run_rt_job(j) for j in range(n_rt_jobs)]
-
-            for g_idx, rs_idx, grp_rirs in rt_outputs:
-                for rx_idx, ir_rt in zip(rt_groups[g_idx]["rx_indices"], grp_rirs):
-                    rt_by_rx_rtsrc[rx_idx][rs_idx] = ir_rt
-
-            rt_by_rx_tx = [
-                [rt_by_rx_rtsrc[rx][tx_to_rt_src[tx]] for tx in range(n_tx)]
-                for rx in range(n_rx)
-            ]
-
-        rir_grid: List[List[np.ndarray]] = [[None] * n_tx for _ in range(n_rx)]
-        ism_grid: Optional[List[List[np.ndarray]]] = (
-            [[None] * n_tx for _ in range(n_rx)]
-            if (return_components and self._ism is not None)
-            else None
-        )
-        rt_grid: Optional[List[List[np.ndarray]]] = (
-            [[None] * n_tx for _ in range(n_rx)]
-            if (return_components and self._rt is not None)
-            else None
-        )
-
-        pairs = [(rx, tx) for rx in range(n_rx) for tx in range(n_tx)]
-        n_pairs = len(pairs)
-        use_pair_pool = False
-        if self._num_threads > 1 and n_pairs > 1:
-            if self._ism is not None:
-                max_n_img = max(
-                    (d[0].shape[1] for d in ism_data),
-                    default=0,
-                )
-                has_ir_dir = any(
-                    d is not None and d.is_impulse_response
-                    for d in (*rx_dirs, *tx_dirs)
-                )
-                if n_pairs * max_n_img * self._n_bands >= 256 or (
-                    has_ir_dir and n_pairs * max_n_img >= 64
-                ):
-                    use_pair_pool = True
-            if not use_pair_pool and self._rt is not None and self._hpf_sos is not None:
-                max_rt_len = max(
-                    (
-                        rt_by_rx_tx[rx][tx].shape[0]
-                        for rx in range(n_rx)
-                        for tx in range(n_tx)
-                    ),
-                    default=0,
-                )
-                if n_pairs * max_rt_len >= 32768:
-                    use_pair_pool = True
-
-        pair_workers = min(self._num_threads, n_pairs) if use_pair_pool else 1
-        pair_inner_threads = (
-            max(1, self._num_threads // pair_workers)
-            if pair_workers > 1
-            else self._num_threads
-        )
-
-        def _synth_pair(pair_idx: int):
-            rx, tx = pairs[pair_idx]
-            u_m = rx_to_umic[rx]
-            mic_pos = rx_positions[rx]
-            mic_dir = rx_dirs[rx]
-            parts = []
-            ir_ism = None
-            ir_rt = None
-
-            if self._ism is not None:
-                images, damping, vis_mics, src_dirs_m3n = ism_data[tx_to_usrc[tx]]
-                src_view = SimpleNamespace(
-                    images=images,
-                    damping=damping,
-                    directivity=tx_dirs[tx],
-                )
-                ir_ism = compute_ism_rir(
-                    src_view,
-                    mic_pos,
-                    mic_dir,
-                    src_dirs_m3n[u_m, :, :],
-                    vis_mics[u_m, :],
-                    fdl,
-                    c,
-                    self._fs,
-                    self._octave_bands,
-                    min_phase=self._rir.min_phase,
-                    air_abs_coeffs=self._air_abs_coeffs,
-                    sinc_lut_granularity=lut_gran,
-                    num_threads=pair_inner_threads,
-                )
-                parts.append(ir_ism)
-
-            if self._rt is not None:
-                ir_rt = rt_by_rx_tx[rx][tx]
-                parts.append(ir_rt)
-
-            if len(parts) == 1:
-                rir = parts[0]
-            else:
-                max_len = max(r.shape[0] for r in parts)
-                rir = np.zeros(max_len, dtype=np.float64)
-                for r in parts:
-                    rir[: r.shape[0]] += r
-
-            if self._hpf_sos is not None and rir.size > 0 and np.any(rir != 0):
-                default_padlen = 3 * (2 * self._hpf_sos.shape[0] + 1)
-                if rir.size > default_padlen:
-                    rir = np.ascontiguousarray(sosfiltfilt(self._hpf_sos, rir))
-                elif rir.size > 1:
-                    rir = np.ascontiguousarray(
-                        sosfiltfilt(self._hpf_sos, rir, padlen=rir.size - 1)
+                if self._ism is not None:
+                    images, damping, vis_mics, src_dirs_m3n = ism_data[tx_to_usrc[tx]]
+                    src_view = SimpleNamespace(
+                        images=images,
+                        damping=damping,
+                        directivity=tx_dirs[tx],
                     )
+                    ir_ism = compute_ism_rir(
+                        src_view,
+                        mic_pos,
+                        mic_dir,
+                        src_dirs_m3n[u_m, :, :],
+                        vis_mics[u_m, :],
+                        fdl,
+                        c,
+                        self._fs,
+                        self._octave_bands,
+                        min_phase=self._rir.min_phase,
+                        air_abs_coeffs=self._air_abs_coeffs,
+                        sinc_lut_granularity=lut_gran,
+                        num_threads=pair_inner_threads,
+                    )
+                    parts.append(ir_ism)
 
-            return rx, tx, rir, ir_ism, ir_rt
+                if self._rt is not None:
+                    ir_rt = rt_by_rx_tx[rx][tx]
+                    parts.append(ir_rt)
 
-        if pair_workers > 1:
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=pair_workers
-            ) as pool:
-                pair_outputs = list(pool.map(_synth_pair, range(n_pairs)))
-        else:
-            pair_outputs = [_synth_pair(p) for p in range(n_pairs)]
+                if len(parts) == 1:
+                    rir = parts[0]
+                else:
+                    max_len = max(r.shape[0] for r in parts)
+                    rir = np.zeros(max_len, dtype=np.float64)
+                    for r in parts:
+                        rir[: r.shape[0]] += r
+
+                if self._hpf_sos is not None and rir.size > 0 and np.any(rir != 0):
+                    default_padlen = 3 * (2 * self._hpf_sos.shape[0] + 1)
+                    if rir.size > default_padlen:
+                        rir = np.ascontiguousarray(sosfiltfilt(self._hpf_sos, rir))
+                    elif rir.size > 1:
+                        rir = np.ascontiguousarray(
+                            sosfiltfilt(self._hpf_sos, rir, padlen=rir.size - 1)
+                        )
+
+                return rx, tx, rir, ir_ism, ir_rt
+
+            if pair_workers > 1:
+                if stage3_pool is None:
+                    stage3_pool = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=pair_workers
+                    )
+                pair_outputs = list(stage3_pool.map(_synth_pair, range(n_pairs)))
+            else:
+                pair_outputs = [_synth_pair(p) for p in range(n_pairs)]
+        finally:
+            if stage3_pool is not None:
+                stage3_pool.shutdown(wait=True)
 
         for rx, tx, rir, ir_ism, ir_rt in pair_outputs:
             rir_grid[rx][tx] = rir

@@ -951,13 +951,21 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
 
     def _get_synthesis_basis(self, filter_length, oversampling, dtype=np.float64):
         """Return cached read-only ``(n_bands, filter_length)`` unit-impulse band filters."""
+        if isinstance(filter_length, (bool, np.bool_)):
+            raise TypeError(
+                f"filter_length must be an integer (got {type(filter_length).__name__})."
+            )
         flen = int(filter_length)
         if flen < 1:
             raise ValueError(f"filter_length must be >= 1 (got {filter_length}).")
+        if isinstance(oversampling, (bool, np.bool_)):
+            raise TypeError(
+                f"oversampling must be a real number (got {type(oversampling).__name__})."
+            )
         os_val = float(oversampling)
-        if not math.isfinite(os_val) or os_val <= 0.0:
+        if not math.isfinite(os_val) or os_val < 1.0:
             raise ValueError(
-                f"oversampling must be finite and > 0 (got {oversampling})."
+                f"oversampling must be finite and >= 1 (got {oversampling})."
             )
         out_dtype = np.dtype(dtype)
         key = (flen, os_val, out_dtype)
@@ -1005,6 +1013,8 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             The impulse responses with the correct levels (..., n_fft)
         """
         raw = np.asarray(band_magnitudes)
+        if np.iscomplexobj(raw):
+            raise TypeError("band_magnitudes must be real-valued.")
         if raw.ndim < 1:
             raise ValueError(
                 f"band_magnitudes must have at least 1 dimension (got {raw.ndim}D)."

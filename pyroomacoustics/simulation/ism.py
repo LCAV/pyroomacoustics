@@ -45,10 +45,10 @@ def multi_convolve(*signals, workers=None):
         if shape != s.shape[:-1]:
             raise ValueError("All signals to convolve should have same batch shape")
 
-        max_len = max_len + s.shape[1] - 1
+        max_len = max_len + s.shape[-1] - 1
 
     pow2_len = 2 ** math.ceil(np.log2(max_len))
-    if workers is not None and workers <= 0:
+    if workers is not None and workers == 0:
         workers = 1
 
     # Promote mixed dtypes cleanly while keeping pure-float32 inputs in float32.
