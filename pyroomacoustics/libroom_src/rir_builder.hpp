@@ -13,6 +13,15 @@ void rir_builder(py::buffer rir, const py::buffer &time, const py::buffer &alpha
 void delay_sum(const py::buffer irs, const py::buffer delays, py::buffer output,
                size_t num_threads);
 
+void directional_delay_sum(const py::buffer response,
+                           const py::buffer dir_indices,
+                           const py::buffer delays, const py::buffer scales,
+                           py::buffer output, size_t num_threads);
+
+py::array_t<int32_t> sample_directional_cdf(const py::buffer hist,
+                                            const py::buffer bins,
+                                            const py::buffer z);
+
 void fractional_delay(py::buffer out, const py::buffer time, size_t lut_gran,
                       size_t num_threads);
 

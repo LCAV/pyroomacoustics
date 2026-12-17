@@ -53,38 +53,31 @@ using RowMatrixXf =
     Eigen::Matrix<float, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 
 /*
- * Immutable, copyable, thread-safe 3D microphone specification for ray tracing.
- * Holds location and an optional shared KD-tree over directional bin vectors.
+ * Immutable, copyable, thread-safe directional bin grid with a shared KD-tree.
+ * Multiple MicSpec3D instances (e.g. different positions or rotated head
+ * orientations sharing a Fibonacci or SOFA grid) share a single DirectionGrid
+ * with zero KD-tree rebuilds.
  */
-struct MicSpec3D {
+struct DirectionGrid {
   using KDTree =
       nanoflann::KDTreeEigenMatrixAdaptor<MatrixXf, -1,
                                           nanoflann::metric_L2_Simple>;
 
-  Vectorf<3> loc;
   int n_dirs = 1;
   std::shared_ptr<const MatrixXf> directions;
   std::shared_ptr<const KDTree> kdtree;
 
-  explicit MicSpec3D(const Vectorf<3> &_loc) : loc(_loc), n_dirs(1) {
-    if (!loc.allFinite()) {
-      throw std::invalid_argument("MicSpec3D location must be finite.");
-    }
-  }
+  DirectionGrid() = default;
 
-  MicSpec3D(const Vectorf<3> &_loc, const MatrixXf &_directions)
-      : loc(_loc), n_dirs(1) {
-    if (!loc.allFinite()) {
-      throw std::invalid_argument("MicSpec3D location must be finite.");
-    }
+  explicit DirectionGrid(const MatrixXf &_directions) : n_dirs(1) {
     if (_directions.size() > 0 && _directions.cols() != 3) {
       throw std::invalid_argument(
-          "MicSpec3D directions must have shape (n_dirs, 3).");
+          "DirectionGrid directions must have shape (n_dirs, 3).");
+    }
+    if (_directions.size() > 0 && !_directions.allFinite()) {
+      throw std::invalid_argument("DirectionGrid directions must be finite.");
     }
     if (_directions.rows() > 1) {
-      if (!_directions.allFinite()) {
-        throw std::invalid_argument("MicSpec3D directions must be finite.");
-      }
       auto dir_ptr = std::make_shared<MatrixXf>(_directions);
       auto tree_ptr = std::make_shared<KDTree>(
           3, std::cref(*dir_ptr), 10 /* max leaf */);
@@ -93,12 +86,61 @@ struct MicSpec3D {
       n_dirs = static_cast<int>(directions->rows());
     }
   }
+};
+
+/*
+ * Immutable, copyable, thread-safe 3D microphone specification for ray tracing.
+ * Holds location, an optional shared KD-tree over directional bin vectors, and
+ * an optional inverse rotation matrix (R^T) mapping world-frame incoming ray
+ * directions into the grid's local frame.
+ */
+struct MicSpec3D {
+  using KDTree = DirectionGrid::KDTree;
+
+  Vectorf<3> loc;
+  int n_dirs = 1;
+  std::shared_ptr<const MatrixXf> directions;
+  std::shared_ptr<const KDTree> kdtree;
+  Eigen::Matrix3f inv_rotation = Eigen::Matrix3f::Identity();
+  bool has_rotation = false;
+
+  explicit MicSpec3D(const Vectorf<3> &_loc) : loc(_loc), n_dirs(1) {
+    if (!loc.allFinite()) {
+      throw std::invalid_argument("MicSpec3D location must be finite.");
+    }
+  }
+
+  MicSpec3D(const Vectorf<3> &_loc, const MatrixXf &_directions)
+      : MicSpec3D(_loc, DirectionGrid(_directions)) {}
+
+  MicSpec3D(const Vectorf<3> &_loc, const DirectionGrid &grid)
+      : loc(_loc),
+        n_dirs(grid.n_dirs),
+        directions(grid.directions),
+        kdtree(grid.kdtree) {
+    if (!loc.allFinite()) {
+      throw std::invalid_argument("MicSpec3D location must be finite.");
+    }
+  }
+
+  MicSpec3D(const Vectorf<3> &_loc, const DirectionGrid &grid,
+            const Eigen::Matrix3f &_inv_rotation)
+      : MicSpec3D(_loc, grid) {
+    if (!_inv_rotation.allFinite()) {
+      throw std::invalid_argument("MicSpec3D inv_rotation must be finite.");
+    }
+    inv_rotation = _inv_rotation;
+    has_rotation = true;
+  }
 
   int get_dir_bin(const Vectorf<3> &origin) const {
     if (n_dirs == 1 || !kdtree) {
       return 0;
     }
     Vectorf<3> dir = (origin - loc).normalized();
+    if (has_rotation) {
+      dir = inv_rotation * dir;
+    }
     MatrixXf::Index ret_index = 0;
     float out_dist_sqr = 0.0f;
     kdtree->query(dir.data(), 1, &ret_index, &out_dist_sqr);
@@ -150,11 +192,15 @@ struct ISMResult {
 };
 
 /*
- * Output of a stateless Ray Tracing (RT) query.
- * histograms[mic][dir] has shape (n_bands, n_bins).
+ * Output of a stateless Ray Tracing (RT) query in compact marginal form:
+ * - band_histograms[mic] has shape (n_bands, n_bins_m), trimmed to the last
+ *   nonzero time bin (n_bins_m == 0 when no hits were recorded).
+ * - dir_histograms[mic] has shape (n_dirs, n_bins_m), containing total
+ *   broadband energy per (direction, time_bin), trimmed to n_bins_m.
  */
 struct RTResult {
-  std::vector<std::vector<Eigen::ArrayXXf>> histograms;
+  std::vector<Eigen::ArrayXXf> band_histograms;
+  std::vector<Eigen::ArrayXXf> dir_histograms;
 };
 
 /*
@@ -482,7 +528,60 @@ class Geometry {
   float max_dist_ = 0.f;
   MeshBVH mesh_bvh_;
 
-  using MicHistograms = std::vector<std::vector<Histogram2D>>;
+  struct MarginalMicHist {
+    int n_bands = 1;
+    int n_dirs = 1;
+    Eigen::Index max_nonzero_bin = -1;
+    Eigen::ArrayXXf band_hist;  // column-major: (n_bands, cap_cols)
+    Eigen::ArrayXXf dir_hist;   // column-major: (n_dirs, cap_cols) if n_dirs > 1
+
+    MarginalMicHist() = default;
+    MarginalMicHist(int _n_bands, int _n_dirs, int init_cols)
+        : n_bands(_n_bands), n_dirs(_n_dirs) {
+      const Eigen::Index c = std::max<Eigen::Index>(0, init_cols);
+      band_hist = Eigen::ArrayXXf::Zero(n_bands, c);
+      if (n_dirs > 1) {
+        dir_hist = Eigen::ArrayXXf::Zero(n_dirs, c);
+      }
+    }
+
+    void ensure_col(Eigen::Index col) {
+      if (col < band_hist.cols()) return;
+      const size_t new_cols = get_new_size(
+          static_cast<size_t>(col), static_cast<size_t>(band_hist.cols()));
+      const Eigen::Index old_cols = band_hist.cols();
+      const Eigen::Index nc = static_cast<Eigen::Index>(new_cols);
+      band_hist.conservativeResize(Eigen::NoChange, nc);
+      band_hist.rightCols(nc - old_cols).setZero();
+      if (n_dirs > 1) {
+        dir_hist.conservativeResize(Eigen::NoChange, nc);
+        dir_hist.rightCols(nc - old_cols).setZero();
+      }
+    }
+
+    void log_hit(int dir_idx, Eigen::Index col, const float *val,
+                 Eigen::Index nb) {
+      static_assert(!Eigen::ArrayXXf::IsRowMajor,
+                    "MarginalMicHist assumes column-major Eigen storage");
+      if (col < 0 || nb <= 0) return;
+      ensure_col(col);
+      float *b_dst = band_hist.data() + col * band_hist.rows();
+      float total = 0.f;
+      for (Eigen::Index b = 0; b < nb; ++b) {
+        const float v = val[b];
+        b_dst[b] += v;
+        total += v;
+      }
+      if (n_dirs > 1 && dir_idx >= 0 && dir_idx < n_dirs) {
+        dir_hist.data()[col * dir_hist.rows() + dir_idx] += total;
+      }
+      if (total != 0.f && col > max_nonzero_bin) {
+        max_nonzero_bin = col;
+      }
+    }
+  };
+
+  using MicHistograms = std::vector<MarginalMicHist>;
 
   void make_shoebox_walls(
       const Vectorf<3> &rs,
@@ -903,8 +1002,8 @@ class Geometry {
     if (chunk_buf != nullptr) {
       chunk_buf->push(mic_idx, dir_index, dist_bin_index, energy);
     } else {
-      hists[mic_idx][dir_index].log_col(
-          static_cast<Eigen::Index>(dist_bin_index), energy);
+      hists[mic_idx].log_hit(dir_index, static_cast<Eigen::Index>(dist_bin_index),
+                             energy.data(), energy.size());
     }
   }
 
@@ -1108,33 +1207,39 @@ class Geometry {
     }
     const size_t n_mics = mics.size();
     const int init_cols_omni = static_cast<int>(n_bins_f);
+    const int init_cols_dir = std::min(init_cols_omni, 128);
 
     auto make_hists = [&]() {
-      MicHistograms hists(n_mics);
+      MicHistograms hists;
+      hists.reserve(n_mics);
       for (size_t m = 0; m < n_mics; ++m) {
-        const size_t n_dirs = static_cast<size_t>(mics[m].n_dirs);
-        const int cols = (n_dirs == 1) ? init_cols_omni : 0;
-        hists[m].reserve(n_dirs);
-        for (size_t d = 0; d < n_dirs; ++d) {
-          hists[m].emplace_back(static_cast<int>(n_bands_), cols);
-        }
+        const int n_dirs = mics[m].n_dirs;
+        const int cols = (n_dirs == 1) ? init_cols_omni : init_cols_dir;
+        hists.emplace_back(static_cast<int>(n_bands_), n_dirs, cols);
       }
       return hists;
     };
 
-    // Output container helper: converts Histogram2D grids into RTResult arrays.
+    // Output container helper: trims marginal histograms to last nonzero bin.
     auto pack_result = [&](const MicHistograms &final_hists) {
       RTResult res;
-      res.histograms.resize(n_mics);
+      res.band_histograms.reserve(n_mics);
+      res.dir_histograms.reserve(n_mics);
       for (size_t m = 0; m < n_mics; ++m) {
-        const size_t n_dirs = static_cast<size_t>(mics[m].n_dirs);
-        res.histograms[m].reserve(n_dirs);
-        for (size_t d = 0; d < n_dirs; ++d) {
-          if (final_hists[m][d].num_cols() == 0) {
-            res.histograms[m].push_back(
-                Eigen::ArrayXXf::Zero(static_cast<Eigen::Index>(n_bands_), 1));
+        const auto &mh = final_hists[m];
+        const Eigen::Index n_bins = mh.max_nonzero_bin + 1;
+        if (n_bins <= 0) {
+          res.band_histograms.push_back(
+              Eigen::ArrayXXf::Zero(static_cast<Eigen::Index>(n_bands_), 0));
+          res.dir_histograms.push_back(
+              Eigen::ArrayXXf::Zero(static_cast<Eigen::Index>(mh.n_dirs), 0));
+        } else {
+          res.band_histograms.push_back(mh.band_hist.leftCols(n_bins));
+          if (mh.n_dirs == 1) {
+            res.dir_histograms.push_back(
+                mh.band_hist.leftCols(n_bins).colwise().sum());
           } else {
-            res.histograms[m].push_back(final_hists[m][d].get_hist());
+            res.dir_histograms.push_back(mh.dir_hist.leftCols(n_bins));
           }
         }
       }
@@ -1154,7 +1259,8 @@ class Geometry {
         },
         [&](std::uint32_t mic, std::uint32_t dir, size_t col, const float *val,
             Eigen::Index nb) {
-          hists[mic][dir].log_col_raw(static_cast<Eigen::Index>(col), val, nb);
+          hists[mic].log_hit(static_cast<int>(dir),
+                             static_cast<Eigen::Index>(col), val, nb);
         });
 
     return pack_result(hists);

@@ -240,16 +240,33 @@ PYBIND11_MODULE(libroom, m) {
 
   m.def("rir_builder", &rir_builder, "RIR builder");
   m.def("delay_sum", &delay_sum, "Delay and sum");
+  m.def("directional_delay_sum", &directional_delay_sum,
+        "Indexed directional delay and sum", py::arg("response"),
+        py::arg("dir_indices"), py::arg("delays"), py::arg("scales"),
+        py::arg("output"), py::arg("num_threads") = 1);
+  m.def("sample_directional_cdf", &sample_directional_cdf,
+        "Sample directional bin indices from a column-wise energy histogram",
+        py::arg("hist"), py::arg("bins"), py::arg("z"));
   m.def("fractional_delay", &fractional_delay, "Fractional delays");
 
   m.def("triangulate_walls", &triangulate_walls,
         "Triangulates a set of walls into a mesh");
 
   // Stateless 3D simulation engine types
+  py::class_<DirectionGrid>(m, "DirectionGrid")
+      .def(py::init<>())
+      .def(py::init<const MatrixXf &>(), py::arg("directions"))
+      .def_readonly("n_dirs", &DirectionGrid::n_dirs);
+
   py::class_<MicSpec3D>(m, "MicSpec3D")
       .def(py::init<const Vectorf<3> &>(), py::arg("loc"))
       .def(py::init<const Vectorf<3> &, const MatrixXf &>(), py::arg("loc"),
            py::arg("directions"))
+      .def(py::init<const Vectorf<3> &, const DirectionGrid &>(),
+           py::arg("loc"), py::arg("direction_grid"))
+      .def(py::init<const Vectorf<3> &, const DirectionGrid &,
+                    const Eigen::Matrix3f &>(),
+           py::arg("loc"), py::arg("direction_grid"), py::arg("inv_rotation"))
       .def_readonly("loc", &MicSpec3D::loc)
       .def_readonly("n_dirs", &MicSpec3D::n_dirs);
 
@@ -280,7 +297,8 @@ PYBIND11_MODULE(libroom, m) {
       .def_readonly("wall_seq_offsets", &ISMResult::wall_seq_offsets);
 
   py::class_<RTResult>(m, "RTResult")
-      .def_readonly("histograms", &RTResult::histograms);
+      .def_readonly("band_histograms", &RTResult::band_histograms)
+      .def_readonly("dir_histograms", &RTResult::dir_histograms);
 
   py::class_<Geometry>(m, "Geometry")
       .def(py::init<const std::vector<Wall> &, bool>(), py::arg("walls"),

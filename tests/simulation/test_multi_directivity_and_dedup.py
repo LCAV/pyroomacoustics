@@ -412,17 +412,17 @@ def test_directional_sequence_searchsorted_matches_reference(unsorted):
 
     # Brute-force reference with identical RNG draws
     rng_ref = np.random.default_rng(999)
-    from pyroomacoustics.simulation.rt import binary_sequence, seq_rolling_power
+    from scipy.signal import fftconvolve
 
-    seq_bp = binary_sequence(times, fs, rng=rng_ref)
+    indices = (times * fs).astype(np.int64)
+    counts = np.bincount(indices).astype(np.float64)
     hbss_local = max(1, int(round(hist_bin_size * fs)))
-    seq_power = seq_rolling_power(seq_bp, hbss_local, filter_length_mult=2)
+    seq_power = fftconvolve(
+        counts, np.ones(2 * hbss_local, dtype=np.float64) / 2.0, mode="same"
+    )
     nonzero = seq_power > 1e-10
     seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
-    indices = (times * fs).astype(np.int64)
-    bins = np.clip(
-        np.floor((times - t0) / hist_bin_size).astype(np.int64), 0, n_bins - 1
-    )
+    bins = np.clip(np.floor(times / hist_bin_size).astype(np.int64), 0, n_bins - 1)
     cumul_hist = np.cumsum(hist, axis=0)
     cumul_uniform = np.cumsum(np.ones((n_dirs, 1)), axis=0)
     mask = cumul_hist[[-1], :] > 1e-10
@@ -435,7 +435,8 @@ def test_directional_sequence_searchsorted_matches_reference(unsorted):
     seq_ref = np.zeros(int(np.max(indices)) + 2, dtype=np.float64)
     np.add.at(seq_ref, indices, scale * response[r_ind, 0])
 
-    np.testing.assert_array_equal(seq_fast, seq_ref)
+    # C++ directional_delay_sum may use hardware FMA (<= 1 ULP diff vs mul + add)
+    np.testing.assert_allclose(seq_fast, seq_ref, rtol=1e-14, atol=1e-14)
 
 
 def test_review_edge_cases_validation_dedup_sources_hoa_and_plateaus():
@@ -552,19 +553,20 @@ def test_review_edge_cases_validation_dedup_sources_hoa_and_plateaus():
         num_threads=1,
     )
 
+    from scipy.signal import fftconvolve
+
     from pyroomacoustics import libroom
-    from pyroomacoustics.simulation.rt import binary_sequence, seq_rolling_power
 
     rng_ref = np.random.default_rng(5)
-    seq_bp = binary_sequence(times, fs, rng=rng_ref)
+    indices = (times * fs).astype(np.int64)
+    counts = np.bincount(indices).astype(np.float64)
     hbss_local = max(1, int(round(hist_bin_size * fs)))
-    seq_power = seq_rolling_power(seq_bp, hbss_local, filter_length_mult=2)
+    seq_power = fftconvolve(
+        counts, np.ones(2 * hbss_local, dtype=np.float64) / 2.0, mode="same"
+    )
     nonzero = seq_power > 1e-10
     seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
-    indices = (times * fs).astype(np.int64)
-    bins = np.clip(
-        np.floor((times - t0) / hist_bin_size).astype(np.int64), 0, n_bins - 1
-    )
+    bins = np.clip(np.floor(times / hist_bin_size).astype(np.int64), 0, n_bins - 1)
     cumul_hist = np.cumsum(hist, axis=0)
     cdf = cumul_hist / cumul_hist[[-1], :]
     z = rng_ref.uniform(size=bins.shape[0])
@@ -582,7 +584,8 @@ def test_review_edge_cases_validation_dedup_sources_hoa_and_plateaus():
         seq_ref,
         1,
     )
-    np.testing.assert_array_equal(seq_ir, seq_ref)
+    # C++ directional_delay_sum may use hardware FMA (<= 1 ULP diff vs mul + add)
+    np.testing.assert_allclose(seq_ir, seq_ref, rtol=1e-14, atol=1e-14)
     assert np.max(np.abs(seq_ir)) < 1e3
 
 

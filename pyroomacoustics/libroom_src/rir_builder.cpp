@@ -509,6 +509,283 @@ void delay_sum(const py::buffer irs, const py::buffer delays, py::buffer output,
 }
 
 template <class T>
+void threaded_directional_delay_sum_impl(
+    const py::array_t<T, py::array::c_style | py::array::forcecast> response,
+    const py::array_t<int32_t, py::array::c_style | py::array::forcecast>
+        dir_indices,
+    const py::array_t<int32_t, py::array::c_style | py::array::forcecast>
+        delays,
+    const py::array_t<T, py::array::c_style | py::array::forcecast> scales,
+    py::array_t<T> output, size_t num_threads) {
+  if (response.ndim() != 2)
+    throw std::runtime_error("response array must be 2D");
+  if (dir_indices.ndim() != 1)
+    throw std::runtime_error("dir_indices array must be 1D");
+  if (delays.ndim() != 1) throw std::runtime_error("delays array must be 1D");
+  if (scales.ndim() != 1) throw std::runtime_error("scales array must be 1D");
+  if (output.ndim() != 1) throw std::runtime_error("output array must be 1D");
+
+  const size_t n_dirs = static_cast<size_t>(response.shape(0));
+  const size_t n_taps = static_cast<size_t>(response.shape(1));
+  const size_t n_deltas = static_cast<size_t>(delays.shape(0));
+  const size_t out_len = static_cast<size_t>(output.shape(0));
+
+  if (static_cast<size_t>(scales.shape(0)) != n_deltas)
+    throw std::runtime_error("delays and scales must have the same length");
+
+  const bool has_r_ind = (dir_indices.shape(0) > 0);
+  if (has_r_ind && static_cast<size_t>(dir_indices.shape(0)) != n_deltas)
+    throw std::runtime_error(
+        "dir_indices must be empty or have the same length as delays");
+
+  if (n_deltas == 0) return;
+  if (n_dirs == 0)
+    throw std::runtime_error("response must have at least one direction");
+
+  const T *resp_ptr = response.data();
+  const int32_t *r_ptr = has_r_ind ? dir_indices.data() : nullptr;
+  const int32_t *del_ptr = delays.data();
+  const T *sc_ptr = scales.data();
+  T *out_ptr = output.mutable_data();
+
+  auto minmax = std::minmax_element(del_ptr, del_ptr + n_deltas);
+  if (*minmax.first < 0)
+    throw std::runtime_error("delays should be non-negative");
+  if (static_cast<int64_t>(*minmax.second) + static_cast<int64_t>(n_taps) >
+      static_cast<int64_t>(out_len))
+    throw std::runtime_error("the output buffer is too small");
+
+  if (has_r_ind) {
+    auto r_minmax = std::minmax_element(r_ptr, r_ptr + n_deltas);
+    if (*r_minmax.first < 0 ||
+        static_cast<size_t>(*r_minmax.second) >= n_dirs) {
+      throw std::runtime_error("dir_indices out of bounds for response");
+    }
+  }
+
+  if (n_taps == 0) return;
+
+  py::gil_scoped_release release;
+
+  if (n_taps == 1) {
+    if (has_r_ind) {
+      for (size_t idx = 0; idx < n_deltas; ++idx) {
+        out_ptr[del_ptr[idx]] += sc_ptr[idx] * resp_ptr[r_ptr[idx]];
+      }
+    } else {
+      const T r0 = resp_ptr[0];
+      for (size_t idx = 0; idx < n_deltas; ++idx) {
+        out_ptr[del_ptr[idx]] += sc_ptr[idx] * r0;
+      }
+    }
+    return;
+  }
+
+  constexpr size_t kMinTapsPerThread = 65536;
+  const size_t max_threads = std::max<size_t>(1, num_threads);
+  const size_t n_workers = std::min<size_t>(
+      max_threads,
+      std::max<size_t>(1, (n_deltas * n_taps) / kMinTapsPerThread));
+
+  auto accumulate_range = [&](size_t t_start, size_t t_end, T *buf) {
+    for (size_t idx = t_start; idx < t_end; ++idx) {
+      const size_t dir = has_r_ind ? static_cast<size_t>(r_ptr[idx]) : 0;
+      const T s = sc_ptr[idx];
+      const T *src = resp_ptr + dir * n_taps;
+      T *dst = buf + del_ptr[idx];
+      for (size_t k = 0; k < n_taps; ++k) {
+        dst[k] += s * src[k];
+      }
+    }
+  };
+
+  if (n_workers == 1) {
+    accumulate_range(0, n_deltas, out_ptr);
+    return;
+  }
+
+  std::vector<T> out_buffers(n_workers * out_len, T(0));
+  const size_t block_size = (n_deltas + n_workers - 1) / n_workers;
+
+  auto run_worker = [&](size_t t_idx) {
+    const size_t t_start = t_idx * block_size;
+    if (t_start >= n_deltas) return;
+    const size_t t_end = std::min(t_start + block_size, n_deltas);
+    T *buf = out_buffers.data() + t_idx * out_len;
+    accumulate_range(t_start, t_end, buf);
+  };
+
+  {
+    std::vector<std::thread> threads;
+    threads.reserve(n_workers - 1);
+    RirThreadJoinGuard guard{threads};
+    for (size_t t = 1; t < n_workers; ++t) {
+      threads.emplace_back(run_worker, t);
+    }
+    run_worker(0);
+  }
+
+  for (size_t t = 0; t < n_workers; ++t) {
+    const T *src = out_buffers.data() + t * out_len;
+    for (size_t idx = 0; idx < out_len; ++idx) {
+      out_ptr[idx] += src[idx];
+    }
+  }
+}
+
+void directional_delay_sum(const py::buffer response,
+                           const py::buffer dir_indices,
+                           const py::buffer delays, const py::buffer scales,
+                           py::buffer output, size_t num_threads) {
+  auto out_buf = pybind11::array::ensure(output);
+  if (!out_buf)
+    throw std::runtime_error("wrong type array for directional_delay_sum");
+  require_writeable_c_contiguous(out_buf, "output");
+  if (py::isinstance<py::array_t<float>>(out_buf)) {
+    threaded_directional_delay_sum_impl<float>(response, dir_indices, delays,
+                                               scales, out_buf, num_threads);
+  } else if (py::isinstance<py::array_t<double>>(out_buf)) {
+    threaded_directional_delay_sum_impl<double>(response, dir_indices, delays,
+                                                scales, out_buf, num_threads);
+  } else {
+    throw std::runtime_error("wrong type array for directional_delay_sum");
+  }
+}
+
+template <class T>
+py::array_t<int32_t> sample_directional_cdf_impl(
+    const py::array_t<T, py::array::f_style | py::array::forcecast> &hist,
+    const py::array_t<int64_t, py::array::c_style | py::array::forcecast> &bins,
+    const py::array_t<double, py::array::c_style | py::array::forcecast> &z) {
+  if (hist.ndim() != 2) throw std::runtime_error("hist array must be 2D");
+  if (bins.ndim() != 1) throw std::runtime_error("bins array must be 1D");
+  if (z.ndim() != 1) throw std::runtime_error("z array must be 1D");
+
+  const size_t n_dirs = static_cast<size_t>(hist.shape(0));
+  const size_t n_bins = static_cast<size_t>(hist.shape(1));
+  const size_t n_deltas = static_cast<size_t>(bins.shape(0));
+  if (static_cast<size_t>(z.shape(0)) != n_deltas)
+    throw std::runtime_error("bins and z must have the same length");
+
+  py::array_t<int32_t> result(static_cast<py::ssize_t>(n_deltas));
+  if (n_deltas == 0) return result;
+  if (n_dirs == 0 || n_bins == 0)
+    throw std::runtime_error("hist must have positive dimensions");
+
+  const T *hist_ptr = hist.data();
+  const int64_t *bins_ptr = bins.data();
+  const double *z_ptr = z.data();
+  int32_t *out_ptr = result.mutable_data();
+
+  bool monotonic = true;
+  int64_t prev_b = bins_ptr[0];
+  for (size_t i = 0; i < n_deltas; ++i) {
+    const int64_t b = bins_ptr[i];
+    if (b < 0 || static_cast<size_t>(b) >= n_bins) {
+      throw std::runtime_error("bin index out of bounds for hist");
+    }
+    if (!std::isfinite(z_ptr[i])) {
+      throw std::runtime_error("z array must contain only finite values");
+    }
+    if (b < prev_b) monotonic = false;
+    prev_b = b;
+  }
+
+  {
+    py::gil_scoped_release release;
+
+    auto build_col_cdf = [&](size_t b, double *cdf_out) {
+      const T *col = hist_ptr + b * n_dirs;
+      double total = 0.0;
+      for (size_t d = 0; d < n_dirs; ++d) {
+        const double v = static_cast<double>(col[d]);
+        if (!std::isfinite(v) || v < 0.0) {
+          throw std::runtime_error(
+              "hist must contain only finite non-negative values");
+        }
+        total += v;
+        cdf_out[d] = total;
+      }
+      if (!std::isfinite(total)) {
+        throw std::runtime_error("hist column sum overflowed to infinity");
+      }
+      if (total > 1e-10) {
+        for (size_t d = 0; d < n_dirs; ++d) {
+          cdf_out[d] /= total;
+        }
+        cdf_out[n_dirs - 1] = 1.0;
+      } else {
+        const double denom = static_cast<double>(n_dirs);
+        for (size_t d = 0; d < n_dirs; ++d) {
+          cdf_out[d] = static_cast<double>(d + 1) / denom;
+        }
+      }
+    };
+
+    std::vector<double> cdf(n_dirs);
+    if (monotonic) {
+      int64_t cur_bin = -1;
+      for (size_t i = 0; i < n_deltas; ++i) {
+        const int64_t b = bins_ptr[i];
+        if (b != cur_bin) {
+          build_col_cdf(static_cast<size_t>(b), cdf.data());
+          cur_bin = b;
+        }
+        const auto it = std::lower_bound(cdf.begin(), cdf.end(), z_ptr[i]);
+        size_t idx = static_cast<size_t>(it - cdf.begin());
+        if (idx >= n_dirs) idx = n_dirs - 1;
+        out_ptr[i] = static_cast<int32_t>(idx);
+      }
+    } else {
+      // Counting-sort deltas by bin in O(n_bins + n_deltas) memory so we only
+      // ever need a single O(n_dirs) CDF buffer even for huge histograms.
+      std::vector<size_t> counts(n_bins, 0);
+      for (size_t i = 0; i < n_deltas; ++i) {
+        ++counts[static_cast<size_t>(bins_ptr[i])];
+      }
+      std::vector<size_t> offsets(n_bins + 1, 0);
+      for (size_t b = 0; b < n_bins; ++b) {
+        offsets[b + 1] = offsets[b] + counts[b];
+      }
+      std::vector<size_t> cursor = offsets;
+      std::vector<size_t> order(n_deltas);
+      for (size_t i = 0; i < n_deltas; ++i) {
+        const size_t b = static_cast<size_t>(bins_ptr[i]);
+        order[cursor[b]++] = i;
+      }
+      for (size_t b = 0; b < n_bins; ++b) {
+        const size_t start = offsets[b];
+        const size_t end = offsets[b + 1];
+        if (start == end) continue;
+        build_col_cdf(b, cdf.data());
+        for (size_t k = start; k < end; ++k) {
+          const size_t orig_idx = order[k];
+          const auto it =
+              std::lower_bound(cdf.begin(), cdf.end(), z_ptr[orig_idx]);
+          size_t idx = static_cast<size_t>(it - cdf.begin());
+          if (idx >= n_dirs) idx = n_dirs - 1;
+          out_ptr[orig_idx] = static_cast<int32_t>(idx);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+py::array_t<int32_t> sample_directional_cdf(const py::buffer hist,
+                                            const py::buffer bins,
+                                            const py::buffer z) {
+  auto h_arr = pybind11::array::ensure(hist);
+  if (!h_arr)
+    throw std::runtime_error("wrong type array for sample_directional_cdf");
+  if (py::isinstance<py::array_t<float>>(h_arr)) {
+    return sample_directional_cdf_impl<float>(h_arr, bins, z);
+  }
+  return sample_directional_cdf_impl<double>(h_arr, bins, z);
+}
+
+template <class T>
 void threaded_fractional_delay_impl(
     py::array_t<T> out,
     const py::array_t<T, py::array::c_style | py::array::forcecast> time,

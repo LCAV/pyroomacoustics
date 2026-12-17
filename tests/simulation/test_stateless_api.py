@@ -841,7 +841,8 @@ def test_config_and_cpp_edge_cases():
         0,
         0,
     )
-    assert rt_empty.histograms == []
+    assert rt_empty.band_histograms == []
+    assert rt_empty.dir_histograms == []
 
 
 def test_room_to_simulator_rt_44100_and_inward_mesh():
@@ -1034,11 +1035,14 @@ def test_dynamic_chunked_rt_sliding_window_and_concurrent_oversubscription():
 
     rt_nt0 = cpp_geo.ray_tracing(src_pt, mic_spec, 400, rt_params, 0, 123)
     rt_nt1 = cpp_geo.ray_tracing(src_pt, mic_spec, 400, rt_params, 1, 123)
-    assert np.any(rt_nt0.histograms[0][0] > 0.0)
-    np.testing.assert_array_equal(rt_nt0.histograms[0][0], rt_nt1.histograms[0][0])
+    assert np.any(rt_nt0.band_histograms[0] > 0.0)
+    np.testing.assert_array_equal(rt_nt0.band_histograms[0], rt_nt1.band_histograms[0])
+    np.testing.assert_array_equal(rt_nt0.dir_histograms[0], rt_nt1.dir_histograms[0])
 
     rt_zero_rays = cpp_geo.ray_tracing(src_pt, mic_spec, 0, rt_params, 4, 123)
-    assert np.all(rt_zero_rays.histograms[0][0] == 0.0)
+    assert rt_zero_rays.band_histograms[0].shape[1] == 0
+    assert rt_zero_rays.dir_histograms[0].shape[1] == 0
 
     rt_no_mics = cpp_geo.ray_tracing(src_pt, [], 200, rt_params, 4, 123)
-    assert len(rt_no_mics.histograms) == 0
+    assert len(rt_no_mics.band_histograms) == 0
+    assert len(rt_no_mics.dir_histograms) == 0
