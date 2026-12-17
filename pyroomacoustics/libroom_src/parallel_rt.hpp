@@ -39,6 +39,15 @@
 
 namespace detail {
 
+struct ThreadJoinGuard {
+  std::vector<std::thread> &threads;
+  ~ThreadJoinGuard() {
+    for (auto &th : threads) {
+      if (th.joinable()) th.join();
+    }
+  }
+};
+
 /*
  * SplitMix64 integer mixer (Steele, Lea, and Flood, 2014).
  * Scrambles a (seed, chunk_index) combination with full bit avalanche to
@@ -262,15 +271,6 @@ void run_parallel_ray_chunks(size_t n_rays, size_t num_threads,
       if (!first_exc) first_exc = std::current_exception();
       abort_flag = true;
       window_cv.notify_all();
-    }
-  };
-
-  struct ThreadJoinGuard {
-    std::vector<std::thread> &threads;
-    ~ThreadJoinGuard() {
-      for (auto &th : threads) {
-        if (th.joinable()) th.join();
-      }
     }
   };
 

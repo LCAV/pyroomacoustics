@@ -321,7 +321,7 @@ PYBIND11_MODULE(libroom, m) {
            py::call_guard<py::gil_scoped_release>())
       .def("image_source_model", &Geometry::image_source_model,
            py::arg("source"), py::arg("mic_locs"), py::arg("max_order"),
-           py::arg("is_hybrid_sim") = false,
+           py::arg("is_hybrid_sim") = false, py::arg("num_threads") = 1,
            py::call_guard<py::gil_scoped_release>())
       .def(
           "ray_tracing",

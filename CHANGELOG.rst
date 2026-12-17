@@ -103,6 +103,18 @@ Added
   bugs in ``directional_sequence`` (absolute time-bin indexing without ``t0``
   shift, and exact arrival-count normalization via ``np.bincount`` to eliminate
   pulse-collision energy bias at low sampling rates).
+- Parallelized general-mesh ISM and multi-channel RIR synthesis:
+  ``libroom.Geometry.image_source_model`` now accepts ``num_threads`` and
+  dynamically parallelizes independent first-order wall subtrees across worker
+  threads with deterministic wall-ordered merging (bit-for-bit invariant across
+  ``num_threads``; also zeroing ``source_directions`` for non-visible mics);
+  ``AntoniOctaveFilterBank.synthesis`` caches read-only per-band unit-impulse
+  basis responses and evaluates batches via BLAS-free ``np.einsum`` (eliminating
+  redundant FFTs and thread-pool BLAS contention); ``compute_ism_rir`` runs
+  ``multi_convolve`` in ``float32`` via ``scipy.fft`` with ``workers``; and
+  ``Simulator.compute_rir`` parallelizes Stage 3 RT synthesis (with
+  deterministic per-job RNG seeds) and ``(rx, tx)`` ISM/HPF synthesis across
+  threads.
 
 Fixed
 ~~~~~

@@ -629,6 +629,7 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         self._cache_max_entries = 64
         self._window_cache = OrderedDict()
         self._window_sq_cache = OrderedDict()
+        self._synthesis_basis_cache = OrderedDict()
 
         G, *_ = self._make_window_function(self.n_fft)
         self.filters = G.T.copy()
@@ -934,6 +935,32 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         Y = np.sum(X * G_sq, axis=0)
         return sp_fft.irfft(Y, n=n_fft, workers=workers)[:n_samples]
 
+    def _get_synthesis_basis(self, filter_length, oversampling, dtype=np.float64):
+        """Return cached read-only ``(n_bands, filter_length)`` unit-impulse band filters."""
+        out_dtype = np.dtype(dtype)
+        key = (int(filter_length), int(oversampling), out_dtype)
+        with self._cache_lock:
+            basis = self._synthesis_basis_cache.get(key)
+            if basis is not None:
+                self._synthesis_basis_cache.move_to_end(key)
+                return basis
+
+        delta = np.zeros(filter_length, dtype=np.float64)
+        delta[filter_length // 2] = 1.0
+        signal, parameters = self.wavelet_analysis(delta, oversampling=oversampling)
+        # Shape: (n_bands, filter_length); row b is the band-b impulse response.
+        basis = np.ascontiguousarray(
+            self.wavelet_synthesis(signal, parameters).T, dtype=out_dtype
+        )
+        basis.setflags(write=False)
+
+        with self._cache_lock:
+            self._synthesis_basis_cache[key] = basis
+            self._synthesis_basis_cache.move_to_end(key)
+            while len(self._synthesis_basis_cache) > self._cache_max_entries:
+                self._synthesis_basis_cache.popitem(last=False)
+        return basis
+
     def synthesis(
         self, band_magnitudes, min_phase=False, filter_length=None, oversampling=2
     ):
@@ -955,26 +982,28 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         -------
             The impulse responses with the correct levels (..., n_fft)
         """
-        coeffs = np.array(band_magnitudes)
+        raw = np.asarray(band_magnitudes)
+        out_dtype = np.float32 if raw.dtype == np.float32 else np.float64
+        coeffs = np.asarray(raw, dtype=out_dtype)
 
         if filter_length is None:
             filter_length = self.n_fft
 
-        # We will reshape the response of a unit impulse filter.
-        ir = np.zeros(coeffs.shape[:-1] + (filter_length,), dtype=coeffs.dtype)
-        ir[..., filter_length // 2] = 1.0
+        basis = self._get_synthesis_basis(filter_length, oversampling, dtype=out_dtype)
+        n_coeff_bands = coeffs.shape[-1]
+        if n_coeff_bands > basis.shape[0]:
+            raise ValueError(
+                f"band_magnitudes has {n_coeff_bands} bands, exceeding "
+                f"filterbank n_bands ({basis.shape[0]})."
+            )
 
-        # Analyze the signal and reshape each band by the target magnitude.
-        signal, paramters = self.wavelet_analysis(ir, oversampling=oversampling)
-        for band in range(coeffs.shape[-1]):
-            signal[band] *= coeffs[..., [band]]
-
-        # Construct the filter.
-        ir = self.wavelet_synthesis(signal, paramters).sum(axis=-1)
+        # Pure NumPy einsum avoids BLAS thread-pool contention when called
+        # concurrently across worker threads (small n_bands x filter_length).
+        ir = np.einsum("...b,bf->...f", coeffs, basis[:n_coeff_bands], optimize=False)
 
         if min_phase:
             # Transform the filter to be minimum phase.
-            mag_resp = np.abs(np.fft.rfft(ir, axis=-1))
+            mag_resp = np.abs(sp_fft.rfft(ir, axis=-1))
             return magnitude_response_to_minimum_phase(
                 mag_resp, ir.shape[-1], axis=-1, eps=1e-7
             )
