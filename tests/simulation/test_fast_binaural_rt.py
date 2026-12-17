@@ -283,11 +283,26 @@ def test_cpp_direction_grid_rotation_and_marginal_rt_histograms():
     assert bh_o.shape[0] == 7 and dh_o.shape == (1, bh_o.shape[1])
     np.testing.assert_allclose(bh_o.sum(axis=0), dh_o[0], rtol=1e-6, atol=1e-8)
 
-    # Rotated-query DirectionGrid matches explicit rotated directions closely
+    # Rotated-query DirectionGrid matches explicit rotated directions:
+    # band histograms and per-time-bin totals match to float32 precision, while a rare
+    # ray landing within ~1e-7 of a Voronoi bisector can flip between adjacent bins
+    # across compilers/FMA modes (e.g. MSVC vs Clang).
+    dh_exp = res_explicit.dir_histograms[0]
     np.testing.assert_allclose(
         bh, res_explicit.band_histograms[0], rtol=1e-6, atol=1e-8
     )
-    np.testing.assert_allclose(dh, res_explicit.dir_histograms[0], rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(dh.sum(axis=0), dh_exp.sum(axis=0), rtol=1e-6, atol=1e-8)
+    close_mask = np.isclose(dh, dh_exp, rtol=1e-5, atol=1e-6)
+    assert np.mean(close_mask) > 0.99
+    rel_l1 = float(np.sum(np.abs(dh - dh_exp)) / np.sum(dh_exp))
+    assert rel_l1 < 1e-2
+
+    # Sanity check: unrotated grid does NOT match the rotated directional histogram
+    res_unrot = cpp_geo.ray_tracing(
+        src_pos, [libroom.MicSpec3D(mic_pos, grid)], 2000, rt_params, 1, 77
+    )
+    dh_unrot = res_unrot.dir_histograms[0]
+    assert float(np.sum(np.abs(dh_unrot - dh_exp)) / np.sum(dh_exp)) > 0.5
 
     # Validation checks (including 1-row NaN in DirectionGrid)
     with pytest.raises(ValueError):
