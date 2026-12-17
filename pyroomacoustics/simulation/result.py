@@ -60,6 +60,29 @@ def _check_index(name: str, idx: int, limit: int) -> int:
     return val
 
 
+def _validate_channel_counts(name: str, counts, total: int) -> Tuple[int, ...]:
+    if isinstance(counts, (str, bytes, bytearray, memoryview)) or not isinstance(
+        counts, Sequence
+    ):
+        raise TypeError(
+            f"`{name}` must be a sequence of positive integers "
+            f"(got {type(counts).__name__})."
+        )
+    out = []
+    for idx, c in enumerate(counts):
+        if isinstance(c, (bool, np.bool_)) or not isinstance(c, (int, np.integer)):
+            raise TypeError(
+                f"`{name}[{idx}]` must be an integer (got {type(c).__name__})."
+            )
+        out.append(int(c))
+    tup = tuple(out)
+    if any(c < 1 for c in tup) or sum(tup) != total:
+        raise ValueError(
+            f"`{name}` must contain positive ints summing to {total} (got {tup})."
+        )
+    return tup
+
+
 @dataclass(frozen=True)
 class ReflectionPath:
     """
@@ -629,7 +652,13 @@ class RIRResult:
     speed_of_sound : float or None
         Optional speed of sound in m/s (populated by :py:class:`Simulator`).
     has_directional_mics : bool
-        ``True`` if any microphone has a non-omnidirectional directivity.
+        ``True`` if any microphone channel has a non-omnidirectional directivity.
+    mic_channel_counts : tuple of int
+        Number of channels contributed by each input :py:class:`Microphone`
+        transducer (sums to ``n_mics``). Defaults to ``(1,) * n_mics``.
+    source_channel_counts : tuple of int
+        Number of channels contributed by each input :py:class:`Source`
+        transducer (sums to ``n_sources``). Defaults to ``(1,) * n_sources``.
     """
 
     rirs: np.ndarray
@@ -641,6 +670,24 @@ class RIRResult:
     mic_positions: Optional[np.ndarray] = None
     speed_of_sound: Optional[float] = None
     has_directional_mics: bool = False
+    mic_channel_counts: Optional[Tuple[int, ...]] = None
+    source_channel_counts: Optional[Tuple[int, ...]] = None
+
+    def __post_init__(self) -> None:
+        n_m = int(self.rirs.shape[0])
+        n_s = int(self.rirs.shape[1])
+        if self.mic_channel_counts is None:
+            self.mic_channel_counts = (1,) * n_m
+        else:
+            self.mic_channel_counts = _validate_channel_counts(
+                "mic_channel_counts", self.mic_channel_counts, n_m
+            )
+        if self.source_channel_counts is None:
+            self.source_channel_counts = (1,) * n_s
+        else:
+            self.source_channel_counts = _validate_channel_counts(
+                "source_channel_counts", self.source_channel_counts, n_s
+            )
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, RIRResult):
@@ -655,16 +702,40 @@ class RIRResult:
             and _opt_array_equal(self.mic_positions, other.mic_positions)
             and self.speed_of_sound == other.speed_of_sound
             and self.has_directional_mics == other.has_directional_mics
+            and self.mic_channel_counts == other.mic_channel_counts
+            and self.source_channel_counts == other.source_channel_counts
         )
+
+    def mic_channel_slice(self, mic_index: int) -> slice:
+        """Return the channel slice in ``rirs`` for input microphone ``mic_index``."""
+        idx = _check_index("mic_index", mic_index, len(self.mic_channel_counts))
+        start = sum(self.mic_channel_counts[:idx])
+        return slice(start, start + self.mic_channel_counts[idx])
+
+    def source_channel_slice(self, source_index: int) -> slice:
+        """Return the channel slice in ``rirs`` for input source ``source_index``."""
+        idx = _check_index(
+            "source_index", source_index, len(self.source_channel_counts)
+        )
+        start = sum(self.source_channel_counts[:idx])
+        return slice(start, start + self.source_channel_counts[idx])
+
+    def mic_rirs(self, mic_index: int) -> np.ndarray:
+        """Return RIRs for input microphone ``mic_index``, shape ``(n_ch, n_sources, n_samples)``."""
+        return self.rirs[self.mic_channel_slice(mic_index), :, :]
+
+    def source_rirs(self, source_index: int) -> np.ndarray:
+        """Return RIRs for input source ``source_index``, shape ``(n_mics, n_ch, n_samples)``."""
+        return self.rirs[:, self.source_channel_slice(source_index), :]
 
     @property
     def n_mics(self) -> int:
-        """Number of microphones."""
+        """Total number of flattened microphone channels (``sum(mic_channel_counts)``)."""
         return int(self.rirs.shape[0])
 
     @property
     def n_sources(self) -> int:
-        """Number of sources."""
+        """Total number of flattened source channels (``sum(source_channel_counts)``)."""
         return int(self.rirs.shape[1])
 
     @property

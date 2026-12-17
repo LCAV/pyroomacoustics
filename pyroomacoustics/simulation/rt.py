@@ -141,9 +141,99 @@ def binary_sequence(times, fs, rng=None):
         rng = random.get_rng()
 
     indices = (times * fs).astype(np.int64)
-    seq = np.zeros(indices[-1] + 1)
+    seq = np.zeros(int(np.max(indices)) + 1)
     seq[indices] = rng.choice([1, -1], size=len(indices))
 
+    return seq
+
+
+def _sample_directional_draws(t0, times, hist, hist_bin_size, fs, rng):
+    """
+    Draw shared stochastic Poisson arrival scales and DOA indices for one
+    co-located receiver group.
+
+    Uses per-bin ``np.searchsorted`` on the directional CDF (``O(n_deltas log
+    n_dirs)``, zero ``(n_dirs, n_deltas)`` temporary allocation) instead of
+    materializing ``cdf[:, bins]``.
+    """
+    seq_bp = binary_sequence(times, fs, rng=rng)
+    hbss_local = max(1, int(round(hist_bin_size * fs)))
+    seq_power = seq_rolling_power(seq_bp, hbss_local, filter_length_mult=2)
+    nonzero = seq_power > 1e-10
+    seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
+
+    indices = (times * fs).astype(np.int64)
+    n_dirs = hist.shape[0]
+
+    if n_dirs == 1:
+        r_ind = None
+    else:
+        n_bins_h = hist.shape[-1]
+        bins = np.floor((times - t0) / hist_bin_size).astype(np.int64)
+        bins = np.clip(bins, 0, n_bins_h - 1)
+
+        # Compute the CDF over directions; fall back to uniform for empty bins.
+        cumul_hist = np.cumsum(hist, axis=0)
+        cumul_uniform = np.cumsum(np.ones((n_dirs, 1)), axis=0)
+        mask = cumul_hist[[-1], :] > 1e-10
+        denom = np.where(mask, cumul_hist[[-1], :], cumul_uniform[[-1], :])
+        cdf = np.where(mask, cumul_hist, cumul_uniform) / denom
+
+        z = rng.uniform(size=bins.shape[0])
+        counts = np.bincount(bins, minlength=n_bins_h)
+        edges = np.empty(n_bins_h + 1, dtype=np.intp)
+        edges[0] = 0
+        np.cumsum(counts, out=edges[1:])
+        r_ind = np.empty(bins.shape[0], dtype=np.intp)
+
+        # `times` from poisson_sequence is monotonic, so `bins` is sorted;
+        # handle unsorted `times` gracefully if passed by external callers.
+        if bins.size <= 1 or np.all(bins[:-1] <= bins[1:]):
+            for b in np.flatnonzero(counts):
+                s = int(edges[b])
+                e = int(edges[b + 1])
+                r_ind[s:e] = np.searchsorted(cdf[:, b], z[s:e], side="left")
+        else:
+            order = np.argsort(bins, kind="stable")
+            z_sorted = z[order]
+            r_sorted = np.empty(bins.shape[0], dtype=np.intp)
+            for b in np.flatnonzero(counts):
+                s = int(edges[b])
+                e = int(edges[b + 1])
+                r_sorted[s:e] = np.searchsorted(cdf[:, b], z_sorted[s:e], side="left")
+            r_ind[order] = r_sorted
+
+        np.minimum(r_ind, n_dirs - 1, out=r_ind)
+
+    signs = 2.0 * rng.integers(0, 2, size=len(indices)) - 1.0
+    scale = signs * np.sqrt(seq_power_norm[indices])
+    return indices, scale, r_ind
+
+
+def _synthesize_directional_sequence(indices, scale, r_ind, response, n_threads):
+    """Apply a single channel's directional response to shared stochastic draws."""
+    n_taps = response.shape[1]
+    max_idx = int(np.max(indices))
+    if n_taps == 1:
+        gains = response[0, 0] if r_ind is None else response[r_ind, 0]
+        seq = np.zeros(max_idx + 2, dtype=np.float64)
+        np.add.at(seq, indices, scale * gains)
+    else:
+        chosen_response = (
+            np.broadcast_to(response[0], (len(indices), n_taps))
+            if r_ind is None
+            else response[r_ind, :]
+        )
+        weighted_irs = np.ascontiguousarray(
+            chosen_response * scale[:, None], dtype=np.float64
+        )
+        seq = np.zeros(max_idx + n_taps + 1, dtype=np.float64)
+        libroom.delay_sum(
+            weighted_irs,
+            indices.astype(np.int32),
+            seq,
+            n_threads,
+        )
     return seq
 
 
@@ -180,67 +270,10 @@ def directional_sequence(
         rng = random.get_rng()
     n_threads = constants.get("num_threads") if num_threads is None else num_threads
 
-    # Compute the delta binary sequency first to compute local energy average
-    # for each sequence bin.
-    seq_bp = binary_sequence(times, fs, rng=rng)
-    hbss_local = max(1, int(round(hist_bin_size * fs)))
-    seq_power = seq_rolling_power(seq_bp, hbss_local, filter_length_mult=2)
-    nonzero = seq_power > 1e-10
-    seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
-
-    # Rounded times of the deltas.
-    indices = (times * fs).astype(np.int64)
-    n_dirs = hist.shape[0]
-    n_taps = response.shape[1]
-
-    if n_dirs == 1:
-        r_ind = None
-    else:
-        # Attribute each delta to a histogram bin.
-        bins = np.floor((times - t0) / hist_bin_size).astype(np.int64)
-        bins = np.clip(bins, 0, hist.shape[-1] - 1)
-
-        # Compute the CDF over directions.
-        # When all the bins are zero, we use a uniform distribution.
-        cumul_hist = np.cumsum(hist, axis=0)
-        cumul_uniform = np.cumsum(np.ones((n_dirs, 1)), axis=0)
-        mask = cumul_hist[[-1], :] > 1e-10
-        denom = np.where(mask, cumul_hist[[-1], :], cumul_uniform[[-1], :])
-        cdf = np.where(mask, cumul_hist, cumul_uniform) / denom
-
-        # CDF of directions for each delta.
-        cdf_per_delta = cdf[:, bins]
-
-        # Draw a response at random for each delta.
-        z = rng.uniform(size=bins.shape[0])
-        r_ind = np.minimum(np.sum(z[None, :] > cdf_per_delta, axis=0), n_dirs - 1)
-
-    signs = 2.0 * rng.integers(0, 2, size=len(indices)) - 1.0
-    scale = signs * np.sqrt(seq_power_norm[indices])
-
-    # Construct the sequence.
-    if n_taps == 1:
-        gains = response[0, 0] if r_ind is None else response[r_ind, 0]
-        seq = np.zeros(indices[-1] + 2, dtype=np.float64)
-        np.add.at(seq, indices, scale * gains)
-    else:
-        chosen_response = (
-            np.broadcast_to(response[0], (len(indices), n_taps))
-            if r_ind is None
-            else response[r_ind, :]
-        )
-        weighted_irs = np.ascontiguousarray(
-            chosen_response * scale[:, None], dtype=np.float64
-        )
-        seq = np.zeros(indices[-1] + n_taps + 1, dtype=np.float64)
-        libroom.delay_sum(
-            weighted_irs,
-            indices.astype(np.int32),
-            seq,
-            n_threads,
-        )
-
-    return seq
+    indices, scale, r_ind = _sample_directional_draws(
+        t0, times, hist, hist_bin_size, fs, rng
+    )
+    return _synthesize_directional_sequence(indices, scale, r_ind, response, n_threads)
 
 
 def interp_hist(hist, N):
@@ -307,6 +340,115 @@ def adjust_length_and_stack(histograms, n_bins):
     return np.stack([adjust_length(h, n_bins) for h in histograms], axis=0)
 
 
+def _prepare_directional_response(directional_responses, n_dirs, n_bands, octave_bands):
+    response = directional_responses["response"]
+    if not directional_responses["is_impulse_response"]:
+        if response.ndim == 1:
+            return np.broadcast_to(response[:, None], (n_dirs, 1))
+        if response.ndim == 2 and response.shape[1] == n_bands:
+            return octave_bands.synthesis(response)
+        raise ValueError(
+            f"Invalid response shape {response.shape} found "
+            f"with n_bands != {response.shape[-1]}"
+        )
+    return response
+
+
+def compute_rt_rirs_group(
+    t0,
+    histograms,
+    directional_responses_list,
+    hist_bin_size,
+    hist_bin_size_samples,
+    volume_room,
+    fdl,
+    c,
+    fs,
+    octave_bands,
+    air_abs_coeffs=None,
+    rng=None,
+    num_threads=None,
+):
+    """
+    Synthesize ray-tracing RIRs for a group of ``K`` co-located receiver
+    channels sharing one directional energy histogram.
+
+    Poisson reflection arrival times, random signs, and drawn DOA indices are
+    shared across all ``K`` channels so co-located receivers (e.g., binaural
+    HRTF pairs, stereo coincident pairs, FOA/HOA capsules) preserve physical
+    spatial coherence / interaural cross-correlation (IACC) while computing
+    histogram stacking, interpolation, and stochastic draws only once.
+    """
+    n_channels = len(directional_responses_list)
+    if n_channels == 0:
+        return []
+
+    def last_el(x):
+        return 0 if len(x) == 0 else x[-1] + 1
+
+    n_bins = max(last_el(np.nonzero(h.sum(axis=0))[0]) for h in histograms)
+
+    fdl2 = fdl // 2  # delay due to fractional delay filter
+    if n_bins == 0:
+        return [np.zeros(fdl2) for _ in range(n_channels)]
+
+    if rng is None:
+        rng = random.get_rng()
+    n_threads = constants.get("num_threads") if num_threads is None else num_threads
+
+    t_max = n_bins * hist_bin_size
+    hbss = int(hist_bin_size_samples)
+    n_bins = math.ceil(t_max * fs / hbss)
+    N = n_bins * hbss
+
+    # Consolidate histograms once: shape (directions, bands, bins)
+    hist_all = adjust_length_and_stack(histograms, n_bins)
+    n_dirs, n_bands, _ = hist_all.shape
+
+    hist_directions = np.sum(hist_all, axis=1)
+    hist_bands = np.sum(hist_all, axis=0)
+
+    # Precompute shared band envelope and air absorption once for the group.
+    hist_interp_sqrt = np.sqrt(np.maximum(interp_hist(hist_bands, N), 0.0))
+    air_abs = None
+    if air_abs_coeffs is not None:
+        air_abs = np.exp(
+            -0.5 * air_abs_coeffs[:, None] * np.arange(N)[None, :] / fs * c
+        )
+
+    # Shared stochastic sequence draws for physical inter-channel coherence.
+    t0, delta_times = poisson_sequence(volume_room, N / fs, c, t0=t0, rng=rng)
+    indices, scale, r_ind = _sample_directional_draws(
+        t0, delta_times, hist_directions, hist_bin_size, fs, rng
+    )
+
+    out_rirs = []
+    for dir_resp in directional_responses_list:
+        response = _prepare_directional_response(
+            dir_resp, n_dirs, n_bands, octave_bands
+        )
+        seq = _synthesize_directional_sequence(
+            indices, scale, r_ind, response, n_threads
+        )
+        seq = seq[:N]
+
+        if n_bands > 1:
+            seq_bands = octave_bands.analysis(seq).T
+        else:
+            seq_bands = seq[None, :]
+
+        rir_bands = seq_bands * hist_interp_sqrt
+
+        if air_abs is not None:
+            if rir_bands.shape[0] == 1:
+                rir_bands = np.atleast_2d(octave_bands.analysis(rir_bands[0, :]).T)
+            rir_bands = rir_bands * air_abs
+
+        out_rirs.append(np.pad(np.sum(rir_bands, axis=0), (fdl2, 0)))
+
+    return out_rirs
+
+
 def compute_rt_rir(
     t0,
     histograms,
@@ -322,95 +464,18 @@ def compute_rt_rir(
     rng=None,
     num_threads=None,
 ):
-
-    # Get the maximum length from the histograms Sum vertically across octave
-    # band for each value in histogram (7,2500) -> (2500). Set the number of
-    # bins to one more than the location of the last non-zero element.
-    def last_el(x):
-        return 0 if len(x) == 0 else x[-1] + 1
-
-    n_bins = max(last_el(np.nonzero(h.sum(axis=0))[0]) for h in histograms)
-
-    if n_bins == 0:
-        # The histogram is all zeros, there is no RIR to build
-        # we return only an RIR that contains the default delay.
-        return np.zeros(fdl // 2)
-
-    t_max = n_bins * hist_bin_size
-
-    # N changes here, the length of RIR changes if we apply RT method.
-    # the number of samples needed
-    # round up to multiple of the histogram bin size
-    # add the lengths of the fractional delay filter
-
-    hbss = int(hist_bin_size_samples)
-
-    fdl2 = fdl // 2  # delay due to fractional delay filter
-    # make the length a multiple of the bin size
-    n_bins = math.ceil(t_max * fs / hbss)
-    N = n_bins * hbss
-
-    # Consolidate the histograms in a single array.
-    # Shape: (directions, bands, bins)
-    hist_all = adjust_length_and_stack(histograms, n_bins)
-    n_dirs, n_bands, _ = hist_all.shape
-
-    # Make a directional histogram aggregated over bands.
-    hist_directions = np.sum(hist_all, axis=1)
-
-    # Make a band histogram aggregated over directions.
-    hist_bands = np.sum(hist_all, axis=0)
-
-    # Directional gain.
-    response = directional_responses["response"]
-    if not directional_responses["is_impulse_response"]:
-        if response.ndim == 1:
-            response = np.broadcast_to(response[:, None], (n_dirs, 1))
-        elif response.ndim == 2 and response.shape[1] == n_bands:
-            response = octave_bands.synthesis(response)
-        else:
-            raise ValueError(
-                f"Invalide response shape {response.shape} found "
-                f"with n_bands != {response.shape[-1]}"
-            )
-
-    # This is the random sequence for the tail generation.
-    t0, delta_times = poisson_sequence(volume_room, N / fs, c, t0=t0, rng=rng)
-    seq = directional_sequence(
+    return compute_rt_rirs_group(
         t0,
-        delta_times,
-        response,
-        hist_directions,
+        histograms,
+        [directional_responses],
         hist_bin_size,
+        hist_bin_size_samples,
+        volume_room,
+        fdl,
+        c,
         fs,
+        octave_bands,
+        air_abs_coeffs=air_abs_coeffs,
         rng=rng,
         num_threads=num_threads,
-    )
-    # Limit the length of the sequence to what is covered by the histogram.
-    seq = seq[:N]
-
-    if n_bands > 1:
-        seq_bands = octave_bands.analysis(seq).T
-    else:
-        seq_bands = seq[None, :]
-
-    # Linearly interpolate all band histograms in one vectorized pass.
-    # Clamp to non-negative: linear interpolation can produce tiny negatives
-    # from floating-point noise; sqrt of a negative yields NaN which downstream
-    # IIR filters (e.g. the high-pass in compute_rir) propagate to the entire RIR.
-    hist_interp = interp_hist(hist_bands, N)
-    rir_bands = seq_bands * np.sqrt(np.maximum(hist_interp, 0.0))
-
-    if air_abs_coeffs is not None:
-        if rir_bands.shape[0] == 1:
-            # Do the octave band analysis if it was not done in the first step.
-            rir_bands = np.atleast_2d(octave_bands.analysis(rir_bands[0, :]).T)
-
-        air_abs = np.exp(
-            -0.5 * air_abs_coeffs[:, None] * np.arange(N)[None, :] / fs * c
-        )
-
-        rir_bands *= air_abs
-
-    # Pad half a fractional delay filter for compatibility with the ISM.
-    return np.pad(np.sum(rir_bands, axis=0), (fdl2, 0))
+    )[0]

@@ -77,6 +77,17 @@ Added
   eliminating hybrid-CPU P/E-core tail latency, removing ``n_workers`` copies
   of directional histogram grids, and guaranteeing bit-for-bit identical
   histograms across any ``num_threads``.
+- Extended ``Microphone.directivity`` and ``Source.directivity`` to accept
+  sequences of ``Directivity`` / ``None`` for co-located multi-channel
+  transducers (binaural HRTF pairs, stereo coincident pairs, FOA/HOA capsules),
+  with ``RIRResult.mic_channel_counts``, ``RIRResult.source_channel_counts``,
+  and ``mic_rirs()`` / ``source_rirs()`` slicing helpers while keeping
+  ``RIRResult.rirs`` 3D ``(n_rx_channels, n_tx_channels, n_samples)``.
+- Added co-located receiver and source deduplication in ``Simulator`` (ISM
+  geometry and RT ray tracing run once per unique position/grid; co-located
+  receiver channels share Poisson arrival times, signs, and drawn DOA indices
+  for physical binaural IACC / Ambisonics coherence) and replaced ``O(n_dirs * n_deltas)``
+  CDF materialization in ``directional_sequence`` with per-bin ``searchsorted``.
 
 Removed
 ~~~~~~~
