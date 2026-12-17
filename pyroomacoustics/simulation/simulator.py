@@ -207,6 +207,7 @@ class Simulator:
         self._rt_hist_bin_size: float = 0.0
         self._rt_hist_bin_size_samples: int = 0
         self._rt_default_mic_dirs: Optional[np.ndarray] = None
+        self._rt_default_dir_grid: Optional[libroom.DirectionGrid] = None
 
         if self._rt is not None:
             # Small epsilon guards exact integer sample counts (e.g. k/fs * fs).
@@ -610,7 +611,7 @@ class Simulator:
                             )
                             inv_rot_key = (inv_rot + np.float32(0.0)).tobytes()
                             g_key = ("measured", l_key, inv_rot_key)
-                            dv = None  # lazily computed only if group is new
+                            dv = None  # native measured group uses d._irs directly
                         else:
                             dv = self._rt_default_mic_dirs
                             c_grid = self._rt_default_dir_grid
@@ -618,10 +619,6 @@ class Simulator:
                             g_key = ("default",)
                         g_idx = grid_key_to_idx.get(g_key)
                         if g_idx is None:
-                            if dv is None:
-                                dv = np.ascontiguousarray(
-                                    d.get_direction_vectors(), dtype=np.float32
-                                )
                             g_idx = len(dir_grid_groups)
                             grid_key_to_idx[g_key] = g_idx
                             dir_grid_groups.append((dv, c_grid, inv_rot, [rx_idx]))
@@ -675,6 +672,7 @@ class Simulator:
                             mic_specs.append(
                                 libroom.MicSpec3D(pos_f32, c_grid, inv_rot)
                             )
+                        n_grp_dirs = c_grid.n_dirs
                         dir_resps = []
                         for rx_idx in grp_rxs:
                             d = rx_dirs[rx_idx]
@@ -683,9 +681,17 @@ class Simulator:
                                 dir_resps.append(
                                     {
                                         "response": np.full(
-                                            dv.shape[0], gain, dtype=np.float64
+                                            n_grp_dirs, gain, dtype=np.float64
                                         ),
                                         "is_impulse_response": False,
+                                    }
+                                )
+                            elif dv is None:
+                                # Native measured group: bin i in c_grid maps 1:1 to d._irs[i]
+                                dir_resps.append(
+                                    {
+                                        "response": d._irs,
+                                        "is_impulse_response": True,
                                     }
                                 )
                             else:

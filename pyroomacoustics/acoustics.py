@@ -881,6 +881,9 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         else:
             raise ValueError(f"band should be an int or list of int (got {band}).")
 
+        if workers is not None and workers == 0:
+            workers = 1
+
         n_samples = x.shape[-1]
         n_fft = 2 ** math.ceil(math.log2(max(2, oversampling * n_samples)))
         fft_dtype = np.float32 if x.dtype == np.float32 else np.float64
@@ -900,7 +903,7 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             return y[..., 0, :]
         return np.moveaxis(y, -2, -1)
 
-    def combine_bands(self, x_bands, oversampling=2):
+    def combine_bands(self, x_bands, oversampling=2, workers=None):
         """
         Filter each band signal ``x_bands[b]`` with band ``b`` and sum in a
         single inverse FFT.
@@ -911,19 +914,25 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             Per-band time-domain signals.
         oversampling: int, optional
             Oversampling of FFT to use (default: 2).
+        workers: int, optional
+            Maximum number of workers for parallel FFT computation (forwarded
+            to ``scipy.fft``).
 
         Returns
         -------
         ndarray, shape (n_samples,)
             The combined time-domain signal.
         """
+        if workers is not None and workers == 0:
+            workers = 1
+
         n_samples = x_bands.shape[-1]
         n_fft = 2 ** math.ceil(math.log2(max(2, oversampling * n_samples)))
         fft_dtype = np.float32 if x_bands.dtype == np.float32 else np.float64
-        X = sp_fft.rfft(x_bands, axis=-1, n=n_fft)
+        X = sp_fft.rfft(x_bands, axis=-1, n=n_fft, workers=workers)
         G_sq = self._get_window_sq(n_fft, dtype=fft_dtype)
         Y = np.sum(X * G_sq, axis=0)
-        return sp_fft.irfft(Y, n=n_fft)[:n_samples]
+        return sp_fft.irfft(Y, n=n_fft, workers=workers)[:n_samples]
 
     def synthesis(
         self, band_magnitudes, min_phase=False, filter_length=None, oversampling=2

@@ -238,7 +238,8 @@ def directional_sequence(
     """
     if rng is None:
         rng = random.get_rng()
-    n_threads = constants.get("num_threads") if num_threads is None else num_threads
+    raw_threads = constants.get("num_threads") if num_threads is None else num_threads
+    n_threads = max(1, int(raw_threads or 1))
 
     indices, scale, r_ind = _sample_directional_draws(
         t0, times, hist, hist_bin_size, fs, rng
@@ -361,17 +362,41 @@ def compute_rt_rirs_group(
         # hist_bands: (n_bands, n_bins), hist_directions: (n_dirs, n_bins)
         hist_bands = histograms.band_hist
         hist_directions = histograms.dir_hist
+        if hist_bands.ndim != 2 or hist_directions.ndim != 2:
+            raise ValueError(
+                "MarginalRTHistogram arrays must be 2D "
+                f"(got {hist_bands.ndim}D and {hist_directions.ndim}D)."
+            )
+        if hist_bands.shape[1] != hist_directions.shape[1]:
+            raise ValueError(
+                "MarginalRTHistogram band_hist and dir_hist must have the same "
+                f"number of time bins (got {hist_bands.shape[1]} vs "
+                f"{hist_directions.shape[1]})."
+            )
         n_bins_raw = int(hist_bands.shape[1])
         if n_bins_raw == 0:
             return [np.zeros(fdl2) for _ in range(n_channels)]
 
-        t_max = n_bins_raw * hist_bin_size
-        n_bins = math.ceil(t_max * fs / hbss)
+        # Trim trailing all-zero columns if constructed outside C++ RTResult
+        col_sums = hist_bands.sum(axis=0)
+        if col_sums[-1] == 0:
+            nz = np.nonzero(col_sums)[0]
+            if len(nz) == 0:
+                return [np.zeros(fdl2) for _ in range(n_channels)]
+            n_bins_raw = int(nz[-1]) + 1
+            hist_bands = hist_bands[:, :n_bins_raw]
+            hist_directions = hist_directions[:, :n_bins_raw]
+
+        if math.isclose(hist_bin_size * fs, hbss, rel_tol=1e-12, abs_tol=1e-12):
+            n_bins = n_bins_raw
+        else:
+            t_max = n_bins_raw * hist_bin_size
+            n_bins = math.ceil(t_max * fs / hbss)
         N = n_bins * hbss
         if n_bins > n_bins_raw:
             pad_w = ((0, 0), (0, n_bins - n_bins_raw))
             hist_bands = np.pad(hist_bands, pad_w)
-            hist_directions = np.pad(hist_directions, pad_w)
+            hist_directions = np.asfortranarray(np.pad(hist_directions, pad_w))
         elif n_bins < n_bins_raw:
             hist_bands = hist_bands[:, :n_bins]
             hist_directions = hist_directions[:, :n_bins]
@@ -386,8 +411,9 @@ def compute_rt_rirs_group(
         if n_bins == 0:
             return [np.zeros(fdl2) for _ in range(n_channels)]
 
-        t_max = n_bins * hist_bin_size
-        n_bins = math.ceil(t_max * fs / hbss)
+        if not math.isclose(hist_bin_size * fs, hbss, rel_tol=1e-12, abs_tol=1e-12):
+            t_max = n_bins * hist_bin_size
+            n_bins = math.ceil(t_max * fs / hbss)
         N = n_bins * hbss
 
         # Consolidate histograms once: shape (directions, bands, bins)
@@ -398,7 +424,8 @@ def compute_rt_rirs_group(
 
     if rng is None:
         rng = random.get_rng()
-    n_threads = constants.get("num_threads") if num_threads is None else num_threads
+    raw_threads = constants.get("num_threads") if num_threads is None else num_threads
+    n_threads = max(1, int(raw_threads or 1))
 
     # Precompute shared band envelope and air absorption once for the group.
     hist_interp_sqrt = np.sqrt(np.maximum(interp_hist(hist_bands, N), 0.0))

@@ -538,7 +538,7 @@ void threaded_directional_delay_sum_impl(
     throw std::runtime_error(
         "dir_indices must be empty or have the same length as delays");
 
-  if (n_deltas == 0 || n_taps == 0) return;
+  if (n_deltas == 0) return;
   if (n_dirs == 0)
     throw std::runtime_error("response must have at least one direction");
 
@@ -562,6 +562,8 @@ void threaded_directional_delay_sum_impl(
       throw std::runtime_error("dir_indices out of bounds for response");
     }
   }
+
+  if (n_taps == 0) return;
 
   py::gil_scoped_release release;
 
@@ -682,59 +684,89 @@ py::array_t<int32_t> sample_directional_cdf_impl(
     if (b < 0 || static_cast<size_t>(b) >= n_bins) {
       throw std::runtime_error("bin index out of bounds for hist");
     }
+    if (!std::isfinite(z_ptr[i])) {
+      throw std::runtime_error("z array must contain only finite values");
+    }
     if (b < prev_b) monotonic = false;
     prev_b = b;
   }
 
-  py::gil_scoped_release release;
+  {
+    py::gil_scoped_release release;
 
-  auto build_col_cdf = [&](size_t b, double *cdf_out) {
-    const T *col = hist_ptr + b * n_dirs;
-    double total = 0.0;
-    for (size_t d = 0; d < n_dirs; ++d) {
-      total += static_cast<double>(col[d]);
-      cdf_out[d] = total;
-    }
-    if (total > 1e-10) {
+    auto build_col_cdf = [&](size_t b, double *cdf_out) {
+      const T *col = hist_ptr + b * n_dirs;
+      double total = 0.0;
       for (size_t d = 0; d < n_dirs; ++d) {
-        cdf_out[d] /= total;
+        const double v = static_cast<double>(col[d]);
+        if (!std::isfinite(v) || v < 0.0) {
+          throw std::runtime_error(
+              "hist must contain only finite non-negative values");
+        }
+        total += v;
+        cdf_out[d] = total;
+      }
+      if (!std::isfinite(total)) {
+        throw std::runtime_error("hist column sum overflowed to infinity");
+      }
+      if (total > 1e-10) {
+        for (size_t d = 0; d < n_dirs; ++d) {
+          cdf_out[d] /= total;
+        }
+        cdf_out[n_dirs - 1] = 1.0;
+      } else {
+        const double denom = static_cast<double>(n_dirs);
+        for (size_t d = 0; d < n_dirs; ++d) {
+          cdf_out[d] = static_cast<double>(d + 1) / denom;
+        }
+      }
+    };
+
+    std::vector<double> cdf(n_dirs);
+    if (monotonic) {
+      int64_t cur_bin = -1;
+      for (size_t i = 0; i < n_deltas; ++i) {
+        const int64_t b = bins_ptr[i];
+        if (b != cur_bin) {
+          build_col_cdf(static_cast<size_t>(b), cdf.data());
+          cur_bin = b;
+        }
+        const auto it = std::lower_bound(cdf.begin(), cdf.end(), z_ptr[i]);
+        size_t idx = static_cast<size_t>(it - cdf.begin());
+        if (idx >= n_dirs) idx = n_dirs - 1;
+        out_ptr[i] = static_cast<int32_t>(idx);
       }
     } else {
-      const double denom = static_cast<double>(n_dirs);
-      for (size_t d = 0; d < n_dirs; ++d) {
-        cdf_out[d] = static_cast<double>(d + 1) / denom;
+      // Counting-sort deltas by bin in O(n_bins + n_deltas) memory so we only
+      // ever need a single O(n_dirs) CDF buffer even for huge histograms.
+      std::vector<size_t> counts(n_bins, 0);
+      for (size_t i = 0; i < n_deltas; ++i) {
+        ++counts[static_cast<size_t>(bins_ptr[i])];
       }
-    }
-  };
-
-  if (monotonic) {
-    std::vector<double> cdf(n_dirs);
-    int64_t cur_bin = -1;
-    for (size_t i = 0; i < n_deltas; ++i) {
-      const int64_t b = bins_ptr[i];
-      if (b != cur_bin) {
-        build_col_cdf(static_cast<size_t>(b), cdf.data());
-        cur_bin = b;
+      std::vector<size_t> offsets(n_bins + 1, 0);
+      for (size_t b = 0; b < n_bins; ++b) {
+        offsets[b + 1] = offsets[b] + counts[b];
       }
-      const auto it = std::lower_bound(cdf.begin(), cdf.end(), z_ptr[i]);
-      size_t idx = static_cast<size_t>(it - cdf.begin());
-      if (idx >= n_dirs) idx = n_dirs - 1;
-      out_ptr[i] = static_cast<int32_t>(idx);
-    }
-  } else {
-    std::vector<double> all_cdf(n_dirs * n_bins);
-    std::vector<uint8_t> computed(n_bins, 0);
-    for (size_t i = 0; i < n_deltas; ++i) {
-      const size_t b = static_cast<size_t>(bins_ptr[i]);
-      double *cdf_b = all_cdf.data() + b * n_dirs;
-      if (!computed[b]) {
-        build_col_cdf(b, cdf_b);
-        computed[b] = 1;
+      std::vector<size_t> cursor = offsets;
+      std::vector<size_t> order(n_deltas);
+      for (size_t i = 0; i < n_deltas; ++i) {
+        const size_t b = static_cast<size_t>(bins_ptr[i]);
+        order[cursor[b]++] = i;
       }
-      const auto it = std::lower_bound(cdf_b, cdf_b + n_dirs, z_ptr[i]);
-      size_t idx = static_cast<size_t>(it - cdf_b);
-      if (idx >= n_dirs) idx = n_dirs - 1;
-      out_ptr[i] = static_cast<int32_t>(idx);
+      for (size_t b = 0; b < n_bins; ++b) {
+        const size_t start = offsets[b];
+        const size_t end = offsets[b + 1];
+        if (start == end) continue;
+        build_col_cdf(b, cdf.data());
+        for (size_t k = start; k < end; ++k) {
+          const size_t orig_idx = order[k];
+          const auto it =
+              std::lower_bound(cdf.begin(), cdf.end(), z_ptr[orig_idx]);
+          size_t idx = static_cast<size_t>(it - cdf.begin());
+          if (idx >= n_dirs) idx = n_dirs - 1;
+          out_ptr[orig_idx] = static_cast<int32_t>(idx);
+        }
+      }
     }
   }
 

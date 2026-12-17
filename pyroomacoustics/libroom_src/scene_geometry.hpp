@@ -74,10 +74,10 @@ struct DirectionGrid {
       throw std::invalid_argument(
           "DirectionGrid directions must have shape (n_dirs, 3).");
     }
+    if (_directions.size() > 0 && !_directions.allFinite()) {
+      throw std::invalid_argument("DirectionGrid directions must be finite.");
+    }
     if (_directions.rows() > 1) {
-      if (!_directions.allFinite()) {
-        throw std::invalid_argument("DirectionGrid directions must be finite.");
-      }
       auto dir_ptr = std::make_shared<MatrixXf>(_directions);
       auto tree_ptr = std::make_shared<KDTree>(
           3, std::cref(*dir_ptr), 10 /* max leaf */);

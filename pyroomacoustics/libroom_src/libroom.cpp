@@ -241,9 +241,12 @@ PYBIND11_MODULE(libroom, m) {
   m.def("rir_builder", &rir_builder, "RIR builder");
   m.def("delay_sum", &delay_sum, "Delay and sum");
   m.def("directional_delay_sum", &directional_delay_sum,
-        "Indexed directional delay and sum");
+        "Indexed directional delay and sum", py::arg("response"),
+        py::arg("dir_indices"), py::arg("delays"), py::arg("scales"),
+        py::arg("output"), py::arg("num_threads") = 1);
   m.def("sample_directional_cdf", &sample_directional_cdf,
-        "Sample directional bin indices from a column-wise energy histogram");
+        "Sample directional bin indices from a column-wise energy histogram",
+        py::arg("hist"), py::arg("bins"), py::arg("z"));
   m.def("fractional_delay", &fractional_delay, "Fractional delays");
 
   m.def("triangulate_walls", &triangulate_walls,
