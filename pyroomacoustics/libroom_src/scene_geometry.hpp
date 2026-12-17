@@ -766,6 +766,7 @@ class Geometry {
 
     if (any_visible) {
       visible_sources.push_back(is);
+      visible_sources.back().parent = nullptr;
       const size_t start = wall_seq_data.size();
       for (const ImageSource *cur = &is; cur->parent != nullptr;
            cur = cur->parent) {
@@ -806,6 +807,9 @@ class Geometry {
       const Eigen::Ref<const RowMatrixX3f> &mic_locs, int max_order,
       bool is_hybrid_sim, size_t num_threads = 1) const {
     const size_t n_mics = static_cast<size_t>(mic_locs.rows());
+    if (n_mics == 0) {
+      return ISMResult{};
+    }
     const size_t n_walls = walls_.size();
     std::vector<ImageSource> visible_sources;
     std::vector<int> wall_seq_data;
@@ -817,8 +821,12 @@ class Geometry {
     // enough candidate reflection work to amortize thread creation.
     bool use_parallel = false;
     if (num_threads > 1 && max_order >= 1 && n_walls >= 2) {
-      size_t est = std::max<size_t>(1, n_mics);
+      size_t est = n_mics;
       for (int o = 0; o < max_order && est < 2048; ++o) {
+        if (est >= (2048 + n_walls - 1) / n_walls) {
+          est = 2048;
+          break;
+        }
         est *= n_walls;
       }
       use_parallel = (est >= 2048);
@@ -841,21 +849,25 @@ class Geometry {
 
       const size_t n_workers = std::min(num_threads, n_walls);
       std::atomic<size_t> next_wall{0};
+      std::atomic<bool> abort_flag{false};
       std::exception_ptr first_exc = nullptr;
       std::mutex exc_mutex;
 
       auto run_worker = [&]() {
         try {
           // Local copy of the depth-0 root so parent pointers stay strictly
-          // thread-local and read-only during DFS.
+          // thread-local and read-only during DFS; hoist `child` to reuse
+          // buffers across walls.
           ImageSource root_copy = real_source;
           root_copy.parent = nullptr;
-          while (true) {
+          ImageSource child(n_bands_, n_mics);
+          child.order = 1;
+          child.parent = &root_copy;
+          while (!abort_flag.load(std::memory_order_relaxed)) {
             const size_t wi =
                 next_wall.fetch_add(1, std::memory_order_relaxed);
             if (wi >= n_walls) break;
 
-            ImageSource child(n_bands_, n_mics);
             const int dir = walls_[wi].reflect(root_copy.loc, child.loc);
             if (dir <= 0) continue;
 
@@ -864,17 +876,19 @@ class Geometry {
             if (walls_[wi].scatter.maxCoeff() > 0.f && is_hybrid_sim) {
               child.attenuation *= (1.f - walls_[wi].scatter).sqrt();
             }
-            child.order = 1;
             child.gen_wall = static_cast<int>(wi);
-            child.parent = &root_copy;
 
-            auto &st = subtrees[wi];
-            st.wall_seq_offsets.push_back(0);
+            // Accumulate into a thread-local buffer to avoid false sharing on
+            // adjacent `subtrees[wi]` entries, then move once per wall.
+            SubtreeResult local_st;
+            local_st.wall_seq_offsets.push_back(0);
             image_sources_dfs(child, max_order - 1, is_hybrid_sim, mic_locs,
-                              st.visible_sources, st.wall_seq_data,
-                              st.wall_seq_offsets);
+                              local_st.visible_sources, local_st.wall_seq_data,
+                              local_st.wall_seq_offsets);
+            subtrees[wi] = std::move(local_st);
           }
         } catch (...) {
+          abort_flag.store(true, std::memory_order_relaxed);
           std::lock_guard<std::mutex> lock(exc_mutex);
           if (!first_exc) first_exc = std::current_exception();
         }
@@ -883,9 +897,14 @@ class Geometry {
       {
         std::vector<std::thread> threads;
         threads.reserve(n_workers - 1);
-        detail::ThreadJoinGuard guard{threads};
-        for (size_t t = 1; t < n_workers; ++t) {
-          threads.emplace_back(run_worker);
+        detail::ThreadJoinGuard guard(threads);
+        try {
+          for (size_t t = 1; t < n_workers; ++t) {
+            threads.emplace_back(run_worker);
+          }
+        } catch (...) {
+          abort_flag.store(true, std::memory_order_relaxed);
+          throw;
         }
         run_worker();
       }

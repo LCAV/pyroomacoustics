@@ -48,15 +48,23 @@ def multi_convolve(*signals, workers=None):
         max_len = max_len + s.shape[1] - 1
 
     pow2_len = 2 ** math.ceil(np.log2(max_len))
-    if workers is not None and workers == 0:
+    if workers is not None and workers <= 0:
         workers = 1
 
-    fd = sp_fft.rfft(signals[0], axis=-1, n=pow2_len, workers=workers)
+    # Promote mixed dtypes cleanly while keeping pure-float32 inputs in float32.
+    common_dtype = np.result_type(*[s.dtype for s in signals])
+    fft_dtype = np.float32 if common_dtype == np.float32 else np.float64
+
+    fd = sp_fft.rfft(
+        np.asarray(signals[0], dtype=fft_dtype), axis=-1, n=pow2_len, workers=workers
+    )
     for s in signals[1:]:
-        fd *= sp_fft.rfft(s, axis=-1, n=pow2_len, workers=workers)
+        fd *= sp_fft.rfft(
+            np.asarray(s, dtype=fft_dtype), axis=-1, n=pow2_len, workers=workers
+        )
 
     conv = sp_fft.irfft(fd, axis=-1, n=pow2_len, workers=workers, overwrite_x=True)
-    conv = conv[:, :max_len]
+    conv = conv[..., :max_len]
 
     return conv
 

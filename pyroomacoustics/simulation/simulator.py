@@ -824,7 +824,9 @@ class Simulator:
         # Synthesize RT RIRs per (co-located receiver group, deduplicated RT source)
         # so co-located channels share Poisson arrival times, signs, and DOA draws.
         # Spawn per-job RNG seeds deterministically in (g_idx, rs_idx) order so
-        # parallel synthesis is bit-for-bit invariant across `num_threads`.
+        # parallel synthesis uses identical stochastic draws across `num_threads`
+        # (bit-for-bit identical when inner C++ thread count is unchanged, and
+        # equal up to FP reduction order when inner C++ kernels multi-thread).
         rt_by_rx_tx: Optional[List[List[Optional[np.ndarray]]]] = None
         if self._rt is not None:
             n_rt_srcs = len(cached_src_rt)
@@ -912,7 +914,13 @@ class Simulator:
                     (d[0].shape[1] for d in ism_data),
                     default=0,
                 )
-                if n_pairs * max_n_img * self._n_bands >= 256:
+                has_ir_dir = any(
+                    d is not None and d.is_impulse_response
+                    for d in (*rx_dirs, *tx_dirs)
+                )
+                if n_pairs * max_n_img * self._n_bands >= 256 or (
+                    has_ir_dir and n_pairs * max_n_img >= 64
+                ):
                     use_pair_pool = True
             if not use_pair_pool and self._rt is not None and self._hpf_sos is not None:
                 max_rt_len = max(

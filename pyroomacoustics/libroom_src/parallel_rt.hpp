@@ -41,6 +41,9 @@ namespace detail {
 
 struct ThreadJoinGuard {
   std::vector<std::thread> &threads;
+  explicit ThreadJoinGuard(std::vector<std::thread> &t) : threads(t) {}
+  ThreadJoinGuard(const ThreadJoinGuard &) = delete;
+  ThreadJoinGuard &operator=(const ThreadJoinGuard &) = delete;
   ~ThreadJoinGuard() {
     for (auto &th : threads) {
       if (th.joinable()) th.join();
