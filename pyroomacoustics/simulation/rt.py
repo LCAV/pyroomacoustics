@@ -162,20 +162,24 @@ def _sample_directional_draws(t0, times, hist, hist_bin_size, fs, rng):
     co-located receiver group using C++ per-bin CDF binary search
     (``libroom.sample_directional_cdf``).
     """
-    seq_bp = binary_sequence(times, fs, rng=rng)
+    indices = (times * fs).astype(np.int64)
+    # Count total arrivals per integer sample (preserving duplicate collisions
+    # so expected energy per bin is exact at every sampling rate).
+    counts = np.bincount(indices).astype(np.float64)
     hbss_local = max(1, int(round(hist_bin_size * fs)))
-    seq_power = seq_rolling_power(seq_bp, hbss_local, filter_length_mult=2)
+    win = np.ones(2 * hbss_local, dtype=np.float64) / 2.0
+    seq_power = fftconvolve(counts, win, mode="same")
     nonzero = seq_power > 1e-10
     seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
 
-    indices = (times * fs).astype(np.int64)
     n_dirs = hist.shape[0]
 
     if n_dirs == 1:
         r_ind = None
     else:
         n_bins_h = hist.shape[-1]
-        bins = np.floor((times - t0) / hist_bin_size).astype(np.int64)
+        # Histograms are indexed by absolute arrival time from t = 0.
+        bins = np.floor(times / hist_bin_size).astype(np.int64)
         bins = np.clip(bins, 0, n_bins_h - 1)
         z = rng.uniform(size=bins.shape[0])
         r_ind = libroom.sample_directional_cdf(hist, bins, z)

@@ -793,3 +793,63 @@ def test_rt_group_num_threads_zero_marginal_validation_and_2tuple_disambiguation
         num_threads=1,
     )
     np.testing.assert_array_equal(r_list[0], r_tuple[0])
+
+
+def test_directional_sequence_absolute_time_bins_and_collision_energy():
+    """Verify directional CDF uses absolute time bins (not shifted by t0) and exact collision energy."""
+    from pyroomacoustics.simulation.rt import directional_sequence, poisson_sequence
+
+    # 1. Absolute time-bin alignment:
+    #    hist is zero before t0 = 0.020 s (bins 0..4), 100% dir 0 in bin 5 ([0.020, 0.024)),
+    #    and 100% dir 1 in bin 6 ([0.024, 0.028)).
+    hist_bin_size = 0.004
+    t0 = 0.020  # bin 5
+    fs = 16000
+    hist = np.zeros((3, 8), dtype=np.float64)
+    hist[0, 5] = 1.0
+    hist[1, 6] = 1.0
+    hist[2, 7] = 1.0
+
+    # Poison unused directions per bin with huge amplitude so any t0-shift is caught immediately
+    times_bin5 = np.linspace(0.0201, 0.0239, 40)
+    resp = np.array([[1.0], [1e4], [1e4]], dtype=np.float64)
+    seq5 = directional_sequence(
+        t0, times_bin5, resp, hist, hist_bin_size, fs, rng=np.random.default_rng(1)
+    )
+    assert np.any(seq5 != 0.0)
+    assert np.max(np.abs(seq5)) < 10.0
+
+    # Verify bin 6 selects dir 1 (response = 1.0) and never dir 0 or dir 2 (1e4)
+    times_bin6 = np.linspace(0.0241, 0.0279, 40)
+    resp6 = np.array([[1e4], [1.0], [1e4]], dtype=np.float64)
+    seq6 = directional_sequence(
+        t0, times_bin6, resp6, hist, hist_bin_size, fs, rng=np.random.default_rng(2)
+    )
+    assert np.any(seq6 != 0.0)
+    assert np.max(np.abs(seq6)) < 10.0
+
+    # 2. Collision-exact energy normalization at fs = 8000 Hz (lambda/fs = 10000/8000 = 1.25):
+    #    Expected energy per histogram bin of an omni unit-response sequence must be ~1.0
+    #    (previously ~1.75 / +2.43 dB due to binary_sequence overwriting colliding pulses).
+    fs_low = 8000
+    hbss = int(round(hist_bin_size * fs_low))  # 32 samples per 4 ms bin
+    rng = np.random.default_rng(42)
+    t_start, times = poisson_sequence(
+        volume=50.0, duration=2.0, c=343.0, t0=0.05, rng=rng
+    )
+    seq = directional_sequence(
+        t_start,
+        times,
+        np.ones((1, 1), dtype=np.float64),
+        np.ones((1, 600), dtype=np.float64),
+        hist_bin_size,
+        fs_low,
+        rng=rng,
+    )
+    # Measure average energy per bin in the saturated interior region [0.5 s, 1.8 s]
+    i0 = int(0.5 * fs_low)
+    i1 = int(1.8 * fs_low)
+    n_interior_bins = (i1 - i0) // hbss
+    seg = seq[i0 : i0 + n_interior_bins * hbss].reshape(n_interior_bins, hbss)
+    mean_bin_energy = float(np.mean(np.sum(seg**2, axis=1)))
+    assert abs(mean_bin_energy - 1.0) < 0.05

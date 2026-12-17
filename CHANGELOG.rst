@@ -99,7 +99,10 @@ Added
   directional CDF binary search and indexed multi-threaded FMA synthesis into
   C++; and ``RayTracingConfig.receiver_n_directions`` (default ``360``) caps
   late diffuse ray-tracing binning for dense measured directivities while
-  keeping full measured resolution for early ISM reflections.
+  keeping full measured resolution for early ISM reflections. Also fixed two
+  bugs in ``directional_sequence`` (absolute time-bin indexing without ``t0``
+  shift, and exact arrival-count normalization via ``np.bincount`` to eliminate
+  pulse-collision energy bias at low sampling rates).
 
 Removed
 ~~~~~~~
