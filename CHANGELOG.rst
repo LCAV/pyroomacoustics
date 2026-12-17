@@ -88,6 +88,18 @@ Added
   receiver channels share Poisson arrival times, signs, and drawn DOA indices
   for physical binaural IACC / Ambisonics coherence) and replaced ``O(n_dirs * n_deltas)``
   CDF materialization in ``directional_sequence`` with per-bin ``searchsorted``.
+- Accelerated dense directional & binaural ray tracing:
+  ``MeasuredDirectivity`` and ``MeasuredDirectivityFile`` now share a single
+  head-local spherical KD-tree (rotating query vectors by :math:`R^\top` on
+  lookup) with lazy, vectorized, read-only band-energy caching;
+  ``libroom.Geometry.ray_tracing`` now shares ``libroom.DirectionGrid`` KD-trees
+  across positions and rotated orientations and accumulates compact marginal
+  ``band_histograms`` / ``dir_histograms`` directly in C++;
+  ``libroom.sample_directional_cdf`` and ``libroom.directional_delay_sum`` move
+  directional CDF binary search and indexed multi-threaded FMA synthesis into
+  C++; and ``RayTracingConfig.receiver_n_directions`` (default ``360``) caps
+  late diffuse ray-tracing binning for dense measured directivities while
+  keeping full measured resolution for early ISM reflections.
 
 Removed
 ~~~~~~~
