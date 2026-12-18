@@ -882,7 +882,7 @@ void fractional_delay(py::buffer out, const py::buffer time, size_t lut_gran,
 namespace {
 
 // Zeroth-order modified Bessel function of the first kind I_0(x).
-inline double bessel_i0(double x) {
+constexpr double bessel_i0(double x) noexcept {
   const double half_x = 0.5 * x;
   const double half_x_sq = half_x * half_x;
   double sum = 1.0;
@@ -922,7 +922,7 @@ std::shared_ptr<const VdlSincLut> get_vdl_sinc_lut(size_t taps, size_t phases) {
 
   constexpr double kBeta = 7.5;
   constexpr double kPi = 3.14159265358979323846;
-  const double inv_i0_beta = 1.0 / bessel_i0(kBeta);
+  constexpr double inv_i0_beta = 1.0 / bessel_i0(kBeta);
   const double half_taps = 0.5 * static_cast<double>(taps);
   const int64_t left_offset = static_cast<int64_t>(taps / 2) - 1;
 
