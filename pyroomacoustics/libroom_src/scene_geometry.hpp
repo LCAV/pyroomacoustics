@@ -1041,8 +1041,11 @@ class Geometry {
         continue;
       }
 
-      const float p_hit_equal = static_cast<float>(
-          1.0 - std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, h_sq)));
+      // Rationalize 1 - sqrt(1 - u) = u / (1 + sqrt(1 - u)) to avoid
+      // catastrophic cancellation and underflow at large r / small radius.
+      const double u_equal = mic_radius_sq / std::max(mic_radius_sq, h_sq);
+      const float p_hit_equal =
+          static_cast<float>(u_equal / (1.0 + std::sqrt(1.0 - u_equal)));
       const float p_lambert =
           (hop_dist > libroom_eps)
               ? (2.f * std::abs(hit_point_to_mic.dot(wall.normal)) / hop_dist)
@@ -1050,13 +1053,14 @@ class Geometry {
       const float geom_factor = p_hit_equal * p_lambert;
       scratch.scat_trans = (wall.scatter * transmitted) * geom_factor;
 
-      if (scratch.scat_trans.maxCoeff() > params.energy_thres) {
+      if (scratch.scat_trans.maxCoeff() > 0.f &&
+          travel_dist_at_mic > libroom_eps) {
         // Ref: D. Schroeder, "Physically based real-time auralization of
         // interactive virtual environments", section 5.4, eq. 5.54.
         const double r_sq =
             static_cast<double>(travel_dist_at_mic) * travel_dist_at_mic;
-        const double p_hit =
-            1.0 - std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, r_sq));
+        const double u_hit = mic_radius_sq / std::max(mic_radius_sq, r_sq);
+        const double p_hit = u_hit / (1.0 + std::sqrt(1.0 - u_hit));
         const float inv_norm = static_cast<float>(1.0 / (r_sq * p_hit));
         scratch.energy = scratch.scat_trans * inv_norm;
         log_to_hist(k, mics[k], hist_resolution, travel_dist_at_mic,
@@ -1086,6 +1090,7 @@ class Geometry {
     }
 
     scratch.transmitted = energy_0;
+    scratch.specular_part.setOnes();
     float travel_dist = 0.f;
     int specular_counter = 0;
 
@@ -1113,7 +1118,8 @@ class Geometry {
 
       const Wall &wall = walls_[next_wall_index];
 
-      if (!(params.is_hybrid_sim && specular_counter <= params.ism_order)) {
+      if (!(params.is_hybrid_sim && specular_counter <= params.ism_order) &&
+          scratch.specular_part.maxCoeff() > 0.f) {
         for (size_t k = 0; k < mics.size(); ++k) {
           const Vectorf<3> to_mic = mics[k].loc - start;
           const float impact_distance = to_mic.dot(dir);
@@ -1131,11 +1137,10 @@ class Geometry {
 
             const double r_sq =
                 static_cast<double>(travel_dist_at_mic) * travel_dist_at_mic;
-            const double p_hit =
-                1.0 -
-                std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, r_sq));
-            scratch.energy =
-                scratch.transmitted * static_cast<float>(1.0 / (r_sq * p_hit));
+            const double u_hit = mic_radius_sq / std::max(mic_radius_sq, r_sq);
+            const double p_hit = u_hit / (1.0 + std::sqrt(1.0 - u_hit));
+            scratch.energy = scratch.transmitted * scratch.specular_part *
+                             static_cast<float>(1.0 / (r_sq * p_hit));
 
             log_to_hist(k, mics[k], hist_resolution, travel_dist_at_mic,
                         scratch.energy, start, hists, chunk_buf);
@@ -1159,11 +1164,26 @@ class Geometry {
       specular_counter += 1;
 
       if (wall.does_scatter &&
-          std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_engine) <
-              wall.average_scatter) {
+          (wall.average_scatter >= 1.0f ||
+           std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_engine) <
+               wall.average_scatter)) {
+        // Stochastic (Russian-roulette) scattering: diffuse share for the next
+        // segment was already delivered by scat_ray_impl (diffuse rain), so
+        // zero out specular_part to avoid double-counting on receiver hits.
         dir = -wall.sample_lambertian_reflection(rng_engine);
+        scratch.specular_part.setZero();
       } else {
         dir = wall.normal_reflect(dir);
+        if (!wall.does_scatter) {
+          scratch.specular_part.setOnes();
+        } else if (wall.average_scatter < 1.0f) {
+          // Importance weight (1 - s_band) / (1 - average_scatter) so the
+          // expected sphere-detection weight on the next segment is (1 - s_band).
+          scratch.specular_part =
+              (1.f - wall.scatter) / (1.f - wall.average_scatter);
+        } else {
+          scratch.specular_part.setZero();
+        }
       }
 
       start = hit_point;

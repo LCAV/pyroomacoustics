@@ -104,6 +104,28 @@ Added
   shift, and exact arrival-count normalization via ``np.bincount`` to eliminate
   pulse-collision energy bias at low sampling rates).
 
+Fixed
+~~~~~
+
+- Updated MIT KEMAR SOFA database URLs in ``pyroomacoustics/data/sofa_files.json``
+  from ``http://`` to ``https://`` because ``sofacoustics.org`` now rejects plain
+  HTTP requests with HTTP 403 Forbidden
+  (`#511 <https://github.com/LCAV/pyroomacoustics/pull/511>`__).
+- Fixed ray-tracing scattering energy double-counting and premature diffuse-rain
+  cutoff reported by Hubert Potomski (`@hubert12399
+  <https://github.com/hubert12399>`__) in `#507
+  <https://github.com/LCAV/pyroomacoustics/issues/507>`__ (both in
+  ``libroom.Geometry`` and legacy ``libroom.Room``):
+
+  - Added per-ray ``specular_part`` weighting on receiver sphere hits
+    (``0`` on the diffuse Russian-roulette branch, ``(1 - s_band) /
+    (1 - average_scatter)`` on the specular branch) so scattered energy
+    already delivered by diffuse rain is not counted twice.
+  - Removed the absolute ``energy_thres`` cutoff in ``scat_ray_impl`` so
+    diffuse rain remains active until the ray itself terminates at the relative
+    threshold, and rationalized ``p_hit`` / ``p_hit_equal`` to avoid
+    catastrophic cancellation at large ``r / R``.
+
 Removed
 ~~~~~~~
 
