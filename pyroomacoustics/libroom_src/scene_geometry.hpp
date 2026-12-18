@@ -1050,7 +1050,8 @@ class Geometry {
       const float geom_factor = p_hit_equal * p_lambert;
       scratch.scat_trans = (wall.scatter * transmitted) * geom_factor;
 
-      if (scratch.scat_trans.maxCoeff() > params.energy_thres) {
+      if (scratch.scat_trans.maxCoeff() > 0.f &&
+          travel_dist_at_mic > libroom_eps) {
         // Ref: D. Schroeder, "Physically based real-time auralization of
         // interactive virtual environments", section 5.4, eq. 5.54.
         const double r_sq =
@@ -1086,6 +1087,7 @@ class Geometry {
     }
 
     scratch.transmitted = energy_0;
+    scratch.specular_part.setOnes();
     float travel_dist = 0.f;
     int specular_counter = 0;
 
@@ -1113,7 +1115,8 @@ class Geometry {
 
       const Wall &wall = walls_[next_wall_index];
 
-      if (!(params.is_hybrid_sim && specular_counter <= params.ism_order)) {
+      if (!(params.is_hybrid_sim && specular_counter <= params.ism_order) &&
+          scratch.specular_part.maxCoeff() > 0.f) {
         for (size_t k = 0; k < mics.size(); ++k) {
           const Vectorf<3> to_mic = mics[k].loc - start;
           const float impact_distance = to_mic.dot(dir);
@@ -1134,8 +1137,8 @@ class Geometry {
             const double p_hit =
                 1.0 -
                 std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, r_sq));
-            scratch.energy =
-                scratch.transmitted * static_cast<float>(1.0 / (r_sq * p_hit));
+            scratch.energy = scratch.transmitted * scratch.specular_part *
+                             static_cast<float>(1.0 / (r_sq * p_hit));
 
             log_to_hist(k, mics[k], hist_resolution, travel_dist_at_mic,
                         scratch.energy, start, hists, chunk_buf);
@@ -1162,8 +1165,17 @@ class Geometry {
           std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_engine) <
               wall.average_scatter) {
         dir = -wall.sample_lambertian_reflection(rng_engine);
+        scratch.specular_part.setZero();
       } else {
         dir = wall.normal_reflect(dir);
+        if (!wall.does_scatter) {
+          scratch.specular_part.setOnes();
+        } else if (wall.average_scatter < 1.0f) {
+          scratch.specular_part =
+              (1.f - wall.scatter) / (1.f - wall.average_scatter);
+        } else {
+          scratch.specular_part.setZero();
+        }
       }
 
       start = hit_point;
