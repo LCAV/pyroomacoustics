@@ -878,3 +878,323 @@ void fractional_delay(py::buffer out, const py::buffer time, size_t lut_gran,
     throw std::runtime_error("wrong type array for fractional delays");
   }
 }
+
+namespace {
+
+// Zeroth-order modified Bessel function of the first kind I_0(x).
+inline double bessel_i0(double x) {
+  const double half_x = 0.5 * x;
+  const double half_x_sq = half_x * half_x;
+  double sum = 1.0;
+  double term = 1.0;
+  for (int m = 1; m <= 25; ++m) {
+    term *= half_x_sq / (static_cast<double>(m) * static_cast<double>(m));
+    sum += term;
+    if (term < 1e-17 * sum) break;
+  }
+  return sum;
+}
+
+struct VdlSincLut {
+  size_t taps = 0;
+  size_t phases = 0;
+  // Shape: (phases + 1, taps) row-major. Row `p` evaluates x(m + p / phases)
+  // via dot(sig[m - (taps/2 - 1) : m + taps/2 + 1], row[p]).
+  std::vector<double> table;
+};
+
+std::shared_ptr<const VdlSincLut> get_vdl_sinc_lut(size_t taps, size_t phases) {
+  static std::mutex cache_mutex;
+  static std::map<std::pair<size_t, size_t>, std::shared_ptr<const VdlSincLut>>
+      cache;
+
+  const auto key = std::make_pair(taps, phases);
+  {
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+  }
+
+  auto lut = std::make_shared<VdlSincLut>();
+  lut->taps = taps;
+  lut->phases = phases;
+  lut->table.resize((phases + 1) * taps);
+
+  constexpr double kBeta = 7.5;
+  constexpr double kPi = 3.14159265358979323846;
+  const double inv_i0_beta = 1.0 / bessel_i0(kBeta);
+  const double half_taps = 0.5 * static_cast<double>(taps);
+  const int64_t left_offset = static_cast<int64_t>(taps / 2) - 1;
+
+  for (size_t p = 0; p <= phases; ++p) {
+    const double frac = static_cast<double>(p) / static_cast<double>(phases);
+    double *row = lut->table.data() + p * taps;
+    double row_sum = 0.0;
+    for (size_t k = 0; k < taps; ++k) {
+      const double x =
+          static_cast<double>(static_cast<int64_t>(k) - left_offset) - frac;
+      double s;
+      if (std::abs(x) < 1e-12) {
+        s = 1.0;
+      } else {
+        const double px = kPi * x;
+        s = std::sin(px) / px;
+      }
+      const double ratio = x / half_taps;
+      const double r2 = ratio * ratio;
+      const double w =
+          (r2 < 1.0) ? (bessel_i0(kBeta * std::sqrt(1.0 - r2)) * inv_i0_beta)
+                     : 0.0;
+      const double val = s * w;
+      row[k] = val;
+      row_sum += val;
+    }
+    if (std::abs(row_sum) > 1e-15) {
+      const double inv_sum = 1.0 / row_sum;
+      for (size_t k = 0; k < taps; ++k) {
+        row[k] *= inv_sum;
+      }
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    auto &slot = cache[key];
+    if (!slot) slot = lut;
+    return slot;
+  }
+}
+
+}  // namespace
+
+/*
+ * Multi-threaded Kaiser-windowed sinc Variable Delay Line (VDL) renderer.
+ *
+ * Accumulates (`+=`) `n_paths` time-varying delayed & amplitude-modulated
+ * replicas of `signals[signal_indices[p]]` into `output`. Control-rate delays
+ * (in samples) and gains (at spacing `hop_samples`) are linearly interpolated
+ * sample-by-sample, holding the last frame constant past the final control
+ * timestamp so reverb/propagation tails ring out cleanly.
+ *
+ * Parallelized over disjoint output sample slices -> zero temporary buffers,
+ * zero locks in the hot loop, and bit-for-bit identical output across any
+ * `num_threads`.
+ */
+void vdl_render(const py::buffer signals_buf,
+                const py::buffer signal_indices_buf,
+                const py::buffer delays_buf, const py::buffer gains_buf,
+                double hop_samples, py::buffer output_buf, size_t vdl_taps,
+                size_t lut_phases, size_t num_threads) {
+  auto signals =
+      py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(
+          signals_buf);
+  auto signal_indices =
+      py::array_t<int32_t, py::array::c_style | py::array::forcecast>::ensure(
+          signal_indices_buf);
+  auto delays =
+      py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(
+          delays_buf);
+  auto gains =
+      py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(
+          gains_buf);
+  auto output_raw = py::array::ensure(output_buf);
+  if (!signals || !signal_indices || !delays || !gains || !output_raw) {
+    throw std::runtime_error("vdl_render: invalid buffer argument.");
+  }
+  require_writeable_c_contiguous(output_raw, "output");
+  if (!py::isinstance<py::array_t<double>>(output_raw)) {
+    throw std::runtime_error("vdl_render: output must be float64.");
+  }
+  auto output = py::cast<py::array_t<double>>(output_raw);
+
+  if (signals.ndim() != 2)
+    throw std::runtime_error("vdl_render: signals must be 2D.");
+  if (signal_indices.ndim() != 1)
+    throw std::runtime_error("vdl_render: signal_indices must be 1D.");
+  if (delays.ndim() != 2)
+    throw std::runtime_error("vdl_render: delays must be 2D.");
+  if (gains.ndim() != 2)
+    throw std::runtime_error("vdl_render: gains must be 2D.");
+  if (output.ndim() != 1)
+    throw std::runtime_error("vdl_render: output must be 1D.");
+  if (!std::isfinite(hop_samples) || hop_samples <= 0.0)
+    throw std::runtime_error("vdl_render: hop_samples must be finite and > 0.");
+  if (vdl_taps < 4 || (vdl_taps & 1) != 0)
+    throw std::runtime_error("vdl_render: vdl_taps must be an even int >= 4.");
+  if (lut_phases < 1)
+    throw std::runtime_error("vdl_render: lut_phases must be >= 1.");
+
+  const size_t n_unique = static_cast<size_t>(signals.shape(0));
+  const size_t n_in = static_cast<size_t>(signals.shape(1));
+  const size_t n_paths = static_cast<size_t>(delays.shape(0));
+  const size_t n_frames = static_cast<size_t>(delays.shape(1));
+  const size_t n_out = static_cast<size_t>(output.shape(0));
+
+  if (static_cast<size_t>(gains.shape(0)) != n_paths ||
+      static_cast<size_t>(gains.shape(1)) != n_frames) {
+    throw std::runtime_error(
+        "vdl_render: gains shape must match delays shape.");
+  }
+  if (static_cast<size_t>(signal_indices.shape(0)) != n_paths) {
+    throw std::runtime_error(
+        "vdl_render: signal_indices length must match n_paths.");
+  }
+  if (n_paths == 0 || n_frames == 0 || n_in == 0 || n_out == 0) {
+    return;
+  }
+
+  const int32_t *sig_idx_ptr = signal_indices.data();
+  for (size_t p = 0; p < n_paths; ++p) {
+    if (sig_idx_ptr[p] < 0 || static_cast<size_t>(sig_idx_ptr[p]) >= n_unique) {
+      throw std::runtime_error(
+          "vdl_render: signal_indices entry out of bounds.");
+    }
+  }
+
+  const double *sig_base = signals.data();
+  const double *del_base = delays.data();
+  const double *gain_base = gains.data();
+  double *out_ptr = output.mutable_data();
+
+  const size_t total_ctrl = n_paths * n_frames;
+  for (size_t i = 0; i < total_ctrl; ++i) {
+    if (!std::isfinite(del_base[i])) {
+      throw std::runtime_error("vdl_render: delays must contain only finite values.");
+    }
+    if (!std::isfinite(gain_base[i])) {
+      throw std::runtime_error("vdl_render: gains must contain only finite values.");
+    }
+  }
+
+  py::gil_scoped_release release;
+
+  const auto lut = get_vdl_sinc_lut(vdl_taps, lut_phases);
+  const double *lut_table = lut->table.data();
+  const double phases_d = static_cast<double>(lut_phases);
+  const int64_t left_offset = static_cast<int64_t>(vdl_taps / 2) - 1;
+  const int64_t n_in_i64 = static_cast<int64_t>(n_in);
+  const int64_t taps_i64 = static_cast<int64_t>(vdl_taps);
+  const double m_min = static_cast<double>(left_offset - taps_i64 + 1);
+  const double m_max = static_cast<double>(n_in_i64 + left_offset - 1);
+  const double inv_hop = 1.0 / hop_samples;
+
+  // Canonical frame start index, independent of thread slice boundaries,
+  // guaranteeing zero skipped samples and bit-for-bit invariance across num_threads.
+  auto frame_start = [hop_samples, n_out](size_t j) -> size_t {
+    if (j == 0) return 0;
+    const double v = std::ceil(static_cast<double>(j) * hop_samples);
+    if (!std::isfinite(v) || v >= static_cast<double>(n_out)) return n_out;
+    return (v > 0.0) ? static_cast<size_t>(v) : 0;
+  };
+
+  auto find_frame = [&](size_t sample_idx) -> size_t {
+    double approx = std::floor(static_cast<double>(sample_idx) * inv_hop);
+    size_t j = (!std::isfinite(approx) || approx >= static_cast<double>(n_frames - 1))
+                   ? (n_frames - 1)
+                   : static_cast<size_t>(std::max(0.0, approx));
+    while (j > 0 && frame_start(j) > sample_idx) {
+      --j;
+    }
+    while (j + 1 < n_frames && frame_start(j + 1) <= sample_idx) {
+      ++j;
+    }
+    return j;
+  };
+
+  auto render_slice = [&](size_t n_begin, size_t n_end) {
+    if (n_begin >= n_end) return;
+
+    const size_t j_start = find_frame(n_begin);
+    const size_t j_last = find_frame(n_end - 1);
+
+    for (size_t p = 0; p < n_paths; ++p) {
+      const double *sig = sig_base + static_cast<size_t>(sig_idx_ptr[p]) * n_in;
+      const double *del_row = del_base + p * n_frames;
+      const double *gain_row = gain_base + p * n_frames;
+
+      for (size_t j = j_start; j <= j_last; ++j) {
+        const size_t seg_begin = std::max(n_begin, frame_start(j));
+        const size_t seg_end =
+            (j + 1 < n_frames) ? std::min(n_end, frame_start(j + 1)) : n_end;
+        if (seg_begin >= seg_end) continue;
+
+        const double d0 = del_row[j];
+        const double g0 = gain_row[j];
+        const bool last_frame = (j + 1 >= n_frames);
+        const double d1 = last_frame ? d0 : del_row[j + 1];
+        const double g1 = last_frame ? g0 : gain_row[j + 1];
+
+        if (g0 == 0.0 && g1 == 0.0) continue;
+
+        const double frame_origin = static_cast<double>(j) * hop_samples;
+
+        for (size_t n = seg_begin; n < seg_end; ++n) {
+          double alpha =
+              last_frame ? 0.0 : (static_cast<double>(n) - frame_origin) * inv_hop;
+          if (alpha < 0.0) {
+            alpha = 0.0;
+          } else if (alpha > 1.0) {
+            alpha = 1.0;
+          }
+          const double one_m_alpha = 1.0 - alpha;
+          const double g = one_m_alpha * g0 + alpha * g1;
+          if (g == 0.0) continue;
+
+          const double delay = one_m_alpha * d0 + alpha * d1;
+          const double t_read = static_cast<double>(n) - delay;
+          const double m_d = std::floor(t_read);
+          if (!std::isfinite(m_d) || m_d < m_min || m_d > m_max) continue;
+
+          const double frac = t_read - m_d;
+          const int64_t m = static_cast<int64_t>(m_d);
+          const int64_t base = m - left_offset;
+
+          if (base + taps_i64 <= 0 || base >= n_in_i64) continue;
+
+          const size_t p_idx = static_cast<size_t>(
+              std::clamp(std::llround(frac * phases_d), 0LL,
+                         static_cast<long long>(lut_phases)));
+          const double *row = lut_table + p_idx * vdl_taps;
+
+          double acc = 0.0;
+          if (base >= 0 && base + taps_i64 <= n_in_i64) {
+            const double *s_ptr = sig + base;
+            for (size_t k = 0; k < vdl_taps; ++k) {
+              acc += s_ptr[k] * row[k];
+            }
+          } else {
+            const int64_t k_lo = std::max<int64_t>(0, -base);
+            const int64_t k_hi = std::min<int64_t>(taps_i64, n_in_i64 - base);
+            for (int64_t k = k_lo; k < k_hi; ++k) {
+              acc += sig[base + k] * row[static_cast<size_t>(k)];
+            }
+          }
+          out_ptr[n] += g * acc;
+        }
+      }
+    }
+  };
+
+  constexpr size_t kMinWorkPerThread = 131072;
+  const size_t max_threads = std::max<size_t>(1, num_threads);
+  const size_t total_work = n_paths * n_out;
+  const size_t n_workers = std::min<size_t>(
+      max_threads, std::max<size_t>(1, total_work / kMinWorkPerThread));
+
+  if (n_workers == 1) {
+    render_slice(0, n_out);
+    return;
+  }
+
+  const size_t block_size = (n_out + n_workers - 1) / n_workers;
+  std::vector<std::thread> threads;
+  threads.reserve(n_workers - 1);
+  RirThreadJoinGuard guard{threads};
+  for (size_t t = 1; t < n_workers; ++t) {
+    const size_t b_start = t * block_size;
+    if (b_start >= n_out) break;
+    const size_t b_end = std::min(b_start + block_size, n_out);
+    threads.emplace_back(render_slice, b_start, b_end);
+  }
+  render_slice(0, std::min(block_size, n_out));
+}

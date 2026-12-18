@@ -259,3 +259,128 @@ class RIRConfig:
                 self.octave_bands_n_fft,
             )
         )
+
+
+@dataclass(frozen=True)
+class DynamicConfig:
+    """
+    Configuration for dynamic (moving source / moving receiver) simulation.
+
+    Parameters
+    ----------
+    update_rate : float, optional
+        Control-rate frequency in Hz at which trajectories, retarded delays,
+        visibility, and time-varying directivities are evaluated (default:
+        ``200.0`` Hz, i.e., 5 ms hop).
+    vdl_taps : int, optional
+        Number of taps in the Kaiser-windowed sinc fractional Variable Delay
+        Line (VDL) kernel. Must be an even integer ``>= 4`` (default: ``16``).
+    vdl_lut_phases : int, optional
+        Number of fractional-delay phase subdivisions in the VDL lookup table
+        (default: ``1024``).
+    visibility_fade_time : float, optional
+        Duration (in seconds) of the raised-cosine smoothing window applied
+        across BVH occlusion transitions (default: ``0.015`` s). Set to ``0.0``
+        to disable smoothing.
+    rt_max_dist : float, optional
+        Spatial displacement threshold (in meters) triggering a new coarse
+        ray-tracing anchor along moving trajectories (default: ``0.5`` m).
+    rt_max_angle : float, optional
+        Angular rotation threshold (in degrees) triggering a new coarse
+        ray-tracing anchor for directional moving transducers (default:
+        ``20.0`` degrees).
+    retarded_time_iters : int, optional
+        Number of fixed-point iterations used to solve the retarded emission
+        time ``t_e = t - d(t_e) / c`` for moving sources (default: ``3``).
+    """
+
+    update_rate: float = 200.0
+    vdl_taps: int = 16
+    vdl_lut_phases: int = 1024
+    visibility_fade_time: float = 0.015
+    rt_max_dist: float = 0.5
+    rt_max_angle: float = 20.0
+    retarded_time_iters: int = 3
+
+    def __post_init__(self):
+        if isinstance(self.update_rate, (bool, np.bool_)):
+            raise TypeError(
+                f"DynamicConfig.update_rate must be a real number (got bool)."
+            )
+        ur = float(self.update_rate)
+        if not math.isfinite(ur) or ur <= 0.0:
+            raise ValueError(
+                f"DynamicConfig.update_rate must be finite and > 0 (got {self.update_rate})."
+            )
+        if isinstance(self.vdl_taps, (bool, np.bool_)) or not isinstance(
+            self.vdl_taps, (int, np.integer)
+        ):
+            raise TypeError(
+                f"DynamicConfig.vdl_taps must be an even integer >= 4 (got {self.vdl_taps!r})."
+            )
+        vt = int(self.vdl_taps)
+        if vt < 4 or vt % 2 != 0:
+            raise ValueError(
+                f"DynamicConfig.vdl_taps must be an even integer >= 4 (got {self.vdl_taps})."
+            )
+        if isinstance(self.vdl_lut_phases, (bool, np.bool_)) or not isinstance(
+            self.vdl_lut_phases, (int, np.integer)
+        ):
+            raise TypeError(
+                "DynamicConfig.vdl_lut_phases must be a positive integer "
+                f"(got {self.vdl_lut_phases!r})."
+            )
+        vp = int(self.vdl_lut_phases)
+        if vp < 1:
+            raise ValueError(
+                f"DynamicConfig.vdl_lut_phases must be >= 1 (got {self.vdl_lut_phases})."
+            )
+        if isinstance(self.visibility_fade_time, (bool, np.bool_)):
+            raise TypeError(
+                "DynamicConfig.visibility_fade_time must be a real number (got bool)."
+            )
+        vft = float(self.visibility_fade_time)
+        if not math.isfinite(vft) or vft < 0.0:
+            raise ValueError(
+                "DynamicConfig.visibility_fade_time must be finite and >= 0 "
+                f"(got {self.visibility_fade_time})."
+            )
+        if isinstance(self.rt_max_dist, (bool, np.bool_)):
+            raise TypeError(
+                "DynamicConfig.rt_max_dist must be a real number (got bool)."
+            )
+        rmd = float(self.rt_max_dist)
+        if not math.isfinite(rmd) or rmd <= 0.0:
+            raise ValueError(
+                f"DynamicConfig.rt_max_dist must be finite and > 0 (got {self.rt_max_dist})."
+            )
+        if isinstance(self.rt_max_angle, (bool, np.bool_)):
+            raise TypeError(
+                "DynamicConfig.rt_max_angle must be a real number (got bool)."
+            )
+        rma = float(self.rt_max_angle)
+        if not math.isfinite(rma) or rma <= 0.0:
+            raise ValueError(
+                f"DynamicConfig.rt_max_angle must be finite and > 0 (got {self.rt_max_angle})."
+            )
+        if isinstance(self.retarded_time_iters, (bool, np.bool_)) or not isinstance(
+            self.retarded_time_iters, (int, np.integer)
+        ):
+            raise TypeError(
+                "DynamicConfig.retarded_time_iters must be an integer >= 0 "
+                f"(got {self.retarded_time_iters!r})."
+            )
+        rti = int(self.retarded_time_iters)
+        if rti < 0:
+            raise ValueError(
+                "DynamicConfig.retarded_time_iters must be >= 0 "
+                f"(got {self.retarded_time_iters})."
+            )
+
+        object.__setattr__(self, "update_rate", ur)
+        object.__setattr__(self, "vdl_taps", vt)
+        object.__setattr__(self, "vdl_lut_phases", vp)
+        object.__setattr__(self, "visibility_fade_time", vft)
+        object.__setattr__(self, "rt_max_dist", rmd)
+        object.__setattr__(self, "rt_max_angle", rma)
+        object.__setattr__(self, "retarded_time_iters", rti)

@@ -208,6 +208,19 @@ struct RTResult {
 };
 
 /*
+ * Output of a batch dynamic reflection-path visibility query over
+ * `n_paths` wall sequences and `n_frames` control timestamps.
+ */
+struct PathVisibilityResult {
+  // Shape: (n_paths, n_frames) row-major visibility mask.
+  Eigen::Matrix<bool, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> visible;
+  // Shape: (n_paths * n_frames, 3) unit departure vector from source (src -> first bounce).
+  RowMatrixX3f src_depart_dirs;
+  // Shape: (n_paths * n_frames, 3) unit arrival vector at mic (mic -> incoming wave).
+  RowMatrixX3f mic_arrive_dirs;
+};
+
+/*
  * Immutable, thread-safe 3D room geometry and spatial acceleration structure.
  *
  * All simulation and spatial query methods are strictly `const` and operate
@@ -441,6 +454,204 @@ class Geometry {
     }
     return image_source_general(source, mic_locs, max_order, is_hybrid_sim,
                                 num_threads);
+  }
+
+  /*
+   * Batch specular path visibility and smooth departure/arrival direction
+   * evaluation for dynamic (moving source / receiver) ISM rendering.
+   *
+   * `wall_seq_data` / `wall_seq_offsets` encode `n_paths` wall reflection
+   * sequences in source->mic propagation order (same CSR layout as ISMResult).
+   * `src_positions` has shape `(n_paths * n_frames, 3)` (per-path retarded
+   * source positions) or `(n_frames, 3)` (shared across paths).
+   * `mic_positions` has shape `(n_frames, 3)`.
+   */
+  PathVisibilityResult check_path_visibility(
+      const Eigen::Ref<const RowMatrixX3f> &src_positions,
+      const Eigen::Ref<const RowMatrixX3f> &mic_positions,
+      const Eigen::Ref<const Eigen::VectorXi> &wall_seq_data,
+      const Eigen::Ref<const Eigen::VectorXi> &wall_seq_offsets,
+      size_t num_threads = 1) const {
+    if (wall_seq_offsets.size() < 1) {
+      throw std::invalid_argument(
+          "wall_seq_offsets must have length n_paths + 1 (>= 1).");
+    }
+    const size_t n_paths = static_cast<size_t>(wall_seq_offsets.size() - 1);
+    const size_t n_frames = static_cast<size_t>(mic_positions.rows());
+    const size_t n_walls = walls_.size();
+    const int seq_total = static_cast<int>(wall_seq_data.size());
+
+    const bool per_path_src =
+        (static_cast<size_t>(src_positions.rows()) == n_paths * n_frames);
+    const bool shared_src =
+        (static_cast<size_t>(src_positions.rows()) == n_frames);
+    if (n_paths > 0 && n_frames > 0 && !per_path_src && !shared_src) {
+      throw std::invalid_argument(
+          "src_positions must have shape (n_paths * n_frames, 3) or "
+          "(n_frames, 3).");
+    }
+
+    if (!src_positions.allFinite()) {
+      throw std::invalid_argument(
+          "src_positions must contain only finite values.");
+    }
+    if (!mic_positions.allFinite()) {
+      throw std::invalid_argument(
+          "mic_positions must contain only finite values.");
+    }
+    if (wall_seq_offsets(0) != 0 || wall_seq_offsets(n_paths) > seq_total) {
+      throw std::invalid_argument("Invalid wall_seq_offsets bounds.");
+    }
+    for (size_t p = 0; p < n_paths; ++p) {
+      const int s0 = wall_seq_offsets(static_cast<Eigen::Index>(p));
+      const int s1 = wall_seq_offsets(static_cast<Eigen::Index>(p + 1));
+      if (s0 < 0 || s1 < s0 || s1 > seq_total) {
+        throw std::invalid_argument("Invalid wall_seq_offsets range.");
+      }
+      for (int idx = s0; idx < s1; ++idx) {
+        const int wi = wall_seq_data(idx);
+        if (wi < 0 || static_cast<size_t>(wi) >= n_walls) {
+          throw std::invalid_argument(
+              "Wall index out of bounds in wall_seq_data.");
+        }
+      }
+    }
+
+    PathVisibilityResult out;
+    out.visible.resize(static_cast<Eigen::Index>(n_paths),
+                       static_cast<Eigen::Index>(n_frames));
+    out.visible.setConstant(false);
+    out.src_depart_dirs.resize(static_cast<Eigen::Index>(n_paths * n_frames),
+                               3);
+    out.src_depart_dirs.setZero();
+    out.mic_arrive_dirs.resize(static_cast<Eigen::Index>(n_paths * n_frames),
+                               3);
+    out.mic_arrive_dirs.setZero();
+
+    if (n_paths == 0 || n_frames == 0) {
+      return out;
+    }
+
+    auto process_paths = [&](size_t p_begin, size_t p_end) {
+      std::vector<Vectorf<3>> imgs;
+      for (size_t p = p_begin; p < p_end; ++p) {
+        const int s0 = wall_seq_offsets(static_cast<Eigen::Index>(p));
+        const int s1 = wall_seq_offsets(static_cast<Eigen::Index>(p + 1));
+        const int order = s1 - s0;
+        imgs.resize(static_cast<size_t>(order + 1));
+
+        for (size_t j = 0; j < n_frames; ++j) {
+          const Eigen::Index flat_idx =
+              static_cast<Eigen::Index>(p * n_frames + j);
+          const Eigen::Index src_row =
+              per_path_src ? flat_idx : static_cast<Eigen::Index>(j);
+          const Vectorf<3> src = src_positions.row(src_row).transpose();
+          const Vectorf<3> mic =
+              mic_positions.row(static_cast<Eigen::Index>(j)).transpose();
+
+          imgs[0] = src;
+          bool valid_reflect = true;
+          for (int k = 0; k < order; ++k) {
+            const int wi = wall_seq_data(s0 + k);
+            const int dir_sign = walls_[wi].reflect(imgs[k], imgs[k + 1]);
+            if (dir_sign <= 0) {
+              valid_reflect = false;
+            }
+          }
+
+          // Smooth arrival & departure directions even across occlusion fade-out.
+          const Vectorf<3> img_to_mic_vec = imgs[order] - mic;
+          const float dist = img_to_mic_vec.norm();
+          const Vectorf<3> mic_dir =
+              (dist > libroom_eps) ? Vectorf<3>(img_to_mic_vec / dist)
+                                   : Vectorf<3>::Zero();
+          out.mic_arrive_dirs.row(flat_idx) = mic_dir.transpose();
+
+          // Reflect mic_dir backwards through w_{order-1}..w_0 and negate to get
+          // the smooth unit departure vector leaving `src`.
+          Vectorf<3> back_dir = mic_dir;
+          for (int k = order - 1; k >= 0; --k) {
+            const Wall &w = walls_[wall_seq_data(s0 + k)];
+            back_dir = back_dir - 2.f * back_dir.dot(w.normal) * w.normal;
+          }
+          const Vectorf<3> smooth_src_dir = -back_dir;
+
+          bool vis = valid_reflect && (dist > libroom_eps);
+          Vectorf<3> curr = mic;
+          if (vis) {
+            for (int k = order - 1; k >= 0; --k) {
+              const Wall &w = walls_[wall_seq_data(s0 + k)];
+              Vectorf<3> hit;
+              if (w.intersection(curr, imgs[k + 1], hit) < 0) {
+                vis = false;
+                break;
+              }
+              if (is_segment_obstructed_bvh(curr, hit)) {
+                vis = false;
+                break;
+              }
+              curr = hit;
+            }
+          }
+          if (vis && is_segment_obstructed_bvh(curr, imgs[0])) {
+            vis = false;
+          }
+
+          out.visible(static_cast<Eigen::Index>(p),
+                      static_cast<Eigen::Index>(j)) = vis;
+          if (vis) {
+            const Vectorf<3> leg = curr - imgs[0];
+            const float leg_n = leg.norm();
+            const Vectorf<3> dep_dir =
+                (leg_n > libroom_eps) ? Vectorf<3>(leg / leg_n)
+                                      : smooth_src_dir;
+            out.src_depart_dirs.row(flat_idx) = dep_dir.transpose();
+          } else {
+            out.src_depart_dirs.row(flat_idx) = smooth_src_dir.transpose();
+          }
+        }
+      }
+    };
+
+    const size_t max_threads = std::max<size_t>(1, num_threads);
+    const size_t n_workers =
+        (max_threads > 1 && n_paths > 1 && n_paths * n_frames >= 256)
+            ? std::min(max_threads, n_paths)
+            : 1;
+
+    if (n_workers == 1) {
+      process_paths(0, n_paths);
+      return out;
+    }
+
+    const size_t block = (n_paths + n_workers - 1) / n_workers;
+    std::exception_ptr first_exc = nullptr;
+    std::mutex exc_mutex;
+    auto run_worker = [&](size_t p0, size_t p1) {
+      try {
+        process_paths(p0, p1);
+      } catch (...) {
+        std::lock_guard<std::mutex> lock(exc_mutex);
+        if (!first_exc) first_exc = std::current_exception();
+      }
+    };
+
+    {
+      std::vector<std::thread> threads;
+      threads.reserve(n_workers - 1);
+      detail::ThreadJoinGuard guard(threads);
+      for (size_t t = 1; t < n_workers; ++t) {
+        const size_t p0 = t * block;
+        if (p0 >= n_paths) break;
+        const size_t p1 = std::min(p0 + block, n_paths);
+        threads.emplace_back(run_worker, p0, p1);
+      }
+      run_worker(0, std::min(block, n_paths));
+    }
+    if (first_exc) {
+      std::rethrow_exception(first_exc);
+    }
+    return out;
   }
 
   /*
