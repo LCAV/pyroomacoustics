@@ -63,11 +63,13 @@ inline std::uint64_t ray_chunk_seed(std::uint64_t base_seed, size_t chunk_id) {
 struct RayScratch {
   Eigen::ArrayXf ray_energy;
   Eigen::ArrayXf transmitted;
+  Eigen::ArrayXf specular_part;
   Eigen::ArrayXf energy;
   Eigen::ArrayXf scat_trans;
   explicit RayScratch(size_t n_bands)
       : ray_energy(n_bands),
         transmitted(n_bands),
+        specular_part(n_bands),
         energy(n_bands),
         scat_trans(n_bands) {}
 };
