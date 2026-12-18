@@ -30,14 +30,18 @@
 #include <Eigen/Dense>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <nanoflann.hpp>
 #include <random>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -421,18 +425,22 @@ class Geometry {
   /*
    * Stateless, thread-safe Image Source Model (ISM).
    * `mic_locs` has shape (n_mics, 3) (row-major).
+   * When `num_threads > 1` on general 3D meshes, first-order reflection
+   * subtrees are dynamically scheduled across worker threads and merged in
+   * strict wall order for bit-for-bit determinism across any `num_threads`.
    */
   ISMResult image_source_model(
       const Vectorf<3> &source,
       const Eigen::Ref<const RowMatrixX3f> &mic_locs, int max_order,
-      bool is_hybrid_sim) const {
+      bool is_hybrid_sim, size_t num_threads = 1) const {
     if (max_order < 0) {
       return ISMResult{};
     }
     if (is_shoebox_) {
       return image_source_shoebox(source, mic_locs, max_order, is_hybrid_sim);
     }
-    return image_source_general(source, mic_locs, max_order, is_hybrid_sim);
+    return image_source_general(source, mic_locs, max_order, is_hybrid_sim,
+                                num_threads);
   }
 
   /*
@@ -749,12 +757,16 @@ class Geometry {
     for (size_t m = 0; m < n_mics; ++m) {
       const Vectorf<3> mic_loc = mic_locs.row(m).transpose();
       const bool vis = is_visible_dfs(mic_loc, is, is.source_direction[m]);
+      if (!vis) {
+        is.source_direction[m].setZero();
+      }
       is.visible_mics.coeffRef(static_cast<Eigen::Index>(m)) = vis;
       any_visible |= vis;
     }
 
     if (any_visible) {
       visible_sources.push_back(is);
+      visible_sources.back().parent = nullptr;
       const size_t start = wall_seq_data.size();
       for (const ImageSource *cur = &is; cur->parent != nullptr;
            cur = cur->parent) {
@@ -793,15 +805,144 @@ class Geometry {
   ISMResult image_source_general(
       const Vectorf<3> &source,
       const Eigen::Ref<const RowMatrixX3f> &mic_locs, int max_order,
-      bool is_hybrid_sim) const {
+      bool is_hybrid_sim, size_t num_threads = 1) const {
     const size_t n_mics = static_cast<size_t>(mic_locs.rows());
+    if (n_mics == 0) {
+      return ISMResult{};
+    }
+    const size_t n_walls = walls_.size();
     std::vector<ImageSource> visible_sources;
     std::vector<int> wall_seq_data;
     std::vector<int> wall_seq_offsets;
     wall_seq_offsets.push_back(0);
     ImageSource real_source(source, n_bands_, n_mics);
-    image_sources_dfs(real_source, max_order, is_hybrid_sim, mic_locs,
-                      visible_sources, wall_seq_data, wall_seq_offsets);
+
+    // Parallelize across independent first-order wall subtrees when there is
+    // enough candidate reflection work to amortize thread creation.
+    bool use_parallel = false;
+    if (num_threads > 1 && max_order >= 1 && n_walls >= 2) {
+      size_t est = n_mics;
+      for (int o = 0; o < max_order && est < 2048; ++o) {
+        if (est >= (2048 + n_walls - 1) / n_walls) {
+          est = 2048;
+          break;
+        }
+        est *= n_walls;
+      }
+      use_parallel = (est >= 2048);
+    }
+
+    if (!use_parallel) {
+      image_sources_dfs(real_source, max_order, is_hybrid_sim, mic_locs,
+                        visible_sources, wall_seq_data, wall_seq_offsets);
+    } else {
+      // Depth-0 (direct path) visibility check on the main thread.
+      image_sources_dfs(real_source, 0, is_hybrid_sim, mic_locs,
+                        visible_sources, wall_seq_data, wall_seq_offsets);
+
+      struct SubtreeResult {
+        std::vector<ImageSource> visible_sources;
+        std::vector<int> wall_seq_data;
+        std::vector<int> wall_seq_offsets;
+      };
+      std::vector<SubtreeResult> subtrees(n_walls);
+
+      const size_t n_workers = std::min(num_threads, n_walls);
+      std::atomic<size_t> next_wall{0};
+      std::atomic<bool> abort_flag{false};
+      std::exception_ptr first_exc = nullptr;
+      std::mutex exc_mutex;
+
+      auto run_worker = [&]() {
+        try {
+          // Local copy of the depth-0 root so parent pointers stay strictly
+          // thread-local and read-only during DFS; hoist `child` to reuse
+          // buffers across walls.
+          ImageSource root_copy = real_source;
+          root_copy.parent = nullptr;
+          ImageSource child(n_bands_, n_mics);
+          child.order = 1;
+          child.parent = &root_copy;
+          while (!abort_flag.load(std::memory_order_relaxed)) {
+            const size_t k =
+                next_wall.fetch_add(1, std::memory_order_relaxed);
+            if (k >= n_walls) break;
+            // Dispatch in reverse order so large floor/ceiling walls (appended
+            // last by from_floorplan) start early; results still merge in
+            // strict 0 .. n_walls - 1 order for bit-for-bit determinism.
+            const size_t wi = n_walls - 1 - k;
+
+            const int dir = walls_[wi].reflect(root_copy.loc, child.loc);
+            if (dir <= 0) continue;
+
+            child.attenuation =
+                root_copy.attenuation * walls_[wi].get_transmission();
+            if (walls_[wi].scatter.maxCoeff() > 0.f && is_hybrid_sim) {
+              child.attenuation *= (1.f - walls_[wi].scatter).sqrt();
+            }
+            child.gen_wall = static_cast<int>(wi);
+
+            // Accumulate into a thread-local buffer to avoid false sharing on
+            // adjacent `subtrees[wi]` entries, then move once per wall.
+            SubtreeResult local_st;
+            local_st.wall_seq_offsets.push_back(0);
+            image_sources_dfs(child, max_order - 1, is_hybrid_sim, mic_locs,
+                              local_st.visible_sources, local_st.wall_seq_data,
+                              local_st.wall_seq_offsets);
+            subtrees[wi] = std::move(local_st);
+          }
+        } catch (...) {
+          abort_flag.store(true, std::memory_order_relaxed);
+          std::lock_guard<std::mutex> lock(exc_mutex);
+          if (!first_exc) first_exc = std::current_exception();
+        }
+      };
+
+      {
+        std::vector<std::thread> threads;
+        threads.reserve(n_workers - 1);
+        detail::ThreadJoinGuard guard(threads);
+        try {
+          for (size_t t = 1; t < n_workers; ++t) {
+            threads.emplace_back(run_worker);
+          }
+        } catch (...) {
+          abort_flag.store(true, std::memory_order_relaxed);
+          throw;
+        }
+        run_worker();
+      }
+
+      if (first_exc) std::rethrow_exception(first_exc);
+
+      // Deterministic merge in strict ascending wall order wi = 0 .. n_walls-1.
+      size_t total_vis = visible_sources.size();
+      size_t total_seq = wall_seq_data.size();
+      for (const auto &st : subtrees) {
+        total_vis += st.visible_sources.size();
+        total_seq += st.wall_seq_data.size();
+      }
+      if (total_seq >
+          static_cast<size_t>(std::numeric_limits<int>::max())) {
+        throw std::overflow_error(
+            "ISM wall_seq_data exceeds 32-bit offset limit.");
+      }
+      visible_sources.reserve(total_vis);
+      wall_seq_data.reserve(total_seq);
+      wall_seq_offsets.reserve(total_vis + 1);
+      for (auto &st : subtrees) {
+        if (st.visible_sources.empty()) continue;
+        const int base_off = static_cast<int>(wall_seq_data.size());
+        for (auto &src_i : st.visible_sources) {
+          visible_sources.push_back(std::move(src_i));
+        }
+        wall_seq_data.insert(wall_seq_data.end(), st.wall_seq_data.begin(),
+                             st.wall_seq_data.end());
+        for (size_t k = 1; k < st.wall_seq_offsets.size(); ++k) {
+          wall_seq_offsets.push_back(base_off + st.wall_seq_offsets[k]);
+        }
+      }
+    }
 
     ISMResult res;
     const size_t n_sources = visible_sources.size();

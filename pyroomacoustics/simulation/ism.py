@@ -30,6 +30,7 @@ from the core simulation engine into impulse responses.
 import math
 
 import numpy as np
+from scipy import fft as sp_fft
 from scipy.signal import fftconvolve, hilbert
 
 from .. import doa, libroom
@@ -37,23 +38,33 @@ from ..parameters import constants
 from ..utilities import angle_function
 
 
-def multi_convolve(*signals):
+def multi_convolve(*signals, workers=None):
     max_len = signals[0].shape[-1]
     shape = signals[0].shape[:-1]
     for s in signals[1:]:
         if shape != s.shape[:-1]:
             raise ValueError("All signals to convolve should have same batch shape")
 
-        max_len = max_len + s.shape[1] - 1
+        max_len = max_len + s.shape[-1] - 1
 
     pow2_len = 2 ** math.ceil(np.log2(max_len))
+    if workers is not None and workers == 0:
+        workers = 1
 
-    fd = np.fft.rfft(signals[0], axis=-1, n=pow2_len)
+    # Promote mixed dtypes cleanly while keeping pure-float32 inputs in float32.
+    common_dtype = np.result_type(*[s.dtype for s in signals])
+    fft_dtype = np.float32 if common_dtype == np.float32 else np.float64
+
+    fd = sp_fft.rfft(
+        np.asarray(signals[0], dtype=fft_dtype), axis=-1, n=pow2_len, workers=workers
+    )
     for s in signals[1:]:
-        fd *= np.fft.rfft(s, axis=-1, n=pow2_len)
+        fd *= sp_fft.rfft(
+            np.asarray(s, dtype=fft_dtype), axis=-1, n=pow2_len, workers=workers
+        )
 
-    conv = np.fft.irfft(fd, axis=-1, n=pow2_len)
-    conv = conv[:, :max_len]
+    conv = sp_fft.irfft(fd, axis=-1, n=pow2_len, workers=workers, overwrite_x=True)
+    conv = conv[..., :max_len]
 
     return conv
 
@@ -247,7 +258,8 @@ def compute_ism_rir(
         if sinc_lut_granularity is None
         else sinc_lut_granularity
     )
-    n_threads = constants.get("num_threads") if num_threads is None else num_threads
+    raw_threads = constants.get("num_threads") if num_threads is None else num_threads
+    n_threads = max(1, int(raw_threads or 1))
 
     if len(full_band_imp_resp) > 0:
         # Case 3) Full band RIR construction
@@ -265,20 +277,28 @@ def compute_ism_rir(
         )
         full_band_imp_resp.append(frac_delays)
 
-        # convolve all the impulse responses
+        # convolve all the impulse responses in float32 (matching the float32 RIR output)
+        full_band_f32 = [
+            np.asarray(arr, dtype=np.float32) for arr in full_band_imp_resp
+        ]
         if n_bands == 1:
-            irs = multi_convolve(*full_band_imp_resp)
-            irs *= oct_band_amplitude.T
+            irs = multi_convolve(*full_band_f32, workers=n_threads)
+            irs *= np.asarray(oct_band_amplitude.T, dtype=np.float32)
 
         else:
-            ir_att = octave_bands.synthesis(oct_band_amplitude.T, min_phase=min_phase)
-            full_band_imp_resp.append(ir_att)
-            irs = multi_convolve(*full_band_imp_resp)
+            ir_att = octave_bands.synthesis(
+                np.asarray(oct_band_amplitude.T, dtype=np.float32),
+                min_phase=min_phase,
+            )
+            full_band_f32.append(np.asarray(ir_att, dtype=np.float32))
+            irs = multi_convolve(*full_band_f32, workers=n_threads)
 
         # now overlap-add all the short impulse responses
         n_max = int(time_ip.max() + irs.shape[1])
         rir = np.zeros(n_max, dtype=np.float32)
-        libroom.delay_sum(irs.astype(np.float32), time_ip, rir, n_threads)
+        libroom.delay_sum(
+            np.ascontiguousarray(irs, dtype=np.float32), time_ip, rir, n_threads
+        )
 
         if n_bands > 1 and not min_phase:
             # we want to trim the extra samples introduced by the octave
@@ -334,6 +354,6 @@ def compute_ism_rir(
                 lut_gran,
                 n_threads,
             )
-            rir = octave_bands.combine_bands(ir_bands)
+            rir = octave_bands.combine_bands(ir_bands, workers=n_threads)
 
     return rir
