@@ -179,7 +179,7 @@ def directional_sequence(t0, times, response, hist, hist_bin_size, fs):
     # multi-pulse collisions so the RT tail energy matches the histogram at every
     # sampling rate without the lambda / (1 - exp(-lambda)) bias).
     counts = np.bincount(indices).astype(np.float64)
-    hbss_local = max(1, int(hist_bin_size * fs))
+    hbss_local = max(1, int(round(hist_bin_size * fs)))
     win = np.ones(2 * hbss_local, dtype=np.float64) / 2.0
     seq_power = fftconvolve(counts, win, mode="same")
     nonzero = seq_power > 1e-10

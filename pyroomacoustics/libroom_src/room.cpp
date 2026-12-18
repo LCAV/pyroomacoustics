@@ -987,8 +987,11 @@ bool Room<D>::scat_ray_impl(const Eigen::ArrayXf &transmitted,
     }
 
     // Compute the scattered energy reaching the microphone (reusing scratch buffers).
-    const float p_hit_equal = static_cast<float>(
-        1.0 - std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, h_sq)));
+    // Rationalize 1 - sqrt(1 - u) = u / (1 + sqrt(1 - u)) to avoid catastrophic
+    // cancellation and underflow to 0 at large distance / small receiver_radius.
+    const double u_equal = mic_radius_sq / std::max(mic_radius_sq, h_sq);
+    const float p_hit_equal =
+        static_cast<float>(u_equal / (1.0 + std::sqrt(1.0 - u_equal)));
     const float p_lambert =
         (hop_dist > libroom_eps)
             ? (2.f * std::abs(hit_point_to_mic.dot(wall.normal)) / hop_dist)
@@ -1004,8 +1007,8 @@ bool Room<D>::scat_ray_impl(const Eigen::ArrayXf &transmitted,
       // section 5.4, eq. 5.54.
       const double r_sq =
           static_cast<double>(travel_dist_at_mic) * travel_dist_at_mic;
-      const double p_hit =
-          1.0 - std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, r_sq));
+      const double u_hit = mic_radius_sq / std::max(mic_radius_sq, r_sq);
+      const double p_hit = u_hit / (1.0 + std::sqrt(1.0 - u_hit));
       const float inv_norm = static_cast<float>(1.0 / (r_sq * p_hit));
       scratch.energy = scratch.scat_trans * inv_norm;
       if (local_hists != nullptr) {
@@ -1139,6 +1142,9 @@ void Room<D>::simul_ray_impl(const Vectorf<D> &ray_direction,
             (to_mic - dir * impact_distance).squaredNorm() < mic_radius_eps_sq) {
           const float distance = fabsf(impact_distance);
           const float travel_dist_at_mic = travel_dist + distance;
+          if (travel_dist_at_mic <= libroom_eps) {
+            continue;
+          }
 
           // The (r_sq * p_hit) normalization factor is necessary to equalize the energy
           // of the IR computed with ray tracing to that of the image source method.
@@ -1146,8 +1152,8 @@ void Room<D>::simul_ray_impl(const Vectorf<D> &ray_direction,
           // section 5.4, eq. 5.54.
           const double r_sq =
               static_cast<double>(travel_dist_at_mic) * travel_dist_at_mic;
-          const double p_hit =
-              1.0 - std::sqrt(1.0 - mic_radius_sq / std::max(mic_radius_sq, r_sq));
+          const double u_hit = mic_radius_sq / std::max(mic_radius_sq, r_sq);
+          const double p_hit = u_hit / (1.0 + std::sqrt(1.0 - u_hit));
           scratch.energy = scratch.transmitted * scratch.specular_part *
                            static_cast<float>(1.0 / (r_sq * p_hit));
 
@@ -1180,8 +1186,9 @@ void Room<D>::simul_ray_impl(const Vectorf<D> &ray_direction,
     specular_counter += 1;
 
     if (wall.does_scatter &&
-        std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_engine) <
-            wall.average_scatter) {
+        (wall.average_scatter >= 1.0f ||
+         std::uniform_real_distribution<float>(0.0f, 1.0f)(rng_engine) <
+             wall.average_scatter)) {
       // Stochastic (Russian-roulette) scattering: reflect diffusely with
       // probability equal to wall.average_scatter, otherwise specularly.
       // The scattered share for the next segment was already delivered by
