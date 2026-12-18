@@ -98,7 +98,7 @@
   "mit_kemar_large_pinna": {
     "supported": true,
     "type": "microphones",
-    "url": "http://sofacoustics.org/data/database/mit/mit_kemar_large_pinna.sofa",
+    "url": "https://sofacoustics.org/data/database/mit/mit_kemar_large_pinna.sofa",
     "homepage": "https://sound.media.mit.edu/resources/KEMAR/",
     "license": "This data is Copyright 1994 by the MIT Media Laboratory. It is provided free with no restrictions on use, provided the authors are cited when the data is used in any research or commercial application.",
     "contains": [
@@ -109,7 +109,7 @@
   "mit_kemar_normal_pinna": {
     "supported": true,
     "type": "microphones",
-    "url": "http://sofacoustics.org/data/database/mit/mit_kemar_normal_pinna.sofa",
+    "url": "https://sofacoustics.org/data/database/mit/mit_kemar_normal_pinna.sofa",
     "homepage": "https://sound.media.mit.edu/resources/KEMAR/",
     "license": "This data is Copyright 1994 by the MIT Media Laboratory. It is provided free with no restrictions on use, provided the authors are cited when the data is used in any research or commercial application.",
     "contains": [
