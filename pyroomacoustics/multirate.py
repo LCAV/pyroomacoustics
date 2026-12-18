@@ -95,14 +95,19 @@ def low_pass(numtaps, B, epsilon=0.1):
 
 
 def resample(x, p, q):
-    import fractions
+    import math
 
-    gcd = fractions.gcd(p, q)
-    p /= gcd
-    q /= gcd
+    x = np.asarray(x)
 
-    m = np.maximum(p, q)
-    h = low_pass(10 * m + 1, 1.0 / (2.0 * m))
+    gcd = math.gcd(p, q)
+    p //= gcd
+    q //= gcd
+
+    if p == 1 and q == 1:
+        return x.copy()
+
+    m = max(p, q)
+    h = p * low_pass(10 * m + 1, 1.0 / (2.0 * m))
 
     x_up = np.kron(x, np.concatenate(([1], np.zeros(p - 1))))
 
@@ -110,8 +115,8 @@ def resample(x, p, q):
 
     x_rs = fftconvolve(x_up, h)
 
-    x_ds = x_rs[h.shape[0] / 2 + 1 :: q]
-    x_ds = x_ds[: np.floor(x.shape[0] * p / q)]
+    x_ds = x_rs[h.shape[0] // 2 :: q]
+    x_ds = x_ds[: (x.shape[0] * p) // q]
 
     """
     import matplotlib.pyplot as plt
