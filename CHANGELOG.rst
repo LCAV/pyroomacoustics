@@ -11,6 +11,13 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
+Fixed
+~~~~~
+
+- Updated MIT KEMAR SOFA database URLs in ``pyroomacoustics/data/sofa_files.json``
+  from ``http://`` to ``https://`` because ``sofacoustics.org`` now rejects plain
+  HTTP requests with HTTP 403 Forbidden.
+
 Deprecated
 ~~~~~~~~~~
 
