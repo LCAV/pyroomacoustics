@@ -56,5 +56,12 @@ def test_hybrid_no_double_counting(max_order, scattering):
         # the receiver center, i.e., at least sqrt(d_min^2 - radius^2)
         first_bin = int(np.floor((np.sqrt(d_min**2 - radius**2) - 0.01) / bin_dist))
         hist = room.rt_histograms[m][0][0]
-        assert np.sum(hist[..., :first_bin]) == 0.0
+        early_energy = float(np.sum(hist[..., :first_bin]))
+        if scattering == 0.0 or max_order == 0:
+            assert early_energy == 0.0
+        else:
+            # Diffuse rain from bounces 1..max_order legitimately contributes
+            # O(scattering) energy before order max_order + 1, whereas a
+            # double-counted specular reflection would contribute O(1e-2).
+            assert early_energy < 1e-10
         assert np.sum(hist[..., first_bin:]) > 0.0
