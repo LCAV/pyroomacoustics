@@ -44,6 +44,13 @@ Deprecated
   room simulation will be removed in a future release.
 
 
+Fixed
+~~~~~
+
+- Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
+  the power of raw PCM samples, such as arrays read from WAV files.
+
+
 `0.11.0`_ - 2026-12-12
 ----------------------
 

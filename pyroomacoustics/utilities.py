@@ -156,9 +156,17 @@ def create_noisy_signal(signal_fp, snr, noise_fp=None, offset=None):
     return noisy_signal, clean_signal, noise_weighted, fs
 
 
+def _mean_square(data):
+    # Widen raw PCM integers before multiplication, not after they overflow.
+    dtype = np.float64 if np.issubdtype(data.dtype, np.integer) else None
+    return np.mean(np.square(data, dtype=dtype))
+
+
 def rms(data):
     """
     Compute root mean square of input.
+
+    Integer samples are widened to floating point before computing power.
 
     Parameters
     ----------
@@ -170,7 +178,7 @@ def rms(data):
     float
         Root mean square.
     """
-    return np.sqrt(np.mean(data * data))
+    return np.sqrt(_mean_square(data))
 
 
 def to_float32(data):
@@ -265,8 +273,8 @@ def normalize_pwr(sig1, sig2):
     """Normalize sig1 to have the same power as sig2."""
 
     # average power per sample
-    p1 = np.mean(sig1**2)
-    p2 = np.mean(sig2**2)
+    p1 = _mean_square(sig1)
+    p2 = _mean_square(sig2)
 
     # normalize
     return sig1.copy() * np.sqrt(p2 / p1)
