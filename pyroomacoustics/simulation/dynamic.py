@@ -30,10 +30,12 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
+from scipy import fft as sp_fft
 from scipy.signal import fftconvolve, sosfiltfilt
 
 from .. import libroom
-from ..directivities import Directivity
+from ..directivities import Directivity, MeasuredDirectivity, Rotation3D
+from ..doa import spher2cart
 from .config import DynamicConfig, SeedLike
 from .geometry import AnechoicGeometry, RoomGeometry, ShoeBoxGeometry
 from .noise import DiffuseNoise, Noise, _is_directional_directivity, _resolve_rng
@@ -283,7 +285,7 @@ def _eval_directivity_gains(
         raise NotImplementedError(
             f"{type(directivity).__name__} returned multi-band/multi-tap "
             f"response of shape {raw_resp.shape}, which is not supported for "
-            "dynamic rendering in PR 3A."
+            "dynamic rendering."
         )
     resp = np.squeeze(raw_resp)
     if resp.ndim == 0:
@@ -298,11 +300,516 @@ def _eval_directivity_gains(
     return np.where(safe[..., 0], out, 0.0)
 
 
+def _is_multi_tap_ir(d: Optional[Directivity]) -> bool:
+    """Return True if ``d`` is a multi-tap impulse-response directivity (e.g. HRTF)."""
+    return d is not None and bool(d.is_impulse_response) and int(d.filter_len_ir) > 1
+
+
+class _RotatedDirectivity(Directivity):
+    """
+    Lightweight proxy wrapping a ``Directivity`` with an additional 3x3
+    body-to-world rotation matrix ``R_traj`` for frozen RT anchor evaluation:
+    ``R_eff = R_traj @ R_dir``.
+    """
+
+    def __init__(self, base: Directivity, rot_matrix: np.ndarray):
+        self._base = base
+        self._rot_matrix = np.array(rot_matrix, dtype=np.float64, copy=True)
+
+    @property
+    def is_impulse_response(self):
+        return self._base.is_impulse_response
+
+    @property
+    def filter_len_ir(self):
+        return self._base.filter_len_ir
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _RotatedDirectivity):
+            return NotImplemented
+        base_eq = (self._base is other._base) or bool(self._base == other._base)
+        return base_eq and bool(np.array_equal(self._rot_matrix, other._rot_matrix))
+
+    def get_response_cartesian(self, directions, magnitude=False):
+        dirs = np.asarray(directions, dtype=np.float64)
+        body_dirs = dirs @ self._rot_matrix
+        try:
+            return self._base.get_response_cartesian(body_dirs, magnitude=magnitude)
+        except TypeError:
+            return self._base.get_response_cartesian(body_dirs)
+
+    def get_response(self, azimuth, colatitude=None, magnitude=False, degrees=True):
+        if degrees:
+            az = np.radians(azimuth)
+            col = np.pi / 2.0 if colatitude is None else np.radians(colatitude)
+        else:
+            az = azimuth
+            col = np.pi / 2.0 if colatitude is None else colatitude
+        cart = spher2cart(az, col)
+        return self.get_response_cartesian(np.atleast_2d(cart.T), magnitude=magnitude)
+
+    def sample_rays(self, n_rays, rng=None):
+        try:
+            dirs, energies = self._base.sample_rays(n_rays, rng=rng)
+        except TypeError:
+            dirs, energies = self._base.sample_rays(n_rays)
+        world_dirs = np.asarray(dirs, dtype=np.float64) @ self._rot_matrix.T
+        return world_dirs, energies
+
+
+def rotate_directivity_for_anchor(
+    d: Optional[Directivity], rot_matrix: np.ndarray
+) -> Optional[Directivity]:
+    """
+    Return a static ``Directivity`` rotated by body-to-world ``rot_matrix``
+    for a frozen RT anchor without mutating ``d``.
+    """
+    if d is None or not _is_directional_directivity(d):
+        return d
+    if np.allclose(rot_matrix, np.eye(3), atol=1e-12):
+        return d
+    if isinstance(d, MeasuredDirectivity):
+        composed = rot_matrix @ d._orientation._rot_matrix
+        return d.with_orientation(Rotation3D.from_matrix(composed))
+    return _RotatedDirectivity(d, rot_matrix)
+
+
+def select_rt_anchor_times(
+    sources: Tuple[Source, ...],
+    mics: Tuple[Microphone, ...],
+    t_active: np.ndarray,
+    duration: float,
+    rt_max_dist: float,
+    rt_max_angle: float,
+) -> np.ndarray:
+    """
+    Select coarse RT anchor timestamps in ``[0, duration]`` whenever any
+    transducer displaces by ``>= rt_max_dist`` meters or any directional
+    transducer rotates by ``>= rt_max_angle`` degrees since the previous anchor.
+    """
+    n_act = t_active.shape[0]
+    if n_act <= 1:
+        return np.array([0.0], dtype=np.float64)
+
+    all_objs: List[Union[Source, Microphone]] = [*sources, *mics]
+    pos_tracks = [
+        _eval_pos_clamped(obj, t_active, max_time=duration) for obj in all_objs
+    ]
+    is_dir_flags = [
+        any(_is_directional_directivity(d) for d in obj.directivities)
+        for obj in all_objs
+    ]
+    rot_tracks: List[Optional[np.ndarray]] = [
+        _eval_rot_clamped(obj, t_active, max_time=duration) if is_dir else None
+        for obj, is_dir in zip(all_objs, is_dir_flags)
+    ]
+
+    anchor_indices = [0]
+    ref_pos = [p[0] for p in pos_tracks]
+    ref_rot = [r[0] if r is not None else None for r in rot_tracks]
+
+    for j in range(1, n_act):
+        triggered = False
+        for o_idx in range(len(all_objs)):
+            disp = float(np.linalg.norm(pos_tracks[o_idx][j] - ref_pos[o_idx]))
+            if disp >= rt_max_dist:
+                triggered = True
+                break
+            r_track = rot_tracks[o_idx]
+            if r_track is not None:
+                r_ref = ref_rot[o_idx]
+                assert r_ref is not None
+                tr_val = float(np.trace(r_ref.T @ r_track[j]))
+                angle_deg = math.degrees(
+                    math.acos(max(-1.0, min(1.0, 0.5 * (tr_val - 1.0))))
+                )
+                if angle_deg >= rt_max_angle:
+                    triggered = True
+                    break
+        if triggered:
+            anchor_indices.append(j)
+            ref_pos = [p[j] for p in pos_tracks]
+            ref_rot = [r[j] if r is not None else None for r in rot_tracks]
+
+    # Always include final timestamp if any transducer moved/rotated since last anchor.
+    last_idx = n_act - 1
+    if anchor_indices[-1] != last_idx:
+        moved_since_last = False
+        for o_idx in range(len(all_objs)):
+            if (
+                float(np.linalg.norm(pos_tracks[o_idx][last_idx] - ref_pos[o_idx]))
+                > 1e-9
+            ):
+                moved_since_last = True
+                break
+            r_track = rot_tracks[o_idx]
+            if r_track is not None:
+                r_ref = ref_rot[o_idx]
+                assert r_ref is not None
+                tr_val = float(np.trace(r_ref.T @ r_track[last_idx]))
+                angle_deg = math.degrees(
+                    math.acos(max(-1.0, min(1.0, 0.5 * (tr_val - 1.0))))
+                )
+                if angle_deg > 1e-6:
+                    moved_since_last = True
+                    break
+        if moved_since_last:
+            anchor_indices.append(last_idx)
+
+    times = np.array([float(t_active[i]) for i in anchor_indices], dtype=np.float64)
+    times.setflags(write=False)
+    return times
+
+
+@dataclass(frozen=True)
+class _DynamicIRTrack:
+    """Compact barycentric minimum-phase IR directivity track for one pair."""
+
+    # Shared read-only minimum-phase filter bank, shape (n_grid, ir_len), float64
+    h_min_table: np.ndarray
+    # Barycentric vertex indices into h_min_table, shape (n_paths, n_frames, 3), int32
+    vertices: np.ndarray
+    # Barycentric weights summing to 1, shape (n_paths, n_frames, 3), float64
+    weights: np.ndarray
+    # Per-path flag: True when (vertices, weights) are constant across all frames
+    is_static_path: np.ndarray
+
+
+@dataclass(frozen=True)
+class _DynamicRTData:
+    """Coarse spatial/angular RT anchor RIRs for equal-power crossfaded late tail."""
+
+    # Strictly increasing anchor timestamps in seconds, shape (n_anchors,), float64
+    anchor_times: np.ndarray
+    # Per-anchor RT RIR arrays, each shape (n_rx, n_tx, L_a), float64 (zero-latency, fdl=0)
+    anchor_rirs: Tuple[np.ndarray, ...]
+
+
+def _eval_measured_ir_track(
+    directivity: MeasuredDirectivity,
+    world_dirs: np.ndarray,
+    body_rotations: np.ndarray,
+) -> Tuple[_DynamicIRTrack, np.ndarray]:
+    """
+    Evaluate spherical barycentric minimum-phase interpolation weights and
+    smooth fractional onset delays (in samples) for a ``MeasuredDirectivity``
+    over ``(n_paths, n_frames, 3)`` world unit directions.
+    """
+    n_paths, n_frames, _ = world_dirs.shape
+    if body_rotations.ndim == 4:
+        u_body = np.einsum("pfji,pfj->pfi", body_rotations, world_dirs)
+    else:
+        u_body = np.einsum("fji,pfj->pfi", body_rotations, world_dirs)
+    norms = np.linalg.norm(u_body, axis=-1, keepdims=True)
+    safe = norms > 1e-12
+    u_body = np.where(
+        safe, u_body / np.where(safe, norms, 1.0), np.array([1.0, 0.0, 0.0])
+    )
+    flat_dirs = np.ascontiguousarray(u_body.reshape(-1, 3), dtype=np.float64)
+    h_min, verts_flat, weights_flat, onset_flat = (
+        directivity.get_min_phase_interpolation(flat_dirs)
+    )
+
+    verts = np.ascontiguousarray(
+        verts_flat.reshape(n_paths, n_frames, 3), dtype=np.int32
+    )
+    weights = np.ascontiguousarray(
+        weights_flat.reshape(n_paths, n_frames, 3), dtype=np.float64
+    )
+    onset = np.ascontiguousarray(
+        onset_flat.reshape(n_paths, n_frames), dtype=np.float64
+    )
+    if not np.all(safe):
+        weights = np.where(safe, weights, 0.0)
+        onset = np.where(safe[..., 0], onset, 0.0)
+
+    if n_frames <= 1:
+        is_static = np.ones(n_paths, dtype=bool)
+    else:
+        same_v = np.all(verts == verts[:, :1, :], axis=(1, 2))
+        same_w = np.all(np.abs(weights - weights[:, :1, :]) <= 1e-7, axis=(1, 2))
+        is_static = np.ascontiguousarray(same_v & same_w, dtype=bool)
+
+    return (
+        _DynamicIRTrack(
+            h_min_table=h_min,
+            vertices=verts,
+            weights=weights,
+            is_static_path=is_static,
+        ),
+        onset,
+    )
+
+
+def _apply_time_varying_minphase_ir(
+    x_p: np.ndarray,
+    path_idx: int,
+    mic_track: Optional[_DynamicIRTrack],
+    src_track: Optional[_DynamicIRTrack],
+    hop_samples: float,
+    out_buf: np.ndarray,
+) -> None:
+    """
+    Filter a single ITD-aligned VDL path stream ``x_p`` through its smoothly
+    time-varying minimum-phase directivity filter(s) via batched FFT
+    overlap-add with exact raised-cosine output crossfading, accumulating into
+    ``out_buf``.
+    """
+    n_out = out_buf.shape[0]
+    if n_out == 0:
+        return
+
+    mic_static = True if mic_track is None else bool(mic_track.is_static_path[path_idx])
+    src_static = True if src_track is None else bool(src_track.is_static_path[path_idx])
+    ref_track = mic_track if mic_track is not None else src_track
+    assert ref_track is not None
+    n_frames = ref_track.vertices.shape[1]
+
+    def _eval_single_frame_ir(track: _DynamicIRTrack, frame_idx: int) -> np.ndarray:
+        v = track.vertices[path_idx, frame_idx]
+        w = track.weights[path_idx, frame_idx]
+        return np.einsum("a,al->l", w, track.h_min_table[v])
+
+    # Fast LTI path when direction is constant across all control frames.
+    if n_frames <= 1 or (mic_static and src_static):
+        h0: Optional[np.ndarray] = None
+        if mic_track is not None:
+            h0 = _eval_single_frame_ir(mic_track, 0)
+        if src_track is not None:
+            hs0 = _eval_single_frame_ir(src_track, 0)
+            h0 = hs0 if h0 is None else fftconvolve(h0, hs0)
+        assert h0 is not None
+        if np.any(h0 != 0.0):
+            conv = fftconvolve(x_p, h0)
+            out_buf += conv[:n_out]
+        return
+
+    # Reconstruct per-frame minimum-phase filters h_frames (n_frames, L).
+    h_mic: Optional[np.ndarray] = None
+    h_mic_static: Optional[np.ndarray] = None
+    if mic_track is not None:
+        if mic_static:
+            h_mic_static = _eval_single_frame_ir(mic_track, 0)
+        else:
+            v_m = mic_track.vertices[path_idx]  # (n_frames, 3)
+            w_m = mic_track.weights[path_idx]  # (n_frames, 3)
+            h_mic = np.einsum("fa,fal->fl", w_m, mic_track.h_min_table[v_m])
+
+    h_src: Optional[np.ndarray] = None
+    h_src_static: Optional[np.ndarray] = None
+    if src_track is not None:
+        if src_static:
+            h_src_static = _eval_single_frame_ir(src_track, 0)
+        else:
+            v_s = src_track.vertices[path_idx]
+            w_s = src_track.weights[path_idx]
+            h_src = np.einsum("fa,fal->fl", w_s, src_track.h_min_table[v_s])
+
+    if mic_track is not None and src_track is not None:
+        len_m = h_mic_static.shape[0] if h_mic_static is not None else h_mic.shape[1]
+        len_s = h_src_static.shape[0] if h_src_static is not None else h_src.shape[1]
+        ir_len = len_m + len_s - 1
+        n_c = sp_fft.next_fast_len(ir_len, real=True)
+        H_m = (
+            sp_fft.rfft(h_mic_static, n=n_c)[None, :]
+            if h_mic_static is not None
+            else sp_fft.rfft(h_mic, n=n_c, axis=-1)
+        )
+        H_s = (
+            sp_fft.rfft(h_src_static, n=n_c)[None, :]
+            if h_src_static is not None
+            else sp_fft.rfft(h_src, n=n_c, axis=-1)
+        )
+        h_frames = sp_fft.irfft(H_m * H_s, n=n_c, axis=-1)[:, :ir_len]
+    else:
+        h_frames = h_mic if h_mic is not None else h_src
+        assert h_frames is not None
+        ir_len = h_frames.shape[1]
+
+    # Canonical UNCLAMPED frame starts matching C++ vdl_render so short signals
+    # (n_out < duration * fs) preserve exact physical crossfade timing.
+    starts_raw = [0]
+    for j in range(1, n_frames):
+        starts_raw.append(max(0, int(math.ceil(float(j) * hop_samples))))
+
+    fade_cache: Dict[int, np.ndarray] = {}
+
+    def _get_fade(full_length: int, n_seg: int) -> np.ndarray:
+        vec = fade_cache.get(full_length)
+        if vec is None:
+            alpha = np.arange(full_length, dtype=np.float64) / float(full_length)
+            vec = 0.5 * (1.0 - np.cos(math.pi * alpha))
+            fade_cache[full_length] = vec
+        return vec[:n_seg]
+
+    # Collect interior frames (j = 0 .. n_frames - 2) overlapping [0, n_out).
+    interior_jobs: List[Tuple[int, int, int, int, int, int]] = []
+    max_span = 0
+    for j in range(n_frames - 1):
+        s_prev_raw = starts_raw[j - 1] if j > 0 else 0
+        s_curr_raw = starts_raw[j]
+        s_next_raw = starts_raw[j + 1]
+        if s_prev_raw >= n_out or s_prev_raw >= s_next_raw:
+            continue
+        out_lo = s_prev_raw
+        out_hi = min(n_out, s_next_raw)
+        if out_lo >= out_hi:
+            continue
+        span = out_hi - out_lo
+        if span > max_span:
+            max_span = span
+        interior_jobs.append(
+            (
+                j,
+                out_lo,
+                s_curr_raw,
+                out_hi,
+                s_curr_raw - s_prev_raw,
+                s_next_raw - s_curr_raw,
+            )
+        )
+
+    if interior_jobs:
+        n_fft = sp_fft.next_fast_len(max_span + ir_len - 1, real=True)
+        batch_size = 128
+        for b0 in range(0, len(interior_jobs), batch_size):
+            batch = interior_jobs[b0 : b0 + batch_size]
+            nb = len(batch)
+            x_mat = np.zeros((nb, n_fft), dtype=np.float64)
+            h_idx = [job[0] for job in batch]
+            for bi, (_, out_lo, _, out_hi, _, _) in enumerate(batch):
+                in_lo = max(0, out_lo - (ir_len - 1))
+                pad_left = (ir_len - 1) - (out_lo - in_lo)
+                seg = x_p[in_lo:out_hi]
+                x_mat[bi, pad_left : pad_left + seg.shape[0]] = seg
+            y_mat = sp_fft.irfft(
+                sp_fft.rfft(x_mat, n=n_fft, axis=-1)
+                * sp_fft.rfft(h_frames[h_idx], n=n_fft, axis=-1),
+                n=n_fft,
+                axis=-1,
+            )
+            for bi, (j, out_lo, s_curr_raw, out_hi, b_in_full, b_out_full) in enumerate(
+                batch
+            ):
+                span = out_hi - out_lo
+                y_val = y_mat[bi, ir_len - 1 : ir_len - 1 + span]
+                s_curr = min(out_hi, s_curr_raw)
+                n_in = max(0, s_curr - out_lo)
+                if j > 0 and n_in > 0 and b_in_full > 0:
+                    out_buf[out_lo:s_curr] += _get_fade(b_in_full, n_in) * y_val[:n_in]
+                n_out_seg = out_hi - s_curr
+                if n_out_seg > 0 and b_out_full > 0:
+                    out_buf[s_curr:out_hi] += (
+                        1.0 - _get_fade(b_out_full, n_out_seg)
+                    ) * y_val[n_in : n_in + n_out_seg]
+
+    # Final frame j = n_frames - 1: fade in over [s_prev_raw, min(n_out, s_last_raw)),
+    # hold 1.0 over [s_last_raw, n_out).
+    s_prev_raw = starts_raw[n_frames - 2] if n_frames >= 2 else 0
+    s_last_raw = starts_raw[n_frames - 1]
+    if s_prev_raw < n_out:
+        in_lo = max(0, s_prev_raw - (ir_len - 1))
+        offset = s_prev_raw - in_lo
+        y_conv = fftconvolve(x_p[in_lo:n_out], h_frames[n_frames - 1])
+        span = n_out - s_prev_raw
+        y_val = y_conv[offset : offset + span]
+        b_in_full = s_last_raw - s_prev_raw
+        s_last = min(n_out, s_last_raw)
+        n_in = max(0, s_last - s_prev_raw)
+        if n_in > 0 and b_in_full > 0:
+            out_buf[s_prev_raw:s_last] += _get_fade(b_in_full, n_in) * y_val[:n_in]
+        if s_last < n_out:
+            out_buf[s_last:n_out] += y_val[n_in:]
+
+
+def _render_rt_anchors(
+    sig: np.ndarray,
+    rx: int,
+    tx: int,
+    rt_data: _DynamicRTData,
+    fs: float,
+    out_buf: np.ndarray,
+) -> None:
+    """
+    Render coarse-anchor late diffuse RT RIRs for one ``(rx, tx)`` channel pair
+    with equal-power (cos / sin) output crossfading, accumulating into ``out_buf``.
+    """
+    n_out = out_buf.shape[0]
+    n_anchors = len(rt_data.anchor_rirs)
+    if n_anchors == 0 or n_out == 0 or sig.size == 0:
+        return
+
+    if n_anchors == 1:
+        h0 = rt_data.anchor_rirs[0][rx, tx]
+        if h0.size == 0 or not np.any(h0 != 0.0):
+            return
+        conv = fftconvolve(sig, h0)
+        n_copy = min(n_out, conv.shape[0])
+        out_buf[:n_copy] += conv[:n_copy]
+        return
+
+    # Keep UNCLAMPED anchor sample timestamps so short signals (n_out < duration * fs)
+    # follow the true trajectory timing instead of compressing crossfades to n_out.
+    s_a_raw = [max(0, int(round(float(t_a) * fs))) for t_a in rt_data.anchor_times]
+    s_a_raw[0] = 0
+
+    for a in range(n_anchors):
+        h_a = rt_data.anchor_rirs[a][rx, tx]
+        if h_a.size == 0 or not np.any(h_a != 0.0):
+            continue
+        out_lo = 0 if a == 0 else s_a_raw[a - 1]
+        if out_lo >= n_out:
+            continue
+        out_hi = min(n_out, s_a_raw[a + 1]) if (a + 1 < n_anchors) else n_out
+        if out_lo >= out_hi:
+            continue
+
+        sig_end = min(sig.shape[0], out_hi)
+        if sig_end == 0 or not np.any(sig[:sig_end] != 0.0):
+            continue
+        conv = fftconvolve(sig[:sig_end], h_a)
+        avail_hi = min(out_hi, conv.shape[0])
+        if avail_hi <= out_lo:
+            continue
+
+        # Left equal-power fade-in over [s_{a-1}, min(s_a, avail_hi)) using
+        # unclamped anchor span `b_in_full = s_a_raw[a] - s_a_raw[a - 1]`.
+        if a > 0:
+            s_prev = s_a_raw[a - 1]
+            s_curr_raw = s_a_raw[a]
+            b_in_full = s_curr_raw - s_prev
+            hi_in = min(s_curr_raw, avail_hi)
+            if b_in_full > 0 and hi_in > s_prev:
+                n_seg = hi_in - s_prev
+                alpha = np.arange(n_seg, dtype=np.float64) / float(b_in_full)
+                out_buf[s_prev:hi_in] += (
+                    np.sin(0.5 * math.pi * alpha) * conv[s_prev:hi_in]
+                )
+
+        # Right equal-power fade-out over [s_a, min(s_{a+1}, avail_hi)) using
+        # unclamped anchor span `b_out_full = s_a_raw[a + 1] - s_a_raw[a]`,
+        # or constant 1.0 hold through ring-out for the final anchor.
+        s_curr_raw = s_a_raw[a]
+        if avail_hi > s_curr_raw:
+            if a + 1 < n_anchors:
+                s_next_raw = s_a_raw[a + 1]
+                b_out_full = s_next_raw - s_curr_raw
+                hi_out = min(s_next_raw, avail_hi)
+                if b_out_full > 0 and hi_out > s_curr_raw:
+                    n_seg = hi_out - s_curr_raw
+                    alpha = np.arange(n_seg, dtype=np.float64) / float(b_out_full)
+                    out_buf[s_curr_raw:hi_out] += (
+                        np.cos(0.5 * math.pi * alpha) * conv[s_curr_raw:hi_out]
+                    )
+            else:
+                out_buf[s_curr_raw:avail_hi] += conv[s_curr_raw:avail_hi]
+
+
 @dataclass(frozen=True)
 class _DynamicISMPair:
     """Precomputed time-varying ISM paths for one ``(rx_ch, tx_ch)`` pair."""
 
-    # Fractional propagation delays in samples, shape (n_paths, n_frames), float64
+    # Fractional delays in samples (propagation + measured onset delays), shape (n_paths, n_frames), float64
     delays_samples: np.ndarray
     # Scalar amplitude (1/d * vis * dir_gains * scalar_wall_att), shape (n_paths, n_frames), float64
     gains: np.ndarray
@@ -314,6 +821,10 @@ class _DynamicISMPair:
     filter_trim_offset: int
     # Maximum delay in samples across all active frames (for output tail length calculation)
     max_delay_samples: float
+    # Optional time-varying minimum-phase receiver IR directivity track (e.g. SOFA HRTF)
+    mic_ir_track: Optional[_DynamicIRTrack] = None
+    # Optional time-varying minimum-phase source IR directivity track
+    src_ir_track: Optional[_DynamicIRTrack] = None
 
 
 class DynamicResult:
@@ -348,6 +859,7 @@ class DynamicResult:
         has_directional_mics: bool = False,
         has_moving_mics: bool = False,
         num_threads: int = 1,
+        rt_data: Optional[_DynamicRTData] = None,
     ):
         self._fs: Union[int, float] = fs
         self._duration: float = float(duration)
@@ -379,6 +891,7 @@ class DynamicResult:
         self._has_directional_mics: bool = bool(has_directional_mics)
         self._has_moving_mics: bool = bool(has_moving_mics)
         self._num_threads: int = max(1, int(num_threads))
+        self._rt_data: Optional[_DynamicRTData] = rt_data
 
     @property
     def fs(self) -> Union[int, float]:
@@ -435,6 +948,11 @@ class DynamicResult:
         """Whether any receiver channel has a non-omnidirectional directivity."""
         return self._has_directional_mics
 
+    @property
+    def rt_anchor_times(self) -> Optional[np.ndarray]:
+        """Read-only coarse RT anchor timestamps in seconds, or ``None`` if RT disabled."""
+        return None if self._rt_data is None else self._rt_data.anchor_times
+
     def mic_channel_slice(self, mic_idx: int) -> slice:
         """Return channel slice for input :py:class:`Microphone` ``mic_idx``."""
         idx = _check_index("mic_idx", mic_idx, len(self._mic_channel_counts))
@@ -452,18 +970,32 @@ class DynamicResult:
             return 0
         max_delay = 0.0
         max_filter_tail = 0
+        has_ism_paths = False
         for rx_row in self._ism_pairs:
             for pair in rx_row:
+                if pair.delays_samples.shape[0] > 0:
+                    has_ism_paths = True
                 if pair.max_delay_samples > max_delay:
                     max_delay = pair.max_delay_samples
+                tail = 0
                 if pair.path_filters is not None:
-                    tail = pair.path_filters.shape[1] - pair.filter_trim_offset - 1
-                    if tail > max_filter_tail:
-                        max_filter_tail = tail
-        vdl_margin = self._dynamic_config.vdl_taps // 2 + 2
-        return int(
+                    tail += pair.path_filters.shape[1] - pair.filter_trim_offset - 1
+                if pair.mic_ir_track is not None:
+                    tail += pair.mic_ir_track.h_min_table.shape[1] - 1
+                if pair.src_ir_track is not None:
+                    tail += pair.src_ir_track.h_min_table.shape[1] - 1
+                if tail > max_filter_tail:
+                    max_filter_tail = tail
+        vdl_margin = self._dynamic_config.vdl_taps // 2 + 2 if has_ism_paths else 0
+        n_ism = int(
             max_active_samples + math.ceil(max_delay) + max_filter_tail + vdl_margin
         )
+        n_rt = 0
+        if self._rt_data is not None and self._rt_data.anchor_rirs:
+            max_rt_len = max(r.shape[2] for r in self._rt_data.anchor_rirs)
+            if max_rt_len > 0:
+                n_rt = int(max_active_samples + max_rt_len - 1)
+        return max(n_ism, n_rt)
 
     def convolve(
         self,
@@ -528,85 +1060,183 @@ class DynamicResult:
             rx, tx = pairs[pair_idx]
             pair = self._ism_pairs[rx][tx]
             sig = padded_sigs[tx]
-            if sig is None or pair.delays_samples.shape[0] == 0 or sig.size == 0:
+            if sig is None or sig.size == 0:
                 return
 
             out_buf = premix[tx, rx]
-            if pair.path_filters is None:
-                sig_bank = sig[None, :]
-                libroom.vdl_render(
-                    sig_bank,
-                    pair.filter_indices,
-                    pair.delays_samples,
-                    pair.gains,
-                    self._hop_samples,
-                    out_buf,
-                    vdl_taps,
-                    lut_phases,
-                    inner_threads,
-                )
-            else:
-                n_filt, f_len = pair.path_filters.shape
-                trim = pair.filter_trim_offset
-                # Keep full convolution (including linear-phase pre-ringing before
-                # `trim`) and shift VDL delays by `-trim` so pre-ringing lands at
-                # causal output times `d - trim >= 0`, matching static compute_ism_rir.
-                filt_len = sig.shape[0] + f_len - 1
-                if n_filt <= filter_chunk_size:
-                    sig_bank = np.empty((n_filt, filt_len), dtype=np.float64)
-                    for f_idx in range(n_filt):
-                        sig_bank[f_idx] = fftconvolve(sig, pair.path_filters[f_idx])
-                    eff_del = (
-                        pair.delays_samples
-                        if trim == 0
-                        else np.ascontiguousarray(
-                            pair.delays_samples - float(trim), dtype=np.float64
-                        )
-                    )
-                    libroom.vdl_render(
-                        sig_bank,
-                        pair.filter_indices,
-                        eff_del,
-                        pair.gains,
-                        self._hop_samples,
-                        out_buf,
-                        vdl_taps,
-                        lut_phases,
-                        inner_threads,
-                    )
-                else:
-                    # Process filters in bounded chunks to keep scratch RAM low
-                    # for high-order multiband / air-absorption scenes.
-                    for f0 in range(0, n_filt, filter_chunk_size):
-                        f1 = min(f0 + filter_chunk_size, n_filt)
-                        mask = (pair.filter_indices >= f0) & (pair.filter_indices < f1)
-                        if not np.any(mask):
-                            continue
-                        sub_idx = np.ascontiguousarray(
-                            pair.filter_indices[mask] - f0, dtype=np.int32
-                        )
-                        sub_del = np.ascontiguousarray(
-                            pair.delays_samples[mask] - float(trim), dtype=np.float64
-                        )
-                        sub_gain = np.ascontiguousarray(
-                            pair.gains[mask], dtype=np.float64
-                        )
-                        sig_bank = np.empty((f1 - f0, filt_len), dtype=np.float64)
-                        for local_f, f_idx in enumerate(range(f0, f1)):
-                            sig_bank[local_f] = fftconvolve(
-                                sig, pair.path_filters[f_idx]
-                            )
+            n_paths = pair.delays_samples.shape[0]
+            has_ir_dir = pair.mic_ir_track is not None or pair.src_ir_track is not None
+
+            if n_paths > 0:
+                if not has_ir_dir:
+                    if pair.path_filters is None:
+                        sig_bank = sig[None, :]
                         libroom.vdl_render(
                             sig_bank,
-                            sub_idx,
-                            sub_del,
-                            sub_gain,
+                            pair.filter_indices,
+                            pair.delays_samples,
+                            pair.gains,
                             self._hop_samples,
                             out_buf,
                             vdl_taps,
                             lut_phases,
                             inner_threads,
                         )
+                    else:
+                        n_filt, f_len = pair.path_filters.shape
+                        trim = pair.filter_trim_offset
+                        # Keep full convolution (including linear-phase pre-ringing before
+                        # `trim`) and shift VDL delays by `-trim` so pre-ringing lands at
+                        # causal output times `d - trim >= 0`, matching static compute_ism_rir.
+                        filt_len = sig.shape[0] + f_len - 1
+                        if n_filt <= filter_chunk_size:
+                            sig_bank = np.empty((n_filt, filt_len), dtype=np.float64)
+                            for f_idx in range(n_filt):
+                                sig_bank[f_idx] = fftconvolve(
+                                    sig, pair.path_filters[f_idx]
+                                )
+                            eff_del = (
+                                pair.delays_samples
+                                if trim == 0
+                                else np.ascontiguousarray(
+                                    pair.delays_samples - float(trim), dtype=np.float64
+                                )
+                            )
+                            libroom.vdl_render(
+                                sig_bank,
+                                pair.filter_indices,
+                                eff_del,
+                                pair.gains,
+                                self._hop_samples,
+                                out_buf,
+                                vdl_taps,
+                                lut_phases,
+                                inner_threads,
+                            )
+                        else:
+                            # Process filters in bounded chunks to keep scratch RAM low
+                            # for high-order multiband / air-absorption scenes.
+                            for f0 in range(0, n_filt, filter_chunk_size):
+                                f1 = min(f0 + filter_chunk_size, n_filt)
+                                mask = (pair.filter_indices >= f0) & (
+                                    pair.filter_indices < f1
+                                )
+                                if not np.any(mask):
+                                    continue
+                                sub_idx = np.ascontiguousarray(
+                                    pair.filter_indices[mask] - f0, dtype=np.int32
+                                )
+                                sub_del = np.ascontiguousarray(
+                                    pair.delays_samples[mask] - float(trim),
+                                    dtype=np.float64,
+                                )
+                                sub_gain = np.ascontiguousarray(
+                                    pair.gains[mask], dtype=np.float64
+                                )
+                                sig_bank = np.empty(
+                                    (f1 - f0, filt_len), dtype=np.float64
+                                )
+                                for local_f, f_idx in enumerate(range(f0, f1)):
+                                    sig_bank[local_f] = fftconvolve(
+                                        sig, pair.path_filters[f_idx]
+                                    )
+                                libroom.vdl_render(
+                                    sig_bank,
+                                    sub_idx,
+                                    sub_del,
+                                    sub_gain,
+                                    self._hop_samples,
+                                    out_buf,
+                                    vdl_taps,
+                                    lut_phases,
+                                    inner_threads,
+                                )
+                else:
+                    # Multi-tap MeasuredDirectivity path: per-path ITD-aligned VDL
+                    # followed by phase-aligned min-phase overlap-add filtering.
+                    x_p = np.empty(n_out, dtype=np.float64)
+                    zero_idx = np.zeros(1, dtype=np.int32)
+                    if pair.path_filters is None:
+                        sig_row = sig[None, :]
+                        for p in range(n_paths):
+                            if not np.any(pair.gains[p] != 0.0):
+                                continue
+                            x_p.fill(0.0)
+                            libroom.vdl_render(
+                                sig_row,
+                                zero_idx,
+                                pair.delays_samples[p : p + 1],
+                                pair.gains[p : p + 1],
+                                self._hop_samples,
+                                x_p,
+                                vdl_taps,
+                                lut_phases,
+                                inner_threads,
+                            )
+                            if np.any(x_p != 0.0):
+                                _apply_time_varying_minphase_ir(
+                                    x_p,
+                                    p,
+                                    pair.mic_ir_track,
+                                    pair.src_ir_track,
+                                    self._hop_samples,
+                                    out_buf,
+                                )
+                    else:
+                        n_filt, f_len = pair.path_filters.shape
+                        trim = float(pair.filter_trim_offset)
+                        for f0 in range(0, n_filt, filter_chunk_size):
+                            f1 = min(f0 + filter_chunk_size, n_filt)
+                            p_indices = np.flatnonzero(
+                                (pair.filter_indices >= f0) & (pair.filter_indices < f1)
+                            )
+                            if p_indices.size == 0:
+                                continue
+                            filt_cache: Dict[int, np.ndarray] = {}
+                            for p_int in p_indices:
+                                p = int(p_int)
+                                if not np.any(pair.gains[p] != 0.0):
+                                    continue
+                                f_idx = int(pair.filter_indices[p])
+                                sig_f = filt_cache.get(f_idx)
+                                if sig_f is None:
+                                    sig_f = fftconvolve(sig, pair.path_filters[f_idx])[
+                                        None, :
+                                    ]
+                                    filt_cache[f_idx] = sig_f
+                                x_p.fill(0.0)
+                                p_del = (
+                                    pair.delays_samples[p : p + 1]
+                                    if trim == 0.0
+                                    else np.ascontiguousarray(
+                                        pair.delays_samples[p : p + 1] - trim,
+                                        dtype=np.float64,
+                                    )
+                                )
+                                libroom.vdl_render(
+                                    sig_f,
+                                    zero_idx,
+                                    p_del,
+                                    pair.gains[p : p + 1],
+                                    self._hop_samples,
+                                    x_p,
+                                    vdl_taps,
+                                    lut_phases,
+                                    inner_threads,
+                                )
+                                if np.any(x_p != 0.0):
+                                    _apply_time_varying_minphase_ir(
+                                        x_p,
+                                        p,
+                                        pair.mic_ir_track,
+                                        pair.src_ir_track,
+                                        self._hop_samples,
+                                        out_buf,
+                                    )
+
+            # Add equal-power crossfaded coarse-anchor late diffuse RT tail.
+            if self._rt_data is not None:
+                _render_rt_anchors(sig, rx, tx, self._rt_data, float(self._fs), out_buf)
 
             if self._hpf_sos is not None and out_buf.size > 0 and np.any(out_buf != 0):
                 default_padlen = 3 * (2 * self._hpf_sos.shape[0] + 1)
@@ -1154,7 +1784,7 @@ def build_dynamic_ism_scene(
     octave_bands,
     air_abs_coeffs: Optional[np.ndarray],
     min_phase: bool,
-    max_order: int,
+    max_order: Optional[int],
     is_hybrid: bool,
     hpf_sos: Optional[np.ndarray],
     sources: Tuple[Source, ...],
@@ -1162,36 +1792,45 @@ def build_dynamic_ism_scene(
     duration: float,
     dynamic_config: DynamicConfig,
     num_threads: int,
+    rt_anchor_synth_fn=None,
 ) -> DynamicResult:
-    """Precompute dynamic ISM path tracks for all ``(rx_ch, tx_ch)`` channel pairs."""
-    # Validate PR 3A scope boundaries cleanly (allow 1-tap scalar IR directivities
-    # such as RealSphericalHarmonicsDirectivity; defer multi-tap IR / HRTFs to PR 3B).
-    for s_idx, s in enumerate(sources):
-        for ch_idx, d in enumerate(s.directivities):
-            if d is not None and d.is_impulse_response and d.filter_len_ir > 1:
-                raise NotImplementedError(
-                    f"Source {s_idx} channel {ch_idx} uses an impulse-response "
-                    "directivity (e.g. MeasuredDirectivity), which will be "
-                    "supported for dynamic rendering in PR 3B."
-                )
-    for m_idx, m in enumerate(mics):
-        for ch_idx, d in enumerate(m.directivities):
-            if d is not None and d.is_impulse_response and d.filter_len_ir > 1:
-                raise NotImplementedError(
-                    f"Microphone {m_idx} channel {ch_idx} uses an impulse-response "
-                    "directivity (e.g. MeasuredDirectivity), which will be "
-                    "supported for dynamic rendering in PR 3B."
-                )
+    """
+    Precompute dynamic ISM path tracks (including spherical min-phase + ITD
+    ``MeasuredDirectivity`` tracks) and optional coarse-anchor RT RIRs for all
+    ``(rx_ch, tx_ch)`` channel pairs.
+    """
+    # Validate multi-tap IR directivities: MeasuredDirectivity is supported
+    # natively (with matching fs); custom non-MeasuredDirectivity multi-tap IRs
+    # without spherical min-phase decomposition raise a clear NotImplementedError.
+    for label, objs in (("Source", sources), ("Microphone", mics)):
+        for o_idx, obj in enumerate(objs):
+            for ch_idx, d in enumerate(obj.directivities):
+                if _is_multi_tap_ir(d):
+                    if not isinstance(d, MeasuredDirectivity):
+                        raise NotImplementedError(
+                            f"{label} {o_idx} channel {ch_idx} uses custom multi-tap "
+                            f"IR directivity {type(d).__name__}; only "
+                            "MeasuredDirectivity is supported for multi-tap dynamic "
+                            "directivities."
+                        )
+                    if not math.isclose(float(d.fs), float(fs), rel_tol=1e-6):
+                        raise ValueError(
+                            f"{label} {o_idx} channel {ch_idx} MeasuredDirectivity "
+                            f"sampling rate ({d.fs} Hz) does not match Simulator fs "
+                            f"({fs} Hz)."
+                        )
 
     is_anechoic = isinstance(geometry, AnechoicGeometry)
     is_shoebox = isinstance(geometry, ShoeBoxGeometry)
     has_moving_srcs = any(s.is_moving for s in sources)
+    ism_enabled = max_order is not None
 
     # Estimate maximum propagation delay at ring-out when any source is moving
     # so retarded emission t_e smoothly advances through [duration - tau, duration]
     # instead of freezing Doppler shift / visibility prematurely at t = duration.
     extra_tail_sec = 0.0
-    if has_moving_srcs:
+    if has_moving_srcs and ism_enabled:
+        assert max_order is not None
         if is_anechoic:
             t_probe = np.linspace(0.0, duration, 33)
             max_d = 0.0
@@ -1310,327 +1949,393 @@ def build_dynamic_ism_scene(
                 inside[n_unique_active:] = inside[n_unique_active - 1]
             mic_inside_by_obj.append(inside)
 
-    # Precompute geometry-wide wall arrays once
-    if is_anechoic:
-        sb_H = np.eye(3, dtype=np.float64)[None, :, :]
-        sb_b = np.zeros((1, 3), dtype=np.float64)
-        sb_att = np.ones((1, 1), dtype=np.float64)
-        sb_signs = np.full((1, 3), -1.0, dtype=np.float64)
-    elif is_shoebox:
-        assert cpp_geometry is not None
-        cpp_walls = cpp_geometry.walls
-        wall_trans = np.column_stack(
+    # Precompute geometry-wide wall arrays once (only when ISM is enabled)
+    if not ism_enabled:
+        ism_pairs: List[List[_DynamicISMPair]] = [
             [
-                np.sqrt(
-                    np.maximum(0.0, 1.0 - np.asarray(w.absorption, dtype=np.float64))
+                _DynamicISMPair(
+                    delays_samples=np.zeros((0, n_frames), dtype=np.float64),
+                    gains=np.zeros((0, n_frames), dtype=np.float64),
+                    filter_indices=np.zeros(0, dtype=np.int32),
+                    path_filters=None,
+                    filter_trim_offset=0,
+                    max_delay_samples=0.0,
                 )
-                for w in cpp_walls
+                for _ in range(n_tx)
             ]
-        )
-        wall_scat = np.column_stack(
-            [np.asarray(w.scatter, dtype=np.float64) for w in cpp_walls]
-        )
-        sb_H, sb_b, sb_att, sb_signs = _shoebox_lattice_paths(
-            np.asarray(cpp_geometry.shoebox_size, dtype=np.float64),
-            wall_trans,
-            wall_scat,
-            max_order,
-            is_hybrid,
-        )
+            for _ in range(n_rx)
+        ]
     else:
-        assert cpp_geometry is not None
-        cpp_walls = cpp_geometry.walls
-        wall_origins = np.stack(
-            [np.asarray(w.origin, dtype=np.float64) for w in cpp_walls], axis=0
-        )
-        wall_normals = np.stack(
-            [np.asarray(w.normal, dtype=np.float64) for w in cpp_walls], axis=0
-        )
-        wall_eff_trans = np.stack(
-            [
-                np.sqrt(
-                    np.maximum(0.0, 1.0 - np.asarray(w.absorption, dtype=np.float64))
-                )
-                * (
+        assert max_order is not None
+        if is_anechoic:
+            sb_H = np.eye(3, dtype=np.float64)[None, :, :]
+            sb_b = np.zeros((1, 3), dtype=np.float64)
+            sb_att = np.ones((1, 1), dtype=np.float64)
+            sb_signs = np.full((1, 3), -1.0, dtype=np.float64)
+        elif is_shoebox:
+            assert cpp_geometry is not None
+            cpp_walls = cpp_geometry.walls
+            wall_trans = np.column_stack(
+                [
                     np.sqrt(
-                        np.maximum(0.0, 1.0 - np.asarray(w.scatter, dtype=np.float64))
+                        np.maximum(
+                            0.0, 1.0 - np.asarray(w.absorption, dtype=np.float64)
+                        )
                     )
-                    if is_hybrid
-                    else 1.0
-                )
-                for w in cpp_walls
-            ],
-            axis=0,
+                    for w in cpp_walls
+                ]
+            )
+            wall_scat = np.column_stack(
+                [np.asarray(w.scatter, dtype=np.float64) for w in cpp_walls]
+            )
+            sb_H, sb_b, sb_att, sb_signs = _shoebox_lattice_paths(
+                np.asarray(cpp_geometry.shoebox_size, dtype=np.float64),
+                wall_trans,
+                wall_scat,
+                max_order,
+                is_hybrid,
+            )
+        else:
+            assert cpp_geometry is not None
+            cpp_walls = cpp_geometry.walls
+            wall_origins = np.stack(
+                [np.asarray(w.origin, dtype=np.float64) for w in cpp_walls], axis=0
+            )
+            wall_normals = np.stack(
+                [np.asarray(w.normal, dtype=np.float64) for w in cpp_walls], axis=0
+            )
+            wall_eff_trans = np.stack(
+                [
+                    np.sqrt(
+                        np.maximum(
+                            0.0, 1.0 - np.asarray(w.absorption, dtype=np.float64)
+                        )
+                    )
+                    * (
+                        np.sqrt(
+                            np.maximum(
+                                0.0, 1.0 - np.asarray(w.scatter, dtype=np.float64)
+                            )
+                        )
+                        if is_hybrid
+                        else 1.0
+                    )
+                    for w in cpp_walls
+                ],
+                axis=0,
+            )
+
+        fade_frames = (
+            int(round(dynamic_config.visibility_fade_time * dynamic_config.update_rate))
+            if dynamic_config.visibility_fade_time > 0.0
+            else 0
         )
 
-    fade_frames = (
-        int(round(dynamic_config.visibility_fade_time * dynamic_config.update_rate))
-        if dynamic_config.visibility_fade_time > 0.0
-        else 0
-    )
+        # Deduplicate geometric path computation per (mic_obj, src_obj) so multi-channel
+        # co-located transducers (e.g. binaural HRTFs / coincident stereo / FOA) share
+        # geometry, retarded-time solving, and BVH visibility queries!
+        geom_cache: Dict[
+            Tuple[int, int],
+            Tuple[
+                np.ndarray,  # delays_samples (n_paths, n_frames)
+                np.ndarray,  # base_gains (n_paths, n_frames)
+                np.ndarray,  # mic_arrive_dirs (n_paths, n_frames, 3)
+                np.ndarray,  # src_depart_dirs (n_paths, n_frames, 3)
+                Optional[np.ndarray],  # src_rot_emit
+                np.ndarray,  # filter_indices (n_paths,)
+                Optional[np.ndarray],  # path_filters
+                int,  # trim_offset
+                float,  # max_delay_samples
+            ],
+        ] = {}
 
-    # Deduplicate geometric path computation per (mic_obj, src_obj) so multi-channel
-    # co-located transducers (e.g. coincident stereo / FOA) share geometry & BVH queries!
-    geom_cache: Dict[
-        Tuple[int, int],
-        Tuple[
-            np.ndarray,  # delays_samples (n_paths, n_frames)
-            np.ndarray,  # base_gains (n_paths, n_frames) = scalar_att / dist * vis_smooth
-            np.ndarray,  # mic_arrive_dirs (n_paths, n_frames, 3)
-            np.ndarray,  # src_depart_dirs (n_paths, n_frames, 3)
-            Optional[
-                np.ndarray
-            ],  # src_rot_emit (n_paths, n_frames, 3, 3) or (n_frames, 3, 3) or None
-            np.ndarray,  # filter_indices (n_paths,)
-            Optional[np.ndarray],  # path_filters
-            int,  # trim_offset
-            float,  # max_delay_samples
-        ],
-    ] = {}
-
-    for m_idx, mic in enumerate(mics):
-        mic_pos = mic_pos_by_obj[m_idx]
-        mic_inside = mic_inside_by_obj[m_idx]
-        for s_idx, src in enumerate(sources):
-            src_needs_rot = any(d is not None for d in src.directivities)
-            if is_anechoic or is_shoebox:
-                if mic_inside is not None and not np.any(mic_inside):
-                    geom_cache[(m_idx, s_idx)] = (
-                        np.zeros((0, n_frames), dtype=np.float64),
-                        np.zeros((0, n_frames), dtype=np.float64),
-                        np.zeros((0, n_frames, 3), dtype=np.float64),
-                        np.zeros((0, n_frames, 3), dtype=np.float64),
-                        None,
-                        np.zeros(0, dtype=np.int32),
-                        None,
-                        0,
-                        0.0,
+        for m_idx, mic in enumerate(mics):
+            mic_pos = mic_pos_by_obj[m_idx]
+            mic_inside = mic_inside_by_obj[m_idx]
+            for s_idx, src in enumerate(sources):
+                src_needs_rot = any(d is not None for d in src.directivities)
+                if is_anechoic or is_shoebox:
+                    if mic_inside is not None and not np.any(mic_inside):
+                        geom_cache[(m_idx, s_idx)] = (
+                            np.zeros((0, n_frames), dtype=np.float64),
+                            np.zeros((0, n_frames), dtype=np.float64),
+                            np.zeros((0, n_frames, 3), dtype=np.float64),
+                            np.zeros((0, n_frames, 3), dtype=np.float64),
+                            None,
+                            np.zeros(0, dtype=np.int32),
+                            None,
+                            0,
+                            0.0,
+                        )
+                        continue
+                    H, b, band_att, signs = sb_H, sb_b, sb_att, sb_signs
+                    t_emit, s_pos, img_pos, dist = _solve_retarded_positions(
+                        src,
+                        mic_pos,
+                        t_ctrl,
+                        H,
+                        b,
+                        c,
+                        dynamic_config.retarded_time_iters,
+                        max_time=duration,
                     )
-                    continue
-                H, b, band_att, signs = sb_H, sb_b, sb_att, sb_signs
-                t_emit, s_pos, img_pos, dist = _solve_retarded_positions(
-                    src,
-                    mic_pos,
-                    t_ctrl,
-                    H,
-                    b,
-                    c,
-                    dynamic_config.retarded_time_iters,
-                    max_time=duration,
-                )
-                safe_d = np.maximum(dist, 1e-6)
-                mic_vec = img_pos - mic_pos[None, :, :]
-                mic_dirs = mic_vec / safe_d[:, :, None]
-                src_dirs = (mic_vec * signs[:, None, :]) / safe_d[:, :, None]
-                if mic_inside is None or np.all(mic_inside):
-                    vis_raw: Optional[np.ndarray] = None
-                    vis_smooth = np.ones_like(dist, dtype=np.float64)
+                    safe_d = np.maximum(dist, 1e-6)
+                    mic_vec = img_pos - mic_pos[None, :, :]
+                    mic_dirs = mic_vec / safe_d[:, :, None]
+                    src_dirs = (mic_vec * signs[:, None, :]) / safe_d[:, :, None]
+                    if mic_inside is None or np.all(mic_inside):
+                        vis_raw: Optional[np.ndarray] = None
+                        vis_smooth = np.ones_like(dist, dtype=np.float64)
+                    else:
+                        vis_raw = np.broadcast_to(mic_inside[None, :], dist.shape)
+                        vis_smooth = _raised_cosine_smooth(vis_raw, fade_frames)
                 else:
-                    vis_raw = np.broadcast_to(mic_inside[None, :], dist.shape)
+                    assert cpp_geometry is not None
+                    seqs = _discover_general_wall_sequences(
+                        cpp_geometry,
+                        src,
+                        mic,
+                        t_ctrl,
+                        duration,
+                        c,
+                        max_order,
+                        is_hybrid,
+                        num_threads,
+                    )
+                    H_l, b_l, att_l = [], [], []
+                    seq_flat: List[int] = []
+                    seq_off: List[int] = [0]
+                    for seq in seqs:
+                        Hs, bs, atts = _wall_sequence_affine_and_att(
+                            wall_origins, wall_normals, wall_eff_trans, seq
+                        )
+                        H_l.append(Hs)
+                        b_l.append(bs)
+                        att_l.append(atts)
+                        seq_flat.extend(seq)
+                        seq_off.append(len(seq_flat))
+
+                    H = np.stack(H_l, axis=0)
+                    b = np.stack(b_l, axis=0)
+                    band_att = np.stack(att_l, axis=0)
+                    t_emit, s_pos, img_pos, dist = _solve_retarded_positions(
+                        src,
+                        mic_pos,
+                        t_ctrl,
+                        H,
+                        b,
+                        c,
+                        dynamic_config.retarded_time_iters,
+                        max_time=duration,
+                    )
+                    n_p = H.shape[0]
+                    if src.is_moving:
+                        src_pos_f32 = np.ascontiguousarray(
+                            s_pos.reshape(n_p * n_frames, 3), dtype=np.float32
+                        )
+                    else:
+                        src_pos_f32 = np.ascontiguousarray(
+                            np.broadcast_to(
+                                np.asarray(src.position, dtype=np.float32)[None, :],
+                                (n_frames, 3),
+                            ),
+                            dtype=np.float32,
+                        )
+                    mic_pos_f32 = np.ascontiguousarray(mic_pos, dtype=np.float32)
+                    vis_res = cpp_geometry.check_path_visibility(
+                        src_pos_f32,
+                        mic_pos_f32,
+                        np.asarray(seq_flat, dtype=np.int32),
+                        np.asarray(seq_off, dtype=np.int32),
+                        num_threads,
+                    )
+                    vis_raw = np.asarray(vis_res.visible, dtype=bool)
+                    if mic_inside is not None:
+                        vis_raw = vis_raw & mic_inside[None, :]
+                    active_mask = np.any(vis_raw, axis=1)
+                    if not np.any(active_mask):
+                        geom_cache[(m_idx, s_idx)] = (
+                            np.zeros((0, n_frames), dtype=np.float64),
+                            np.zeros((0, n_frames), dtype=np.float64),
+                            np.zeros((0, n_frames, 3), dtype=np.float64),
+                            np.zeros((0, n_frames, 3), dtype=np.float64),
+                            None,
+                            np.zeros(0, dtype=np.int32),
+                            None,
+                            0,
+                            0.0,
+                        )
+                        continue
+
+                    vis_raw = vis_raw[active_mask]
+                    dist = dist[active_mask]
+                    t_emit = t_emit[active_mask]
+                    band_att = band_att[active_mask]
+                    mic_dirs = np.asarray(
+                        vis_res.mic_arrive_dirs, dtype=np.float64
+                    ).reshape(n_p, n_frames, 3)[active_mask]
+                    src_dirs = np.asarray(
+                        vis_res.src_depart_dirs, dtype=np.float64
+                    ).reshape(n_p, n_frames, 3)[active_mask]
                     vis_smooth = _raised_cosine_smooth(vis_raw, fade_frames)
-            else:
-                assert cpp_geometry is not None
-                seqs = _discover_general_wall_sequences(
-                    cpp_geometry,
-                    src,
-                    mic,
-                    t_ctrl,
-                    duration,
-                    c,
-                    max_order,
-                    is_hybrid,
-                    num_threads,
-                )
-                H_l, b_l, att_l = [], [], []
-                seq_flat: List[int] = []
-                seq_off: List[int] = [0]
-                for seq in seqs:
-                    Hs, bs, atts = _wall_sequence_affine_and_att(
-                        wall_origins, wall_normals, wall_eff_trans, seq
-                    )
-                    H_l.append(Hs)
-                    b_l.append(bs)
-                    att_l.append(atts)
-                    seq_flat.extend(seq)
-                    seq_off.append(len(seq_flat))
 
-                H = np.stack(H_l, axis=0)
-                b = np.stack(b_l, axis=0)
-                band_att = np.stack(att_l, axis=0)
-                t_emit, s_pos, img_pos, dist = _solve_retarded_positions(
-                    src,
-                    mic_pos,
-                    t_ctrl,
-                    H,
-                    b,
-                    c,
-                    dynamic_config.retarded_time_iters,
-                    max_time=duration,
+                # Mean visible distance per path over active frames [0, duration]
+                # (excluding endpoint-clamped ring-out tail) for air absorption filter.
+                vis_w = np.maximum(vis_smooth[:, active_frame_mask], 0.0)
+                dist_act = dist[:, active_frame_mask]
+                w_sum = np.sum(vis_w, axis=1)
+                dist_ref = np.where(
+                    w_sum > 1e-12,
+                    np.sum(dist_act * vis_w, axis=1)
+                    / np.where(w_sum > 1e-12, w_sum, 1.0),
+                    np.mean(dist_act, axis=1),
                 )
-                n_p = H.shape[0]
-                if src.is_moving:
-                    src_pos_f32 = np.ascontiguousarray(
-                        s_pos.reshape(n_p * n_frames, 3), dtype=np.float32
+                scalar_att, filt_idx, path_filters, trim_offset = _build_path_filters(
+                    band_att,
+                    dist_ref,
+                    n_bands if not is_anechoic else 1,
+                    air_abs_coeffs,
+                    octave_bands,
+                    min_phase,
+                )
+
+                delays_samples = np.ascontiguousarray(
+                    (dist / c) * float(fs), dtype=np.float64
+                )
+                # On occluded fade-in/fade-out frames (~vis_raw), floor the distance
+                # used for 1/d geometric spreading by each path's minimum physically
+                # visible distance so invalid mirror images crossing near the mic
+                # cannot cause unphysical 1/d gain explosions.
+                if vis_raw is not None:
+                    d_min_vis = np.min(np.where(vis_raw, dist, np.inf), axis=1)
+                    d_min_vis = np.where(np.isfinite(d_min_vis), d_min_vis, 1e-6)
+                    d_gain = np.where(
+                        vis_raw, dist, np.maximum(dist, d_min_vis[:, None])
                     )
                 else:
-                    src_pos_f32 = np.ascontiguousarray(
-                        np.broadcast_to(
-                            np.asarray(src.position, dtype=np.float32)[None, :],
-                            (n_frames, 3),
-                        ),
-                        dtype=np.float32,
-                    )
-                mic_pos_f32 = np.ascontiguousarray(mic_pos, dtype=np.float32)
-                vis_res = cpp_geometry.check_path_visibility(
-                    src_pos_f32,
-                    mic_pos_f32,
-                    np.asarray(seq_flat, dtype=np.int32),
-                    np.asarray(seq_off, dtype=np.int32),
-                    num_threads,
+                    d_gain = dist
+                inv_dist = np.where(d_gain > 1e-6, 1.0 / np.maximum(d_gain, 1e-6), 0.0)
+                base_gains = np.ascontiguousarray(
+                    scalar_att[:, None] * inv_dist * vis_smooth, dtype=np.float64
                 )
-                vis_raw = np.asarray(vis_res.visible, dtype=bool)
-                if mic_inside is not None:
-                    vis_raw = vis_raw & mic_inside[None, :]
-                active_mask = np.any(vis_raw, axis=1)
-                if not np.any(active_mask):
-                    geom_cache[(m_idx, s_idx)] = (
-                        np.zeros((0, n_frames), dtype=np.float64),
-                        np.zeros((0, n_frames), dtype=np.float64),
-                        np.zeros((0, n_frames, 3), dtype=np.float64),
-                        np.zeros((0, n_frames, 3), dtype=np.float64),
-                        None,
-                        np.zeros(0, dtype=np.int32),
-                        None,
-                        0,
-                        0.0,
+
+                # Source body rotation at retarded emission time t_emit (only when directional)
+                if not src_needs_rot:
+                    src_rot = None
+                elif (
+                    src.is_moving
+                    and isinstance(src.position, Trajectory)
+                    and src.position.has_orientation
+                ):
+                    t_hi = max(src.position.t_start, min(src.position.t_end, duration))
+                    t_q = np.clip(t_emit, src.position.t_start, t_hi)
+                    src_rot = src.position.rotation_at(t_q)  # (n_paths, n_frames, 3, 3)
+                else:
+                    src_rot = _eval_rot_clamped(src, t_active, max_time=duration)
+
+                max_delay = (
+                    float(np.max(delays_samples)) if delays_samples.size > 0 else 0.0
+                )
+                geom_cache[(m_idx, s_idx)] = (
+                    delays_samples,
+                    base_gains,
+                    mic_dirs,
+                    src_dirs,
+                    src_rot,
+                    filt_idx,
+                    path_filters,
+                    trim_offset,
+                    max_delay,
+                )
+
+        # Assemble per-channel (rx, tx) DynamicISMPair objects applying channel directivities
+        ism_pairs = [[None] * n_tx for _ in range(n_rx)]
+        for rx in range(n_rx):
+            m_idx = rx_parent[rx]
+            mic_dir = rx_dirs[rx]
+            mic_rot = mic_rot_by_obj[m_idx]
+            for tx in range(n_tx):
+                s_idx = tx_parent[tx]
+                src_dir = tx_dirs[tx]
+                (
+                    delays_samples,
+                    base_gains,
+                    mic_dirs,
+                    src_dirs,
+                    src_rot,
+                    filt_idx,
+                    path_filters,
+                    trim_offset,
+                    max_delay,
+                ) = geom_cache[(m_idx, s_idx)]
+
+                if delays_samples.shape[0] == 0:
+                    ism_pairs[rx][tx] = _DynamicISMPair(
+                        delays_samples=delays_samples,
+                        gains=base_gains,
+                        filter_indices=filt_idx,
+                        path_filters=path_filters,
+                        filter_trim_offset=trim_offset,
+                        max_delay_samples=0.0,
                     )
                     continue
 
-                vis_raw = vis_raw[active_mask]
-                dist = dist[active_mask]
-                t_emit = t_emit[active_mask]
-                band_att = band_att[active_mask]
-                mic_dirs = np.asarray(
-                    vis_res.mic_arrive_dirs, dtype=np.float64
-                ).reshape(n_p, n_frames, 3)[active_mask]
-                src_dirs = np.asarray(
-                    vis_res.src_depart_dirs, dtype=np.float64
-                ).reshape(n_p, n_frames, 3)[active_mask]
-                vis_smooth = _raised_cosine_smooth(vis_raw, fade_frames)
+                gains = base_gains.copy()
+                pair_delays = delays_samples
+                mic_ir_track: Optional[_DynamicIRTrack] = None
+                src_ir_track: Optional[_DynamicIRTrack] = None
 
-            # Mean visible distance per path over active frames [0, duration]
-            # (excluding endpoint-clamped ring-out tail) for air absorption filter.
-            vis_w = np.maximum(vis_smooth[:, active_frame_mask], 0.0)
-            dist_act = dist[:, active_frame_mask]
-            w_sum = np.sum(vis_w, axis=1)
-            dist_ref = np.where(
-                w_sum > 1e-12,
-                np.sum(dist_act * vis_w, axis=1) / np.where(w_sum > 1e-12, w_sum, 1.0),
-                np.mean(dist_act, axis=1),
-            )
-            scalar_att, filt_idx, path_filters, trim_offset = _build_path_filters(
-                band_att,
-                dist_ref,
-                n_bands if not is_anechoic else 1,
-                air_abs_coeffs,
-                octave_bands,
-                min_phase,
-            )
+                if mic_dir is not None:
+                    if _is_multi_tap_ir(mic_dir):
+                        assert isinstance(mic_dir, MeasuredDirectivity)
+                        mic_ir_track, mic_onset = _eval_measured_ir_track(
+                            mic_dir, mic_dirs, mic_rot
+                        )
+                        pair_delays = np.ascontiguousarray(
+                            pair_delays + mic_onset, dtype=np.float64
+                        )
+                    else:
+                        gains *= _eval_directivity_gains(mic_dir, mic_dirs, mic_rot)
 
-            delays_samples = np.ascontiguousarray(
-                (dist / c) * float(fs), dtype=np.float64
-            )
-            # On occluded fade-in/fade-out frames (~vis_raw), floor the distance
-            # used for 1/d geometric spreading by each path's minimum physically
-            # visible distance so invalid mirror images crossing near the mic
-            # cannot cause unphysical 1/d gain explosions.
-            if vis_raw is not None:
-                d_min_vis = np.min(np.where(vis_raw, dist, np.inf), axis=1)
-                d_min_vis = np.where(np.isfinite(d_min_vis), d_min_vis, 1e-6)
-                d_gain = np.where(vis_raw, dist, np.maximum(dist, d_min_vis[:, None]))
-            else:
-                d_gain = dist
-            inv_dist = np.where(d_gain > 1e-6, 1.0 / np.maximum(d_gain, 1e-6), 0.0)
-            base_gains = np.ascontiguousarray(
-                scalar_att[:, None] * inv_dist * vis_smooth, dtype=np.float64
-            )
+                if src_dir is not None:
+                    assert src_rot is not None
+                    if _is_multi_tap_ir(src_dir):
+                        assert isinstance(src_dir, MeasuredDirectivity)
+                        src_ir_track, src_onset = _eval_measured_ir_track(
+                            src_dir, src_dirs, src_rot
+                        )
+                        pair_delays = np.ascontiguousarray(
+                            pair_delays + src_onset, dtype=np.float64
+                        )
+                    else:
+                        gains *= _eval_directivity_gains(src_dir, src_dirs, src_rot)
 
-            # Source body rotation at retarded emission time t_emit (only when directional)
-            if not src_needs_rot:
-                src_rot = None
-            elif (
-                src.is_moving
-                and isinstance(src.position, Trajectory)
-                and src.position.has_orientation
-            ):
-                t_hi = max(src.position.t_start, min(src.position.t_end, duration))
-                t_q = np.clip(t_emit, src.position.t_start, t_hi)
-                src_rot = src.position.rotation_at(t_q)  # (n_paths, n_frames, 3, 3)
-            else:
-                src_rot = _eval_rot_clamped(src, t_active, max_time=duration)
-
-            max_delay = (
-                float(np.max(delays_samples)) if delays_samples.size > 0 else 0.0
-            )
-            geom_cache[(m_idx, s_idx)] = (
-                delays_samples,
-                base_gains,
-                mic_dirs,
-                src_dirs,
-                src_rot,
-                filt_idx,
-                path_filters,
-                trim_offset,
-                max_delay,
-            )
-
-    # Assemble per-channel (rx, tx) DynamicISMPair objects applying channel directivities
-    ism_pairs: List[List[_DynamicISMPair]] = [[None] * n_tx for _ in range(n_rx)]
-    for rx in range(n_rx):
-        m_idx = rx_parent[rx]
-        mic_dir = rx_dirs[rx]
-        mic_rot = mic_rot_by_obj[m_idx]
-        for tx in range(n_tx):
-            s_idx = tx_parent[tx]
-            src_dir = tx_dirs[tx]
-            (
-                delays_samples,
-                base_gains,
-                mic_dirs,
-                src_dirs,
-                src_rot,
-                filt_idx,
-                path_filters,
-                trim_offset,
-                max_delay,
-            ) = geom_cache[(m_idx, s_idx)]
-
-            if delays_samples.shape[0] == 0:
+                pair_max_delay = (
+                    float(np.max(pair_delays)) if pair_delays.size > 0 else max_delay
+                )
                 ism_pairs[rx][tx] = _DynamicISMPair(
-                    delays_samples=delays_samples,
-                    gains=base_gains,
+                    delays_samples=pair_delays,
+                    gains=np.ascontiguousarray(gains, dtype=np.float64),
                     filter_indices=filt_idx,
                     path_filters=path_filters,
                     filter_trim_offset=trim_offset,
-                    max_delay_samples=0.0,
+                    max_delay_samples=pair_max_delay,
+                    mic_ir_track=mic_ir_track,
+                    src_ir_track=src_ir_track,
                 )
-                continue
 
-            gains = base_gains.copy()
-            if mic_dir is not None:
-                gains *= _eval_directivity_gains(mic_dir, mic_dirs, mic_rot)
-            if src_dir is not None:
-                assert src_rot is not None
-                gains *= _eval_directivity_gains(src_dir, src_dirs, src_rot)
-
-            ism_pairs[rx][tx] = _DynamicISMPair(
-                delays_samples=delays_samples,
-                gains=np.ascontiguousarray(gains, dtype=np.float64),
-                filter_indices=filt_idx,
-                path_filters=path_filters,
-                filter_trim_offset=trim_offset,
-                max_delay_samples=max_delay,
-            )
+    rt_data: Optional[_DynamicRTData] = None
+    if rt_anchor_synth_fn is not None:
+        anchor_times = select_rt_anchor_times(
+            sources,
+            mics,
+            t_check,
+            duration,
+            dynamic_config.rt_max_dist,
+            dynamic_config.rt_max_angle,
+        )
+        anchor_rirs = rt_anchor_synth_fn(anchor_times)
+        rt_data = _DynamicRTData(anchor_times=anchor_times, anchor_rirs=anchor_rirs)
 
     has_moving_mics = any(m.is_moving for m in mics)
     static_mic_positions = None
@@ -1659,4 +2364,5 @@ def build_dynamic_ism_scene(
         has_directional_mics=has_dir_mics,
         has_moving_mics=has_moving_mics,
         num_threads=num_threads,
+        rt_data=rt_data,
     )

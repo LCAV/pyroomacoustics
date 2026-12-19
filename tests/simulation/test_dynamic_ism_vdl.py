@@ -603,21 +603,13 @@ def test_rotating_directivity_rigid_array_noise_and_pickle():
     np.testing.assert_array_equal(dyn_p.render(sig), res.clean_mix)
 
 
-def test_pr3a_explicit_not_implemented_guards():
-    """PR 3A cleanly raises NotImplementedError for dynamic RT and MeasuredDirectivity."""
+def test_custom_non_measured_ir_guard():
+    """Custom non-MeasuredDirectivity multi-tap IR directivities raise NotImplementedError."""
     geo = ShoeBoxGeometry([5.0, 4.0, 3.0], materials=pra.Material(0.2))
-    sim_rt = Simulator(
-        geo,
-        fs=16000,
-        ism=ISMConfig(max_order=2),
-        rt=RayTracingConfig(n_rays=200),
-    )
-    assert isinstance(sim_rt.dynamic, DynamicConfig)
+    sim_ism = Simulator(geo, fs=16000, ism=ISMConfig(max_order=1), rt=None)
+    assert isinstance(sim_ism.dynamic, DynamicConfig)
     tr = Trajectory.linear([1.0, 1.0, 1.5], [2.0, 1.0, 1.5], duration=0.2)
-    with pytest.raises(NotImplementedError, match="PR 3B"):
-        sim_rt.compute_dynamic(Source(tr), Microphone([3.5, 2.5, 1.5]))
 
-    # Multi-tap impulse-response directivity guard (PR 3B)
     class _DummyIRDirectivity(pra.Directivity):
         is_impulse_response = True
         filter_len_ir = 64
@@ -631,13 +623,12 @@ def test_pr3a_explicit_not_implemented_guards():
         def sample_rays(self, n_rays, rng=None):
             return np.zeros((n_rays, 3)), np.ones(n_rays)
 
-    sim_ism = Simulator(geo, fs=16000, ism=ISMConfig(max_order=1), rt=None)
-    with pytest.raises(NotImplementedError, match="PR 3B"):
+    with pytest.raises(NotImplementedError, match="MeasuredDirectivity"):
         sim_ism.compute_dynamic(
             Source(tr, directivity=_DummyIRDirectivity()),
             Microphone([3.5, 2.5, 1.5]),
         )
-    with pytest.raises(NotImplementedError, match="PR 3B"):
+    with pytest.raises(NotImplementedError, match="MeasuredDirectivity"):
         sim_ism.compute_dynamic(
             Source(tr),
             Microphone([3.5, 2.5, 1.5], directivity=_DummyIRDirectivity()),

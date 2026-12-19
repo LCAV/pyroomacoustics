@@ -70,12 +70,14 @@ the directivities for left and right ears of a dummy head HRTF.
 
 """
 
+import math
 import threading
 from pathlib import Path
 
 import numpy as np
+from scipy import fft as sp_fft
 from scipy.interpolate import griddata
-from scipy.spatial import SphericalVoronoi, cKDTree
+from scipy.spatial import ConvexHull, QhullError, SphericalVoronoi, cKDTree
 
 from .. import random
 from ..acoustics import AntoniOctaveFilterBank
@@ -89,6 +91,271 @@ from .direction import Rotation3D
 from .integration import robust_spherical_voronoi_areas
 from .interp import spherical_interpolation
 from .sofa import open_sofa_file
+
+
+class _SharedLock:
+    """Pickleable lock wrapper preserving shared lock identity across siblings."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        return self._lock.__enter__()
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return self._lock.__exit__(exc_type, exc_val, exc_tb)
+
+    def __getstate__(self):
+        return {}
+
+    def __setstate__(self, state):
+        self._lock = threading.Lock()
+
+
+def _build_spherical_triangulation(local_dirs: np.ndarray):
+    """
+    Build a spherical Delaunay triangulation on S^2 via 3D ConvexHull with
+    precomputed 3x3 inverse vertex matrices and centroid KD-tree for fast
+    barycentric lookup. Rejects back-closing chordal facets on partial
+    hemispheres/caps and returns ``None`` for degenerate / coplanar grids.
+    """
+    pts = np.asarray(local_dirs, dtype=np.float64)
+    n_pts = pts.shape[0]
+    if n_pts < 4:
+        return None
+    norms = np.linalg.norm(pts, axis=-1, keepdims=True)
+    if np.any(norms <= 1e-12):
+        return None
+    pts_u = pts / norms
+    try:
+        hull = ConvexHull(pts_u)
+    except (QhullError, ValueError):
+        return None
+
+    simplices_raw = np.asarray(hull.simplices, dtype=np.int32)
+    verts = pts_u[simplices_raw]  # (T, 3, 3)
+    dets = np.linalg.det(verts)
+    # True outward spherical Delaunay facets have the origin strictly on the
+    # interior (negative) side of the facet hyperplane: n . 0 + offset < 0.
+    # This rejects back-closing rim facets on single-hemisphere / cap grids.
+    valid = (np.abs(dets) > 1e-10) & (hull.equations[:, 3] < -1e-7)
+    if not np.any(valid):
+        return None
+
+    simplices = np.ascontiguousarray(simplices_raw[valid], dtype=np.int32)
+    m_inv = np.ascontiguousarray(np.linalg.inv(verts[valid]), dtype=np.float64)
+    centroids = np.sum(verts[valid], axis=1)
+    c_norms = np.linalg.norm(centroids, axis=-1, keepdims=True)
+    valid_c = c_norms[:, 0] > 1e-12
+    if not np.all(valid_c):
+        simplices = np.ascontiguousarray(simplices[valid_c], dtype=np.int32)
+        m_inv = np.ascontiguousarray(m_inv[valid_c], dtype=np.float64)
+        centroids = centroids[valid_c]
+        c_norms = c_norms[valid_c]
+    if simplices.shape[0] == 0:
+        return None
+
+    centroids_u = np.ascontiguousarray(centroids / c_norms, dtype=np.float64)
+    simplices.setflags(write=False)
+    m_inv.setflags(write=False)
+    centroids_u.setflags(write=False)
+    return {
+        "simplices": simplices,
+        "M_inv": m_inv,
+        "centroid_tree": cKDTree(centroids_u),
+    }
+
+
+def _query_spherical_barycentric(
+    local_query_dirs: np.ndarray,
+    local_pts: np.ndarray,
+    local_kdtree: cKDTree,
+    tri,
+):
+    """
+    Compute spherical barycentric vertex indices ``(Q, 3)`` and non-negative
+    weights ``(Q, 3)`` summing to 1 for unit query directions ``(Q, 3)``.
+    Falls back cleanly to k-NN inverse-distance weighting on partial/degenerate
+    grids.
+    """
+    u = np.asarray(local_query_dirs, dtype=np.float64)
+    n_q = u.shape[0]
+    n_pts = local_pts.shape[0]
+    verts_out = np.zeros((n_q, 3), dtype=np.int32)
+    weights_out = np.zeros((n_q, 3), dtype=np.float64)
+    if n_q == 0:
+        return verts_out, weights_out
+
+    unmatched = np.ones(n_q, dtype=bool)
+    if tri is not None:
+        simplices = tri["simplices"]
+        m_inv = tri["M_inv"]
+        k_cand = min(16, simplices.shape[0])
+        _, cand = tri["centroid_tree"].query(u, k=k_cand)
+        if cand.ndim == 1:
+            cand = cand[:, None]
+        # Solve w @ V = u => w = u @ inv(V), then normalize by sum(w) before
+        # thresholding and scoring so shallow chordal facets cannot outscore true faces.
+        w_all = np.einsum("qi,qkij->qkj", u, m_inv[cand])
+        w_sum = np.sum(w_all, axis=-1)
+        w_norm = w_all / np.where(w_sum > 1e-6, w_sum, 1.0)[..., None]
+        w_min = np.min(w_norm, axis=-1)
+        ok = (w_min >= -1e-5) & (w_sum > 1e-6)
+        has_ok = np.any(ok, axis=-1)
+        if np.any(has_ok):
+            scores = np.where(ok, w_min, -np.inf)
+            best_c = np.argmax(scores[has_ok], axis=-1)
+            q_ok = np.flatnonzero(has_ok)
+            face_idx = cand[q_ok, best_c]
+            w_sel = np.maximum(w_norm[q_ok, best_c], 0.0)
+            w_sel /= np.sum(w_sel, axis=-1, keepdims=True)
+            verts_out[q_ok] = simplices[face_idx]
+            weights_out[q_ok] = w_sel
+            unmatched[q_ok] = False
+
+    if np.any(unmatched):
+        q_fb = np.flatnonzero(unmatched)
+        k_nn = min(3, n_pts)
+        dists, idxs = local_kdtree.query(u[q_fb], k=k_nn)
+        if k_nn == 1:
+            dists = dists[:, None]
+            idxs = idxs[:, None]
+        for i_loc, q_idx in enumerate(q_fb):
+            d_row = dists[i_loc]
+            idx_row = idxs[i_loc]
+            if d_row[0] < 1e-9 or k_nn == 1:
+                verts_out[q_idx] = int(idx_row[0])
+                weights_out[q_idx, 0] = 1.0
+            else:
+                inv_d = 1.0 / np.maximum(d_row, 1e-12)
+                inv_d /= np.sum(inv_d)
+                verts_out[q_idx, :k_nn] = idx_row
+                weights_out[q_idx, :k_nn] = inv_d
+                if k_nn < 3:
+                    verts_out[q_idx, k_nn:] = int(idx_row[0])
+
+    return verts_out, weights_out
+
+
+def _decompose_min_phase_and_onset(irs: np.ndarray, fs: float):
+    """
+    Decompose a bank of measured impulse responses ``(N, L)`` into:
+
+    - ``h_min``: real-cepstrum minimum-phase filters ``(N, L)`` preserving exact
+      magnitude spectra and polarity, with a gentle tail taper.
+    - ``onset_delays``: smooth fractional onset delays ``(N,)`` in samples
+      estimated via low-pass cross-correlation between ``irs`` and ``h_min``
+      with parabolic peak interpolation.
+    """
+    h = np.asarray(irs, dtype=np.float64)
+    n_grid, ir_len = h.shape
+    if n_grid == 0 or ir_len == 0:
+        h_empty = np.zeros((n_grid, ir_len), dtype=np.float64)
+        tau_empty = np.zeros(n_grid, dtype=np.float64)
+        h_empty.setflags(write=False)
+        tau_empty.setflags(write=False)
+        return h_empty, tau_empty
+
+    if ir_len == 1:
+        h_out = np.array(h, dtype=np.float64, copy=True)
+        tau_out = np.zeros(n_grid, dtype=np.float64)
+        h_out.setflags(write=False)
+        tau_out.setflags(write=False)
+        return h_out, tau_out
+
+    n_fft = 1 << int(math.ceil(math.log2(max(4 * ir_len, 512))))
+    H = sp_fft.rfft(h, n=n_fft, axis=-1)
+    mag = np.abs(H)
+    peak_mag = np.max(mag, axis=-1, keepdims=True)
+    is_zero = peak_mag[:, 0] <= 1e-15
+
+    # Soft per-IR log-magnitude floor avoids -inf at spectral notches.
+    mag_floor = np.maximum(1e-8 * peak_mag, 1e-15)
+    log_mag = np.log(np.maximum(mag, mag_floor))
+    ceps = sp_fft.irfft(log_mag, n=n_fft, axis=-1)
+
+    win = np.zeros(n_fft, dtype=np.float64)
+    win[0] = 1.0
+    win[1 : n_fft // 2] = 2.0
+    win[n_fft // 2] = 1.0
+    H_min = np.exp(sp_fft.rfft(ceps * win[None, :], n=n_fft, axis=-1))
+    h_min = sp_fft.irfft(H_min, n=n_fft, axis=-1)[:, :ir_len].copy()
+
+    # Gentle half-cosine tail taper on the final few samples prevents truncation clicks.
+    n_taper = min(8, ir_len // 8)
+    if n_taper >= 2:
+        taper = 0.5 * (
+            1.0 + np.cos(math.pi * np.arange(1, n_taper + 1) / float(n_taper + 1))
+        )
+        h_min[:, -n_taper:] *= taper[None, :]
+
+    # Smooth low-pass cross-correlation R[tau] = IRFFT(W_LP * H * conj(H_min))
+    # extracts fractional excess onset delay (ITD) immune to HF pinna notches.
+    freqs = sp_fft.rfftfreq(n_fft, d=1.0 / float(fs))
+    f_cut = min(3000.0, 0.35 * float(fs))
+    lp = np.where(freqs <= f_cut, 0.5 * (1.0 + np.cos(math.pi * freqs / f_cut)), 0.0)
+    mag_sq = mag * mag
+    total_spec_e = np.sum(mag_sq, axis=-1)
+    lp_spec_e = np.sum(mag_sq * lp[None, :], axis=-1)
+    xcorr = sp_fft.irfft(lp[None, :] * H * np.conj(H_min), n=n_fft, axis=-1)
+
+    onset_delays = np.zeros(n_grid, dtype=np.float64)
+    for i in range(n_grid):
+        if is_zero[i]:
+            h_min[i] = 0.0
+            continue
+        # Fallback to 4x-oversampled broadband cross-correlation for high-pass /
+        # >3 kHz IRs with < 5% of spectral energy inside the low-pass band.
+        # Oversampling prevents high-frequency negative sidelobes from beating a
+        # half-sample-straddling mainlobe peak.
+        if lp_spec_e[i] < 0.05 * total_spec_e[i]:
+            os_factor = 4
+            n_xc = os_factor * n_fft
+            spec_bb = np.zeros(n_xc // 2 + 1, dtype=np.complex128)
+            spec_bb[: H.shape[1]] = H[i] * np.conj(H_min[i])
+            xc_os = sp_fft.irfft(spec_bb, n=n_xc)
+            k0_os = int(np.argmax(np.abs(xc_os[: ir_len * os_factor])))
+            y0 = float(xc_os[k0_os])
+            if y0 < 0.0:
+                h_min[i] = -h_min[i]
+                ym = -float(xc_os[(k0_os - 1) % n_xc])
+                y0 = -y0
+                yp = -float(xc_os[(k0_os + 1) % n_xc])
+            else:
+                ym = float(xc_os[(k0_os - 1) % n_xc])
+                yp = float(xc_os[(k0_os + 1) % n_xc])
+            denom = ym - 2.0 * y0 + yp
+            delta = (
+                float(np.clip(0.5 * (ym - yp) / denom, -0.5, 0.5))
+                if denom < -1e-18
+                else 0.0
+            )
+            onset_delays[i] = max(0.0, (float(k0_os) + delta) / float(os_factor))
+            continue
+
+        xc = xcorr[i]
+        k0 = int(np.argmax(np.abs(xc[:ir_len])))
+        y0 = float(xc[k0])
+        if y0 < 0.0:
+            # Preserve inverted polarity (e.g. negative lobes / inverted mics).
+            h_min[i] = -h_min[i]
+            ym = -float(xc[(k0 - 1) % n_fft])
+            y0 = -y0
+            yp = -float(xc[(k0 + 1) % n_fft])
+        else:
+            ym = float(xc[(k0 - 1) % n_fft])
+            yp = float(xc[(k0 + 1) % n_fft])
+        # Require strictly concave local maximum (denom < 0) before parabolic step.
+        denom = ym - 2.0 * y0 + yp
+        if denom < -1e-18:
+            delta = float(np.clip(0.5 * (ym - yp) / denom, -0.5, 0.5))
+        else:
+            delta = 0.0
+        onset_delays[i] = max(0.0, float(k0) + delta)
+
+    h_min.setflags(write=False)
+    onset_delays.setflags(write=False)
+    return h_min, onset_delays
 
 
 class MeasuredDirectivityEnergyDistribution(random.distributions.Distribution):
@@ -171,6 +438,8 @@ class MeasuredDirectivity(Directivity):
         _local_kdtree=None,
         _areas_cache=None,
         _band_energy_cache=None,
+        _triangulation_cache=None,
+        _min_phase_cache=None,
         _cache_lock=None,
     ):
         if not isinstance(orientation, Rotation3D):
@@ -184,28 +453,55 @@ class MeasuredDirectivity(Directivity):
         self._irs = impulse_responses
         self.fs = fs
 
-        # Share head-local KD-tree when provided by MeasuredDirectivityFile.
+        # Share head-local KD-tree and caches across rotated orientations
+        # (including directly-constructed instances cloned via `with_orientation`).
         self._local_kdtree = (
             _local_kdtree if _local_kdtree is not None else cKDTree(self._local_dirs)
         )
-        self._areas_cache = _areas_cache
-        self._band_energy_cache = _band_energy_cache
-        self._cache_lock = _cache_lock if _cache_lock is not None else threading.Lock()
+        self._areas_cache = _areas_cache if _areas_cache is not None else {}
+        self._band_energy_cache = (
+            _band_energy_cache if _band_energy_cache is not None else {}
+        )
+        self._triangulation_cache = (
+            _triangulation_cache if _triangulation_cache is not None else {}
+        )
+        self._min_phase_cache = _min_phase_cache if _min_phase_cache is not None else {}
+        self._cache_lock = _cache_lock if _cache_lock is not None else _SharedLock()
         self._band_energies = None
+        self._triangulation = None
+        self._min_phase_data = None
 
         self._orientation = orientation
         self._grid_cache = None
         self._kdtree_cache = None
         self._energy_distribution_cache = None
 
+    def with_orientation(self, orientation):
+        """
+        Return a lightweight :py:class:`MeasuredDirectivity` sharing all
+        head-local grids, KD-trees, and min-phase caches with a new
+        :py:class:`Rotation3D`.
+        """
+        return MeasuredDirectivity(
+            orientation,
+            self._original_grid,
+            self._irs,
+            self.fs,
+            _local_kdtree=self._local_kdtree,
+            _areas_cache=self._areas_cache,
+            _band_energy_cache=self._band_energy_cache,
+            _triangulation_cache=self._triangulation_cache,
+            _min_phase_cache=self._min_phase_cache,
+            _cache_lock=self._cache_lock,
+        )
+
     def __getstate__(self):
-        state = self.__dict__.copy()
-        state["_cache_lock"] = None
-        return state
+        return self.__dict__.copy()
 
     def __setstate__(self, state):
         self.__dict__.update(state)
-        self._cache_lock = threading.Lock()
+        if self._cache_lock is None:
+            self._cache_lock = _SharedLock()
 
     @property
     def is_impulse_response(self):
@@ -394,6 +690,81 @@ class MeasuredDirectivity(Directivity):
         self._grid_cache = None
         self._kdtree_cache = None
         self._energy_distribution_cache = None
+
+    def _get_min_phase_decomposition(self):
+        """
+        Lazily compute and cache the head-local spherical triangulation,
+        minimum-phase filter bank ``h_min``, and smooth fractional onset delays
+        ``onset_delays`` (in samples).
+        """
+        if self._min_phase_data is not None and self._triangulation is not None:
+            return self._min_phase_data, self._triangulation
+
+        with self._cache_lock:
+            if self._triangulation is None:
+                if (
+                    self._triangulation_cache is not None
+                    and "tri" in self._triangulation_cache
+                ):
+                    self._triangulation = self._triangulation_cache["tri"]
+                else:
+                    tri = _build_spherical_triangulation(self._local_dirs)
+                    # Wrap in a 1-tuple so cached `None` (coplanar grid) is distinguishable from uncomputed.
+                    self._triangulation = (tri,)
+                    if self._triangulation_cache is not None:
+                        self._triangulation_cache["tri"] = self._triangulation
+
+            if self._min_phase_data is None:
+                if (
+                    self._min_phase_cache is not None
+                    and "data" in self._min_phase_cache
+                ):
+                    self._min_phase_data = self._min_phase_cache["data"]
+                else:
+                    h_min, onset_delays = _decompose_min_phase_and_onset(
+                        self._irs, self.fs
+                    )
+                    self._min_phase_data = (h_min, onset_delays)
+                    if self._min_phase_cache is not None:
+                        self._min_phase_cache["data"] = self._min_phase_data
+
+            return self._min_phase_data, self._triangulation
+
+    def get_min_phase_interpolation(self, directions):
+        """
+        Compute spherical barycentric interpolation weights and smoothly
+        interpolated fractional onset delays (in samples) for Cartesian query
+        directions ``directions`` of shape ``(N, 3)`` in the directivity's
+        world frame.
+
+        Returns
+        -------
+        h_min : ndarray, shape (n_grid, filter_len_ir), float64
+            Shared read-only minimum-phase impulse response table.
+        vertices : ndarray, shape (N, 3), int32
+            Indices into ``h_min`` for each query direction.
+        weights : ndarray, shape (N, 3), float64
+            Non-negative barycentric weights summing to 1.
+        onset_delays : ndarray, shape (N,), float64
+            Interpolated fractional onset delays in samples.
+        """
+        (h_min, onset_delays), (tri,) = self._get_min_phase_decomposition()
+        dirs = np.asarray(directions, dtype=np.float64)
+        if dirs.ndim != 2 or dirs.shape[1] != 3:
+            raise ValueError(
+                f"`directions` must have shape (N, 3) (got shape {dirs.shape})."
+            )
+        local_dirs = dirs @ self._orientation._rot_matrix
+        norms = np.linalg.norm(local_dirs, axis=-1, keepdims=True)
+        safe = norms > 1e-12
+        local_u = np.where(
+            safe, local_dirs / np.where(safe, norms, 1.0), np.array([1.0, 0.0, 0.0])
+        )
+        verts, weights = _query_spherical_barycentric(
+            local_u, self._local_dirs, self._local_kdtree, tri
+        )
+        interp_delays = np.sum(weights * onset_delays[verts], axis=-1)
+        return h_min, verts, weights, interp_delays
 
     def get_response_cartesian(self, directions, magnitude=False):
         """
@@ -760,7 +1131,9 @@ class MeasuredDirectivityFile:
         self._local_kdtree_cache = {}
         self._areas_cache = {}
         self._band_energy_cache = {}
-        self._cache_lock = threading.Lock()
+        self._triangulation_cache = {}
+        self._min_phase_cache = {}
+        self._cache_lock = _SharedLock()
         if interp_order is not None:
             self.interp_grid = GridSphere(
                 cartesian_points=fibonacci_spherical_sampling(n_points=interp_n_points)
@@ -769,13 +1142,12 @@ class MeasuredDirectivityFile:
             self.interp_grid = None
 
     def __getstate__(self):
-        state = self.__dict__.copy()
-        state["_cache_lock"] = None
-        return state
+        return self.__dict__.copy()
 
     def __setstate__(self, state):
         self.__dict__.update(state)
-        self._cache_lock = threading.Lock()
+        if self._cache_lock is None:
+            self._cache_lock = _SharedLock()
 
     def _get_shared_grid_caches(self, grid_key, grid):
         with self._cache_lock:
@@ -786,7 +1158,8 @@ class MeasuredDirectivityFile:
                 )
                 self._local_kdtree_cache[grid_key] = kdtree
             areas_cache = self._areas_cache.setdefault(grid_key, {})
-            return kdtree, areas_cache
+            tri_cache = self._triangulation_cache.setdefault(grid_key, {})
+            return kdtree, areas_cache, tri_cache
 
     def _interpolate(self, type, mid, grid, impulse_responses):
         if self.interp_order is None:
@@ -880,9 +1253,12 @@ class MeasuredDirectivityFile:
         grid, ir = self._interpolate("mic", mid, src_grid, ir)
 
         grid_key = "interp" if self.interp_order is not None else "src"
-        local_kdtree, areas_cache = self._get_shared_grid_caches(grid_key, grid)
+        local_kdtree, areas_cache, tri_cache = self._get_shared_grid_caches(
+            grid_key, grid
+        )
         with self._cache_lock:
             band_cache = self._band_energy_cache.setdefault(("mic", mid), {})
+            mp_cache = self._min_phase_cache.setdefault(("mic", mid), {})
         dir_obj = MeasuredDirectivity(
             orientation,
             grid,
@@ -891,6 +1267,8 @@ class MeasuredDirectivityFile:
             _local_kdtree=local_kdtree,
             _areas_cache=areas_cache,
             _band_energy_cache=band_cache,
+            _triangulation_cache=tri_cache,
+            _min_phase_cache=mp_cache,
             _cache_lock=self._cache_lock,
         )
         return dir_obj
@@ -925,9 +1303,12 @@ class MeasuredDirectivityFile:
         grid, ir = self._interpolate("source", mid, mic_grid, ir)
 
         grid_key = "interp" if self.interp_order is not None else "mic"
-        local_kdtree, areas_cache = self._get_shared_grid_caches(grid_key, grid)
+        local_kdtree, areas_cache, tri_cache = self._get_shared_grid_caches(
+            grid_key, grid
+        )
         with self._cache_lock:
             band_cache = self._band_energy_cache.setdefault(("source", mid), {})
+            mp_cache = self._min_phase_cache.setdefault(("source", mid), {})
         dir_obj = MeasuredDirectivity(
             orientation,
             grid,
@@ -936,6 +1317,8 @@ class MeasuredDirectivityFile:
             _local_kdtree=local_kdtree,
             _areas_cache=areas_cache,
             _band_energy_cache=band_cache,
+            _triangulation_cache=tri_cache,
+            _min_phase_cache=mp_cache,
             _cache_lock=self._cache_lock,
         )
         return dir_obj

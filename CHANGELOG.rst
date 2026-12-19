@@ -133,6 +133,23 @@ Added
   - Multi-threaded C++ ``libroom.vdl_render`` (cached Kaiser-windowed sinc
     Variable Delay Line, bit-for-bit deterministic across ``num_threads``) and
     batch ``libroom.Geometry.check_path_visibility``.
+- Extended dynamic auralization (``Simulator.compute_dynamic()`` /
+  ``DynamicResult``) with time-varying ``MeasuredDirectivity`` (SOFA HRTFs and
+  measured source IRs) and coarse-anchor dynamic ray tracing (PR 3B):
+
+  - Added lazy, thread-safe, shared head-local spherical Delaunay triangulation
+    and real-cepstrum minimum-phase + low-pass cross-correlation fractional
+    onset delay decomposition on ``MeasuredDirectivity`` (with
+    ``MeasuredDirectivity.with_orientation()`` and ``Rotation3D.from_matrix()``).
+  - Routed smoothly interpolated HRTF/measured onset delays directly through the
+    C++ VDL and rendered phase-aligned minimum-phase filters via batched FFT
+    overlap-add with raised-cosine output crossfading (eliminating ITD
+    comb-filter notches during rapid head/source motion).
+  - Added coarse spatial/angular RT anchor selection (``rt_max_dist`` /
+    ``rt_max_angle``), deterministic zero-latency (``fdl=0``) RT synthesis at
+    each anchor with rigid-body rotated directivities, and equal-power
+    (:math:`\cos / \sin`) output crossfading in ``DynamicResult`` (supporting
+    both hybrid ISM+RT and RT-only dynamic scenes).
 
 Fixed
 ~~~~~
