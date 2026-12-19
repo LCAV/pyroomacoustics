@@ -455,7 +455,7 @@ def test_measured_directivity_static_parity_and_double_sided():
     tr_m = Trajectory(
         times=[0.0, 0.2],
         positions=[[4.2, 3.3, 1.6], [4.0, 3.0, 1.6]],
-        orientations=Rotation.from_euler("z", [0.0, 60.0], degrees=True),
+        orientations=Rotation.from_euler("z", [[0.0], [60.0]], degrees=True),
     )
     dyn_mov = sim.compute_dynamic(
         Source(tr_s, directivity=d_left),
@@ -619,7 +619,7 @@ def test_full_hybrid_binaural_dynamic_scene_noise_determinism_and_pickle():
     tr_head = Trajectory(
         times=[0.0, dur],
         positions=[[4.5, 1.8, 1.6], [4.2, 1.8, 1.6]],
-        orientations=Rotation.from_euler("z", [180.0, 110.0], degrees=True),
+        orientations=Rotation.from_euler("z", [[180.0], [110.0]], degrees=True),
     )
 
     dyn1 = compute_dynamic(
@@ -789,7 +789,7 @@ def test_pr3b_review_regressions():
     tr_s_rot = Trajectory(
         times=[0.0, 0.3],
         positions=[[1.5, 2.0, 1.5], [2.5, 2.0, 1.5]],
-        orientations=Rotation.from_euler("z", [0.0, 90.0], degrees=True),
+        orientations=Rotation.from_euler("z", [[0.0], [90.0]], degrees=True),
     )
     sim_hyb = Simulator(
         geo,
