@@ -30,7 +30,6 @@ from types import SimpleNamespace
 from typing import List, Optional, Tuple, Union
 
 import numpy as np
-from scipy.signal import sosfiltfilt
 
 from .. import libroom
 from ..acoustics import AntoniOctaveFilterBank
@@ -50,7 +49,7 @@ from .geometry import AnechoicGeometry, RoomGeometry
 from .ism import compute_ism_rir
 from .medium import Medium
 from .noise import _is_directional_directivity, _resolve_rng
-from .result import ISMPaths, RIRResult
+from .result import ISMPaths, RIRResult, _apply_zero_phase_hpf
 from .rt import MarginalRTHistogram, compute_rt_rirs_group
 from .transducers import (
     Microphone,
@@ -1192,14 +1191,7 @@ class Simulator:
                     for r in parts:
                         rir[: r.shape[0]] += r
 
-                if self._hpf_sos is not None and rir.size > 0 and np.any(rir != 0):
-                    default_padlen = 3 * (2 * self._hpf_sos.shape[0] + 1)
-                    if rir.size > default_padlen:
-                        rir = np.ascontiguousarray(sosfiltfilt(self._hpf_sos, rir))
-                    elif rir.size > 1:
-                        rir = np.ascontiguousarray(
-                            sosfiltfilt(self._hpf_sos, rir, padlen=rir.size - 1)
-                        )
+                rir = _apply_zero_phase_hpf(rir, self._hpf_sos)
 
                 return rx, tx, rir, ir_ism, ir_rt
 
