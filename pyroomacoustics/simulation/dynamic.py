@@ -901,7 +901,9 @@ def _solve_retarded_positions(
     max_time: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
-    Solve retarded emission times ``t_e = t_ctrl - ||mic(t_ctrl) - (H @ src(t_e) + b)|| / c``.
+    Solve retarded emission times ``f(t_e) = t_e - t_ctrl + ||mic(t_ctrl) - (H @ src(t_e) + b)|| / c = 0``
+    via Newton-Raphson using ``Trajectory.velocity_at`` (converges in 1 step for
+    linear motion and quadratically for curved subsonic motion).
 
     Returns
     -------
@@ -935,8 +937,24 @@ def _solve_retarded_positions(
         t_q = np.clip(t_e, t_min, t_max)
         s_pos = traj.position_at(t_q)  # (n_paths, n_frames, 3)
         img_pos = np.einsum("pij,pfj->pfi", H, s_pos) + b[:, None, :]
-        dist = np.linalg.norm(img_pos - mic_pos_ctrl[None, :, :], axis=-1)
-        t_e = t_ctrl[None, :] - dist / c
+        diff = img_pos - mic_pos_ctrl[None, :, :]
+        dist = np.linalg.norm(diff, axis=-1)
+
+        # f(t_e) = t_e - t_ctrl + dist / c
+        # f'(t_e) = 1 + (diff . (H @ v_s)) / (c * dist) for interior t_e in [t_min, t_max]
+        f_val = t_e - t_ctrl[None, :] + dist / c
+        in_span = (t_e >= t_min) & (t_e <= t_max)
+        if np.any(in_span):
+            v_s = np.where(in_span[..., None], traj.velocity_at(t_q), 0.0)
+            v_img = np.einsum("pij,pfj->pfi", H, v_s)
+            dot = np.sum(diff * v_img, axis=-1)
+            safe_d = np.where(dist > 1e-12, dist, 1.0)
+            df = 1.0 + np.where(dist > 1e-12, dot / (c * safe_d), 0.0)
+            # Guard derivative > 0 (guaranteed strictly positive for subsonic ||v_s|| < c).
+            df = np.maximum(df, 1e-3)
+            t_e = t_e - f_val / df
+        else:
+            t_e = t_ctrl[None, :] - dist / c
 
     t_q = np.clip(t_e, t_min, t_max)
     s_pos = traj.position_at(t_q)
@@ -1020,6 +1038,7 @@ def _discover_general_wall_sequences(
     mic: Microphone,
     t_ctrl: np.ndarray,
     duration: float,
+    c: float,
     max_order: int,
     is_hybrid: bool,
     num_threads: int,
@@ -1059,8 +1078,8 @@ def _discover_general_wall_sequences(
             seen[seq] = None
         return list(seen.keys())
 
-    # Moving source: sample discovery timestamps by spatial displacement (<= 0.25 m)
-    # and time gap (<= 0.25 s), always including endpoints and trajectory keyframes.
+    # Moving source: sample discovery timestamps by 0.10 m spatial step (and
+    # <= 0.10 s time gap) so narrow STL facets and doorways are not skipped.
     src_all = _eval_pos_clamped(src, t_active, max_time=duration)
     mic_all = _eval_pos_clamped(mic, t_active, max_time=duration)
     disc_times = {float(t_active[0]), float(t_active[-1])}
@@ -1071,7 +1090,7 @@ def _discover_general_wall_sequences(
         ti = float(t_active[i])
         ds = float(np.linalg.norm(src_all[i] - last_s))
         dm = float(np.linalg.norm(mic_all[i] - last_m))
-        if ds >= 0.25 or dm >= 0.25 or (ti - last_t) >= 0.25:
+        if ds >= 0.10 or dm >= 0.10 or (ti - last_t) >= 0.10:
             disc_times.add(ti)
             last_s = src_all[i]
             last_m = mic_all[i]
@@ -1087,14 +1106,31 @@ def _discover_general_wall_sequences(
     src_disc = np.ascontiguousarray(
         _eval_pos_clamped(src, t_disc, max_time=duration), dtype=np.float32
     )
-    mic_disc = np.ascontiguousarray(
-        _eval_pos_clamped(mic, t_disc, max_time=duration), dtype=np.float32
-    )
+
+    est_max_delay = (max_order + 1) * float(cpp_geometry.max_dist) / c
+    if not mic.is_moving:
+        mic_static = np.ascontiguousarray(
+            np.asarray(mic.position, dtype=np.float32)[None, :], dtype=np.float32
+        )
 
     for d_idx in range(t_disc.shape[0]):
+        if not mic.is_moving:
+            mic_batch = mic_static
+        else:
+            # Query mic poses over [t_d, min(duration, t_d + est_max_delay)] in
+            # the same reflection-tree pass to cover retarded-time and ring-out pairings.
+            t_d = float(t_disc[d_idx])
+            t_hi = min(duration, t_d + est_max_delay)
+            if t_hi > t_d + 1e-9:
+                t_mic_q = np.linspace(t_d, t_hi, 5)
+            else:
+                t_mic_q = np.array([t_d], dtype=np.float64)
+            mic_batch = np.ascontiguousarray(
+                _eval_pos_clamped(mic, t_mic_q, max_time=duration), dtype=np.float32
+            )
         ism_res = cpp_geometry.image_source_model(
             src_disc[d_idx],
-            mic_disc[d_idx : d_idx + 1],
+            mic_batch,
             max_order,
             is_hybrid,
             num_threads,
@@ -1182,36 +1218,57 @@ def build_dynamic_ism_scene(
             diag = float(cpp_geometry.max_dist)
             extra_tail_sec = (max_order + 1) * diag / c
 
-    hop_samples = float(fs) / dynamic_config.update_rate
-    total_ctrl_dur = duration + extra_tail_sec
-    n_frames = max(2, int(math.ceil(total_ctrl_dur * dynamic_config.update_rate)) + 1)
-    # Use exact hop_samples / fs grid so control frame j aligns with j * hop_samples.
-    t_ctrl = np.arange(n_frames, dtype=np.float64) * (hop_samples / float(fs))
+    # Align hop_samples so `duration` falls on an exact integer control frame
+    # `n_active_hops` (no velocity/Doppler stretching in the final control hop).
+    n_active_hops = max(1, int(math.ceil(duration * dynamic_config.update_rate)))
+    dt_hop = duration / float(n_active_hops)
+    hop_samples = dt_hop * float(fs)
+    n_tail_hops = int(math.ceil(extra_tail_sec / dt_hop)) if extra_tail_sec > 0.0 else 0
+    n_frames = n_active_hops + n_tail_hops + 1
+    t_ctrl = np.arange(n_frames, dtype=np.float64) * dt_hop
+    t_ctrl[n_active_hops] = duration
     t_active = np.minimum(t_ctrl, duration)
-    # Number of unique active frames (remaining ring-out frames repeat `duration`).
-    n_unique_active = min(n_frames, int(np.sum(t_ctrl < duration)) + 1)
-    active_frame_mask = t_ctrl <= duration + 1e-12
-    if not np.any(active_frame_mask):
-        active_frame_mask[0] = True
+    n_unique_active = n_active_hops + 1
+    active_frame_mask = np.arange(n_frames) <= n_active_hops
 
-    # Validate moving source trajectories on the unique active control grid (catches
-    # cubic-spline overshoot outside room walls between keyframes).
-    if not is_anechoic:
-        assert cpp_geometry is not None
-        t_check = t_active[:n_unique_active]
-        for s_idx, src in enumerate(sources):
-            if src.is_moving:
-                s_pts = np.ascontiguousarray(
-                    _eval_pos_clamped(src, t_check, max_time=duration),
-                    dtype=np.float32,
-                )
-                for f_idx in range(s_pts.shape[0]):
-                    if not cpp_geometry.contains(s_pts[f_idx], True):
-                        raise ValueError(
-                            f"Source {s_idx} trajectory leaves the room at t="
-                            f"{float(t_check[f_idx]):.4f} s "
-                            f"(position {s_pts[f_idx].tolist()})."
-                        )
+    # Validate moving source trajectories on the active window:
+    # (a) subsonic speed check (single-valued VDL requires ||v_s|| < c), and
+    # (b) full active-grid room containment (catches cubic-spline overshoot).
+    t_check = t_active[:n_unique_active]
+    for s_idx, src in enumerate(sources):
+        if not src.is_moving:
+            continue
+        tr = src.position
+        assert isinstance(tr, Trajectory)
+        t_hi = max(tr.t_start, min(tr.t_end, duration))
+        t_vel_q = np.clip(t_check, tr.t_start, t_hi)
+        v_pts = tr.velocity_at(t_vel_q)
+        max_speed = float(np.max(np.linalg.norm(v_pts, axis=-1))) if v_pts.size else 0.0
+        if tr.interpolation == "linear" and tr.n_keyframes > 1:
+            # Also check piecewise-linear segment speeds overlapping [0, duration].
+            seg_dt = np.diff(tr.times)
+            seg_speeds = np.linalg.norm(np.diff(tr.positions, axis=0), axis=-1) / seg_dt
+            seg_mask = (tr.times[:-1] < duration) & (tr.times[1:] > 0.0)
+            if np.any(seg_mask):
+                max_speed = max(max_speed, float(np.max(seg_speeds[seg_mask])))
+        if max_speed >= c * (1.0 - 1e-6):
+            raise ValueError(
+                f"Source {s_idx} reaches speed {max_speed:.2f} m/s >= speed of sound "
+                f"({c:.2f} m/s); supersonic source trajectories are not supported."
+            )
+        if not is_anechoic:
+            assert cpp_geometry is not None
+            s_pts = np.ascontiguousarray(
+                _eval_pos_clamped(src, t_check, max_time=duration),
+                dtype=np.float32,
+            )
+            for f_idx in range(s_pts.shape[0]):
+                if not cpp_geometry.contains(s_pts[f_idx], True):
+                    raise ValueError(
+                        f"Source {s_idx} trajectory leaves the room at t="
+                        f"{float(t_check[f_idx]):.4f} s "
+                        f"(position {s_pts[f_idx].tolist()})."
+                    )
 
     # Flatten transducer channels while remembering parent transducer index
     tx_parent: List[int] = []
@@ -1366,6 +1423,7 @@ def build_dynamic_ism_scene(
                 mic_dirs = mic_vec / safe_d[:, :, None]
                 src_dirs = (mic_vec * signs[:, None, :]) / safe_d[:, :, None]
                 if mic_inside is None or np.all(mic_inside):
+                    vis_raw: Optional[np.ndarray] = None
                     vis_smooth = np.ones_like(dist, dtype=np.float64)
                 else:
                     vis_raw = np.broadcast_to(mic_inside[None, :], dist.shape)
@@ -1378,6 +1436,7 @@ def build_dynamic_ism_scene(
                     mic,
                     t_ctrl,
                     duration,
+                    c,
                     max_order,
                     is_hybrid,
                     num_threads,
@@ -1481,7 +1540,17 @@ def build_dynamic_ism_scene(
             delays_samples = np.ascontiguousarray(
                 (dist / c) * float(fs), dtype=np.float64
             )
-            inv_dist = np.where(dist > 1e-6, 1.0 / np.maximum(dist, 1e-6), 0.0)
+            # On occluded fade-in/fade-out frames (~vis_raw), floor the distance
+            # used for 1/d geometric spreading by each path's minimum physically
+            # visible distance so invalid mirror images crossing near the mic
+            # cannot cause unphysical 1/d gain explosions.
+            if vis_raw is not None:
+                d_min_vis = np.min(np.where(vis_raw, dist, np.inf), axis=1)
+                d_min_vis = np.where(np.isfinite(d_min_vis), d_min_vis, 1e-6)
+                d_gain = np.where(vis_raw, dist, np.maximum(dist, d_min_vis[:, None]))
+            else:
+                d_gain = dist
+            inv_dist = np.where(d_gain > 1e-6, 1.0 / np.maximum(d_gain, 1e-6), 0.0)
             base_gains = np.ascontiguousarray(
                 scalar_att[:, None] * inv_dist * vis_smooth, dtype=np.float64
             )

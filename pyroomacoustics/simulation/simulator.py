@@ -1152,12 +1152,15 @@ class Simulator:
         if not math.isfinite(dur) or dur <= 0.0:
             raise ValueError(f"`duration` must be finite and > 0 (got {dur}).")
 
-        # Validate source keyframes lie inside the room.
+        # Validate source keyframes within the active window [0, duration] lie inside the room.
         if not self._geometry.is_anechoic:
             for s_idx, src in enumerate(src_tuple):
                 if src.is_moving:
+                    kf_times = src.position.times
                     pts = np.asarray(src.position.positions, dtype=np.float32)
                     for k_idx in range(pts.shape[0]):
+                        if float(kf_times[k_idx]) > dur:
+                            continue
                         if not self._cpp_geometry.contains(pts[k_idx], True):
                             raise ValueError(
                                 f"Source {s_idx} trajectory keyframe {k_idx} at "

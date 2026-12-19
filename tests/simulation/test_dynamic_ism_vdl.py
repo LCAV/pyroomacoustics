@@ -1016,3 +1016,112 @@ def test_second_pass_review_regressions():
     pra.libroom.vdl_render(sig, s_idx, dels_sub, gns_sub, 0.35, out_s4, 16, 1024, 4)
     np.testing.assert_array_equal(out_s1, out_s4)
     assert np.min(out_s1[15:50]) > 0.999
+
+
+def test_physics_audit_regressions():
+    """Verify deep physics audit fixes: occlusion 1/d fade-out guard, Newton-Raphson
+    retarded-time accuracy at 100 m/s + supersonic rejection, exact hop alignment for
+    short non-integer duration, truncated-duration keyframe check, and moving-both discovery.
+    """
+    # 1. Doorway/L-corner occlusion fade-out must NOT suffer 1/d explosion when an
+    #    invalid mirror image passes right on top of the microphone.
+    corners = np.array(
+        [[0.0, 0.0], [6.0, 0.0], [6.0, 3.0], [3.0, 3.0], [3.0, 6.0], [0.0, 6.0]]
+    )
+    geo_l = RoomGeometry.from_floorplan(
+        corners, height=3.0, materials=pra.Material(0.2)
+    )
+    # Mic at [2.96, 2.86, 1.5]; source walks from [2.84, 3.22, 1.5] to [3.08, 2.74, 1.5]
+    # crossing the x=3.0 wall plane so its invalid mirror image across x=3.0 lands on
+    # [2.96, 2.86, 1.5] == mic (dist -> 0) during raised-cosine fade-out!
+    tr_corner = Trajectory.linear([2.84, 3.22, 1.5], [3.08, 2.74, 1.5], duration=0.2)
+    sim_l = Simulator(
+        geo_l,
+        fs=16000,
+        ism=ISMConfig(max_order=1),
+        rt=None,
+        rir=RIRConfig(hpf_enable=False),
+        dynamic=DynamicConfig(update_rate=200.0, visibility_fade_time=0.05),
+    )
+    dyn_l = sim_l.compute_dynamic(Source(tr_corner), Microphone([2.96, 2.86, 1.5]))
+    pair_l = dyn_l._ism_pairs[0][0]
+    # Without the d_min_vis floor, gain spiked > 1e4; with the fix, all gains stay bounded (< 20).
+    assert float(np.max(np.abs(pair_l.gains))) < 20.0
+    sig_l = np.sin(2.0 * np.pi * 500.0 * np.arange(int(0.2 * 16000)) / 16000)
+    y_l = dyn_l.render(sig_l)[0]
+    assert np.all(np.isfinite(y_l)) and float(np.max(np.abs(y_l))) < 20.0
+
+    # 2. Newton-Raphson retarded-time accuracy at 100 m/s (M = 0.29) + supersonic rejection
+    fs_d = 48000
+    c = 343.0
+    v_fast = 100.0
+    dur_fast = 0.4
+    # Source starts at x=0 moving toward mic at x=100 m
+    tr_fast = Trajectory.linear(
+        [0.0, 0.0, 0.0], [v_fast * dur_fast, 0.0, 0.0], duration=dur_fast
+    )
+    sim_an = Simulator(
+        AnechoicGeometry(),
+        fs=fs_d,
+        medium=Medium(c=c),
+        rir=RIRConfig(hpf_enable=False),
+    )
+    dyn_fast = sim_an.compute_dynamic(Source(tr_fast), Microphone([100.0, 0.0, 0.0]))
+    # Check exact analytical retarded time at t = 0.35 s (strictly interior to [0, 0.4]):
+    # t_e = (t - 100/c) / (1 - v/c), delay = (t - t_e) * fs
+    t_arr = dyn_fast.control_times
+    idx_check = int(np.argmin(np.abs(t_arr - 0.35)))
+    t_val = float(t_arr[idx_check])
+    t_e_exact = (t_val - 100.0 / c) / (1.0 - v_fast / c)
+    delay_exact_samp = (t_val - t_e_exact) * fs_d
+    delay_got_samp = float(dyn_fast._ism_pairs[0][0].delays_samples[0, idx_check])
+    assert abs(delay_got_samp - delay_exact_samp) < 1e-8
+
+    # Supersonic source (>= c) must raise ValueError
+    tr_super = Trajectory.linear([0.0, 0.0, 0.0], [350.0, 0.0, 0.0], duration=1.0)
+    with pytest.raises(ValueError, match="supersonic"):
+        sim_an.compute_dynamic(Source(tr_super), Microphone([500.0, 0.0, 0.0]))
+
+    # 3. Short non-integer duration < 1/update_rate keeps exact moving-receiver Doppler
+    dur_short = 0.04  # 0.04 * 10 Hz = 0.4 < 1.0!
+    v_rx = 25.0
+    tr_rx_short = Trajectory.linear(
+        [10.0, 0.0, 0.0], [10.0 - v_rx * dur_short, 0.0, 0.0], duration=dur_short
+    )
+    sim_short = Simulator(
+        AnechoicGeometry(),
+        fs=fs_d,
+        medium=Medium(c=c),
+        rir=RIRConfig(hpf_enable=False),
+        dynamic=DynamicConfig(update_rate=10.0),
+    )
+    dyn_short = sim_short.compute_dynamic(
+        Source([0.0, 0.0, 0.0]), Microphone(tr_rx_short)
+    )
+    # Control frame 1 must land on exact duration (no velocity stretching!)
+    assert abs(float(dyn_short.control_times[-1]) - dur_short) < 1e-12
+    # Delay slope d(tau)/dt must match -v_rx / c exactly
+    d_s = dyn_short._ism_pairs[0][0].delays_samples[0]
+    slope = (d_s[-1] - d_s[0]) / (dur_short * fs_d)
+    assert abs(slope - (-v_rx / c)) < 1e-6
+
+    # 4. Source trajectory leaving room AFTER explicit shorter `duration` succeeds
+    geo_sb = ShoeBoxGeometry([5.0, 4.0, 3.0], materials=pra.Material(0.2))
+    sim_sb = Simulator(geo_sb, fs=16000, ism=ISMConfig(max_order=1), rt=None)
+    tr_later_oob = Trajectory(
+        times=[0.0, 0.2, 0.5],
+        positions=[[1.0, 2.0, 1.5], [3.0, 2.0, 1.5], [20.0, 2.0, 1.5]],
+        interpolation="linear",
+    )
+    dyn_trunc = sim_sb.compute_dynamic(
+        Source(tr_later_oob), Microphone([4.0, 2.0, 1.5]), duration=0.15
+    )
+    assert dyn_trunc.duration == 0.15
+
+    # 5. Moving source + moving mic in non-convex L-shaped room discovers reflections cleanly
+    tr_m_l = Trajectory.linear([4.5, 1.5, 1.5], [1.5, 4.5, 1.5], duration=0.2)
+    tr_s_l = Trajectory.linear([1.2, 1.2, 1.5], [4.5, 1.8, 1.5], duration=0.2)
+    dyn_both_l = sim_l.compute_dynamic(Source(tr_s_l), Microphone(tr_m_l))
+    assert dyn_both_l._ism_pairs[0][0].delays_samples.shape[0] > 1
+    y_both_l = dyn_both_l.render(sig_l)
+    assert np.all(np.isfinite(y_both_l)) and np.max(np.abs(y_both_l)) > 0.05
