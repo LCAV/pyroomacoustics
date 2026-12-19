@@ -22,6 +22,7 @@ import pickle
 
 import numpy as np
 import pytest
+from scipy.signal import fftconvolve
 from scipy.spatial.transform import Rotation
 
 import pyroomacoustics as pra
@@ -811,3 +812,127 @@ def test_pr3b_review_regressions():
     # Complex matrix rejected by Rotation3D.from_matrix
     with pytest.raises(TypeError, match="complex"):
         Rotation3D.from_matrix(np.eye(3, dtype=np.complex128))
+
+
+def test_pr3b_acoustics_audit_regressions():
+    """Cover acoustics & DSP audit fixes:
+    1. Super-hemisphere partial grid (el >= -40 deg, MIT-KEMAR-like) rejects
+       bottom-hole chordal facets so floor reflections stay local (no ITD smear).
+    2. Stationary-hold RT causality: no premature crossfade drift before motion
+       begins, identical consecutive poses reuse one RT tensor, zero +3 dB bump,
+       and pickle preserves hold-run deduplication.
+    3. Zero-IR null vertex does not pull interpolated VDL onset delays toward 0.
+    """
+    fs = 48000
+
+    # 1. Super-hemisphere partial grid (el >= -40 deg, origin strictly INSIDE hull!)
+    pts_full = fibonacci_spherical_sampling(n_points=400)
+    mask_kemar = pts_full[2] >= np.sin(np.deg2rad(-40.0))
+    pts_kemar = pts_full[:, mask_kemar]
+    n_k = pts_kemar.shape[1]
+    ir_len = 64
+    n = np.arange(ir_len, dtype=np.float64)
+    irs_l = np.zeros((n_k, ir_len), dtype=np.float64)
+    for i in range(n_k):
+        # Left ear (+y): shorter delay on +y, longer on -y (ITD ~ +/-12 samples)
+        tau = 20.0 - 12.0 * pts_kemar[1, i]
+        x = n - tau
+        w = np.where(
+            np.abs(x) < 12.0,
+            np.i0(7.5 * np.sqrt(np.maximum(0.0, 1.0 - (x / 12.0) ** 2))) / np.i0(7.5),
+            0.0,
+        )
+        h = np.sinc(x) * w
+        irs_l[i] = h / np.sum(h)
+    d_kemar = MeasuredDirectivity(
+        Rotation3D([0.0], "z"), GridSphere(cartesian_points=pts_kemar), irs_l, fs
+    )
+    # Query a floor reflection arriving from left-below (el = -65 deg, az = +90 deg)
+    el_floor = np.deg2rad(-65.0)
+    u_floor_left = np.array([[0.0, np.cos(el_floor), np.sin(el_floor)]])
+    _, v_fl, w_fl, tau_fl = d_kemar.get_min_phase_interpolation(u_floor_left)
+    # All selected vertices must lie on the LEFT (+y) rim, NEVER across the head!
+    assert np.all(
+        pts_kemar[1, v_fl[0]] > 0.5
+    ), f"Bottom-hole chordal facet leaked opposite-side vertex: y={pts_kemar[1, v_fl[0]]}"
+    # Left-ear delay on the left rim (~11 samples), NOT smeared to ~20 samples!
+    assert float(tau_fl[0]) < 14.0, f"Floor reflection ITD smeared: tau={tau_fl[0]:.2f}"
+    np.testing.assert_allclose(np.sum(w_fl), 1.0, atol=1e-12)
+
+    # 2. Zero-IR null vertex must NOT pull onset delay toward 0
+    irs_null = irs_l.copy()
+    # Set every vertex near +x to constant tau = 20.0, and zero out the nearest vertex to +x
+    for i in range(n_k):
+        tau = 20.0
+        x = n - tau
+        w = np.where(
+            np.abs(x) < 12.0,
+            np.i0(7.5 * np.sqrt(np.maximum(0.0, 1.0 - (x / 12.0) ** 2))) / np.i0(7.5),
+            0.0,
+        )
+        h = np.sinc(x) * w
+        irs_null[i] = h / np.sum(h)
+    null_idx = int(np.argmax(pts_kemar[0]))
+    irs_null[null_idx] = 0.0
+    d_null = MeasuredDirectivity(
+        Rotation3D([0.0], "z"), GridSphere(cartesian_points=pts_kemar), irs_null, fs
+    )
+    # Query slightly offset from the null vertex so the null has > 0.5 weight alongside 2 nonzero neighbors
+    p_null = pts_kemar[:, null_idx]
+    q_near_null = p_null + np.array([0.0, 0.03, 0.02])
+    q_near_null /= np.linalg.norm(q_near_null)
+    _, v_nn, w_nn, tau_nn = d_null.get_min_phase_interpolation(q_near_null[None, :])
+    assert null_idx in v_nn[0]
+    assert (
+        abs(float(tau_nn[0]) - 20.0) < 0.2
+    ), f"Zero-IR null pulled onset delay toward 0: got {tau_nn[0]:.2f}"
+
+    # 3. Stationary-hold RT causality + pose deduplication + pickle
+    fs_rt = 16000
+    geo = ShoeBoxGeometry(
+        [6.0, 5.0, 3.2], materials=pra.Material(energy_absorption=0.3, scattering=0.4)
+    )
+    # Stationary on [0.0, 0.4 s], moves 1.5 m on [0.4, 0.8 s], stationary on [0.8, 1.0 s]
+    tr_hold = Trajectory(
+        times=[0.0, 0.4, 0.8, 1.0],
+        positions=[
+            [1.5, 2.0, 1.5],
+            [1.5, 2.0, 1.5],
+            [3.0, 2.0, 1.5],
+            [3.0, 2.0, 1.5],
+        ],
+        interpolation="linear",
+    )
+    sim_rt = Simulator(
+        geo,
+        fs=fs_rt,
+        ism=None,
+        rt=RayTracingConfig(n_rays=800, receiver_radius=0.5, time_thres=0.2),
+        rir=RIRConfig(hpf_enable=False),
+        dynamic=DynamicConfig(update_rate=100.0, rt_max_dist=0.6),
+    )
+    dyn_hold = sim_rt.compute_dynamic(
+        Source(tr_hold), Microphone([4.5, 2.5, 1.5]), seed=99
+    )
+    anchors = dyn_hold.rt_anchor_times
+    assert anchors is not None and len(anchors) >= 3
+    # Pre-motion anchor inserted right at t = 0.4 s (end of stationary hold)
+    assert np.isclose(anchors[0], 0.0, atol=1e-9)
+    assert np.isclose(anchors[1], 0.4, atol=0.015)
+    # Consecutive identical-pose anchors share the exact same RIR tensor (no extra RT)
+    assert dyn_hold._rt_data is not None
+    assert dyn_hold._rt_data.anchor_rirs[0] is dyn_hold._rt_data.anchor_rirs[1]
+
+    # Output during [0.0, 0.4 s) must match pure convolution with anchor 0 bit-for-bit
+    # (exact causality: zero premature drift and zero +3 dB coherent crossfade bump!)
+    sig = np.random.default_rng(11).standard_normal(int(1.0 * fs_rt))
+    y_hold = dyn_hold.render(sig)[0]
+    h0 = dyn_hold._rt_data.anchor_rirs[0][0, 0]
+    y_ref0 = fftconvolve(sig, h0)
+    n_hold = int(round(anchors[1] * fs_rt))
+    np.testing.assert_allclose(y_hold[:n_hold], y_ref0[:n_hold], atol=1e-12)
+
+    # Pickling preserves identical-pose sharing & bit-exact output
+    dyn_hold_p = pickle.loads(pickle.dumps(dyn_hold))
+    assert dyn_hold_p._rt_data.anchor_rirs[0] is dyn_hold_p._rt_data.anchor_rirs[1]
+    np.testing.assert_allclose(dyn_hold_p.render(sig)[0], y_hold, atol=1e-12)

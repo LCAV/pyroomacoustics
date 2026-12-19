@@ -407,14 +407,15 @@ def select_rt_anchor_times(
     anchor_indices = [0]
     ref_pos = [p[0] for p in pos_tracks]
     ref_rot = [r[0] if r is not None else None for r in rot_tracks]
+    last_still_idx = 0
 
     for j in range(1, n_act):
-        triggered = False
+        max_disp = 0.0
+        max_angle = 0.0
         for o_idx in range(len(all_objs)):
             disp = float(np.linalg.norm(pos_tracks[o_idx][j] - ref_pos[o_idx]))
-            if disp >= rt_max_dist:
-                triggered = True
-                break
+            if disp > max_disp:
+                max_disp = disp
             r_track = rot_tracks[o_idx]
             if r_track is not None:
                 r_ref = ref_rot[o_idx]
@@ -423,13 +424,19 @@ def select_rt_anchor_times(
                 angle_deg = math.degrees(
                     math.acos(max(-1.0, min(1.0, 0.5 * (tr_val - 1.0))))
                 )
-                if angle_deg >= rt_max_angle:
-                    triggered = True
-                    break
-        if triggered:
+                if angle_deg > max_angle:
+                    max_angle = angle_deg
+        if max_disp <= 1e-9 and max_angle <= 1e-6:
+            last_still_idx = j
+        elif max_disp >= rt_max_dist or max_angle >= rt_max_angle:
+            # Insert a pre-motion anchor at the end of any stationary hold so
+            # RT crossfading never starts prematurely before motion begins.
+            if last_still_idx > anchor_indices[-1]:
+                anchor_indices.append(last_still_idx)
             anchor_indices.append(j)
             ref_pos = [p[j] for p in pos_tracks]
             ref_rot = [r[j] if r is not None else None for r in rot_tracks]
+            last_still_idx = j
 
     # Always include final timestamp if any transducer moved/rotated since last anchor.
     last_idx = n_act - 1
@@ -454,6 +461,8 @@ def select_rt_anchor_times(
                     moved_since_last = True
                     break
         if moved_since_last:
+            if last_still_idx > anchor_indices[-1]:
+                anchor_indices.append(last_still_idx)
             anchor_indices.append(last_idx)
 
     times = np.array([float(t_active[i]) for i in anchor_indices], dtype=np.float64)
@@ -753,56 +762,83 @@ def _render_rt_anchors(
     s_a_raw = [max(0, int(round(float(t_a) * fs))) for t_a in rt_data.anchor_times]
     s_a_raw[0] = 0
 
+    # Collapse consecutive identical-pose anchors (stationary holds sharing the
+    # same RIR tensor) into unique runs `(rir_tensor, s_hold_lo, s_hold_hi)` so
+    # holds stay at constant weight 1.0 with a single FFT and zero +3 dB boost.
+    runs: List[Tuple[np.ndarray, int, int]] = []
     for a in range(n_anchors):
-        h_a = rt_data.anchor_rirs[a][rx, tx]
-        if h_a.size == 0 or not np.any(h_a != 0.0):
+        arr = rt_data.anchor_rirs[a]
+        s_curr = s_a_raw[a]
+        if runs and runs[-1][0] is arr:
+            runs[-1] = (runs[-1][0], runs[-1][1], s_curr)
+        else:
+            runs.append((arr, s_curr, s_curr))
+
+    n_runs = len(runs)
+    if n_runs == 1:
+        h0 = runs[0][0][rx, tx]
+        if h0.size == 0 or not np.any(h0 != 0.0):
+            return
+        conv = fftconvolve(sig, h0)
+        n_copy = min(n_out, conv.shape[0])
+        out_buf[:n_copy] += conv[:n_copy]
+        return
+
+    for u in range(n_runs):
+        arr_u, s_hold_lo, s_hold_hi = runs[u]
+        h_u = arr_u[rx, tx]
+        if h_u.size == 0 or not np.any(h_u != 0.0):
             continue
-        out_lo = 0 if a == 0 else s_a_raw[a - 1]
+        out_lo = 0 if u == 0 else runs[u - 1][2]
         if out_lo >= n_out:
             continue
-        out_hi = min(n_out, s_a_raw[a + 1]) if (a + 1 < n_anchors) else n_out
+        out_hi = min(n_out, runs[u + 1][1]) if (u + 1 < n_runs) else n_out
         if out_lo >= out_hi:
             continue
 
         sig_end = min(sig.shape[0], out_hi)
         if sig_end == 0 or not np.any(sig[:sig_end] != 0.0):
             continue
-        conv = fftconvolve(sig[:sig_end], h_a)
+        conv = fftconvolve(sig[:sig_end], h_u)
         avail_hi = min(out_hi, conv.shape[0])
         if avail_hi <= out_lo:
             continue
 
-        # Left equal-power fade-in over [s_{a-1}, min(s_a, avail_hi)) using
-        # unclamped anchor span `b_in_full = s_a_raw[a] - s_a_raw[a - 1]`.
-        if a > 0:
-            s_prev = s_a_raw[a - 1]
-            s_curr_raw = s_a_raw[a]
-            b_in_full = s_curr_raw - s_prev
-            hi_in = min(s_curr_raw, avail_hi)
-            if b_in_full > 0 and hi_in > s_prev:
-                n_seg = hi_in - s_prev
+        # 1. Left equal-power fade-in over [prev_hold_hi, min(s_hold_lo, avail_hi))
+        #    using unclamped span `b_in_full = s_hold_lo - prev_hold_hi`.
+        if u > 0:
+            s_prev_end = runs[u - 1][2]
+            b_in_full = s_hold_lo - s_prev_end
+            hi_in = min(s_hold_lo, avail_hi)
+            if b_in_full > 0 and hi_in > s_prev_end:
+                n_seg = hi_in - s_prev_end
                 alpha = np.arange(n_seg, dtype=np.float64) / float(b_in_full)
-                out_buf[s_prev:hi_in] += (
-                    np.sin(0.5 * math.pi * alpha) * conv[s_prev:hi_in]
+                out_buf[s_prev_end:hi_in] += (
+                    np.sin(0.5 * math.pi * alpha) * conv[s_prev_end:hi_in]
                 )
 
-        # Right equal-power fade-out over [s_a, min(s_{a+1}, avail_hi)) using
-        # unclamped anchor span `b_out_full = s_a_raw[a + 1] - s_a_raw[a]`,
-        # or constant 1.0 hold through ring-out for the final anchor.
-        s_curr_raw = s_a_raw[a]
-        if avail_hi > s_curr_raw:
-            if a + 1 < n_anchors:
-                s_next_raw = s_a_raw[a + 1]
-                b_out_full = s_next_raw - s_curr_raw
-                hi_out = min(s_next_raw, avail_hi)
-                if b_out_full > 0 and hi_out > s_curr_raw:
-                    n_seg = hi_out - s_curr_raw
+        # 2. Constant 1.0 hold over any stationary interval [s_hold_lo, s_hold_hi).
+        if s_hold_hi > s_hold_lo and avail_hi > s_hold_lo:
+            hi_hold = min(s_hold_hi, avail_hi)
+            if hi_hold > s_hold_lo:
+                out_buf[s_hold_lo:hi_hold] += conv[s_hold_lo:hi_hold]
+
+        # 3. Right equal-power fade-out over [s_hold_hi, min(next_hold_lo, avail_hi))
+        #    using unclamped span `b_out_full = next_hold_lo - s_hold_hi`,
+        #    or constant 1.0 hold through ring-out for the final run.
+        if avail_hi > s_hold_hi:
+            if u + 1 < n_runs:
+                s_next_start = runs[u + 1][1]
+                b_out_full = s_next_start - s_hold_hi
+                hi_out = min(s_next_start, avail_hi)
+                if b_out_full > 0 and hi_out > s_hold_hi:
+                    n_seg = hi_out - s_hold_hi
                     alpha = np.arange(n_seg, dtype=np.float64) / float(b_out_full)
-                    out_buf[s_curr_raw:hi_out] += (
-                        np.cos(0.5 * math.pi * alpha) * conv[s_curr_raw:hi_out]
+                    out_buf[s_hold_hi:hi_out] += (
+                        np.cos(0.5 * math.pi * alpha) * conv[s_hold_hi:hi_out]
                     )
             else:
-                out_buf[s_curr_raw:avail_hi] += conv[s_curr_raw:avail_hi]
+                out_buf[s_hold_hi:avail_hi] += conv[s_hold_hi:avail_hi]
 
 
 @dataclass(frozen=True)

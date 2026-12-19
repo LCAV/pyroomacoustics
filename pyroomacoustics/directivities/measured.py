@@ -127,6 +127,10 @@ def _build_spherical_triangulation(local_dirs: np.ndarray):
     if np.any(norms <= 1e-12):
         return None
     pts_u = pts / norms
+    _, uniq_idx = np.unique(np.round(pts_u, 5), axis=0, return_index=True)
+    uniq_pts = pts_u[uniq_idx]
+    if uniq_pts.shape[0] < 4:
+        return None
     try:
         hull = ConvexHull(pts_u)
     except (QhullError, ValueError):
@@ -135,10 +139,28 @@ def _build_spherical_triangulation(local_dirs: np.ndarray):
     simplices_raw = np.asarray(hull.simplices, dtype=np.int32)
     verts = pts_u[simplices_raw]  # (T, 3, 3)
     dets = np.linalg.det(verts)
+    offsets = hull.equations[:, 3]
+    # Compute each vertex's nearest distinct neighbor angle on S^2 (ignoring
+    # repeated pole entries) so hole-closing chordal facets on partial grids
+    # (e.g., MIT KEMAR el >= -40 deg, CIPIC, ARI) can be rejected cleanly via
+    # their empty circumcap radius arccos(-offset).
+    k_nn_u = min(4, uniq_pts.shape[0])
+    d_q, _ = cKDTree(uniq_pts).query(pts_u, k=k_nn_u)
+    if d_q.ndim == 1:
+        d_q = d_q[:, None]
+    d_distinct = np.where(d_q > 1e-5, d_q, np.inf)
+    nn_chord = np.min(d_distinct, axis=-1)
+    nn_chord = np.where(np.isfinite(nn_chord), nn_chord, d_q[:, -1])
+    nn_angle = 2.0 * np.arcsin(np.clip(0.5 * nn_chord, 0.0, 1.0))
+    local_nn = np.max(nn_angle[simplices_raw], axis=-1)
+    cap_radius = np.arccos(np.clip(-offsets, -1.0, 1.0))
+    max_cap = np.maximum(3.0 * local_nn, math.radians(10.0))
+
     # True outward spherical Delaunay facets have the origin strictly on the
-    # interior (negative) side of the facet hyperplane: n . 0 + offset < 0.
-    # This rejects back-closing rim facets on single-hemisphere / cap grids.
-    valid = (np.abs(dets) > 1e-10) & (hull.equations[:, 3] < -1e-7)
+    # interior (negative) side of the facet hyperplane (offset < 0, rejecting
+    # back-closing rim facets on sub-hemisphere caps) and an empty circumcap
+    # consistent with local grid spacing (rejecting bottom/polar hole chords).
+    valid = (np.abs(dets) > 1e-10) & (offsets < -1e-7) & (cap_radius <= max_cap)
     if not np.any(valid):
         return None
 
@@ -190,7 +212,7 @@ def _query_spherical_barycentric(
     if tri is not None:
         simplices = tri["simplices"]
         m_inv = tri["M_inv"]
-        k_cand = min(16, simplices.shape[0])
+        k_cand = min(32, simplices.shape[0])
         _, cand = tri["centroid_tree"].query(u, k=k_cand)
         if cand.ndim == 1:
             cand = cand[:, None]
@@ -252,16 +274,20 @@ def _decompose_min_phase_and_onset(irs: np.ndarray, fs: float):
     if n_grid == 0 or ir_len == 0:
         h_empty = np.zeros((n_grid, ir_len), dtype=np.float64)
         tau_empty = np.zeros(n_grid, dtype=np.float64)
+        nz_empty = np.zeros(n_grid, dtype=bool)
         h_empty.setflags(write=False)
         tau_empty.setflags(write=False)
-        return h_empty, tau_empty
+        nz_empty.setflags(write=False)
+        return h_empty, tau_empty, nz_empty
 
     if ir_len == 1:
         h_out = np.array(h, dtype=np.float64, copy=True)
         tau_out = np.zeros(n_grid, dtype=np.float64)
+        nz_out = np.abs(h_out[:, 0]) > 1e-15
         h_out.setflags(write=False)
         tau_out.setflags(write=False)
-        return h_out, tau_out
+        nz_out.setflags(write=False)
+        return h_out, tau_out, nz_out
 
     n_fft = 1 << int(math.ceil(math.log2(max(4 * ir_len, 512))))
     H = sp_fft.rfft(h, n=n_fft, axis=-1)
@@ -297,6 +323,12 @@ def _decompose_min_phase_and_onset(irs: np.ndarray, fs: float):
     mag_sq = mag * mag
     total_spec_e = np.sum(mag_sq, axis=-1)
     lp_spec_e = np.sum(mag_sq * lp[None, :], axis=-1)
+    lp_weight_sum = max(float(np.sum(lp)), 1e-12)
+    # Sample-rate-invariant ratio of mean PSD in the low-pass band vs full band
+    # (1.0 for a flat-spectrum impulse at any fs; << 1 for >3 kHz high-pass IRs).
+    lp_psd_ratio = (lp_spec_e / lp_weight_sum) / np.maximum(
+        total_spec_e / float(freqs.shape[0]), 1e-30
+    )
     xcorr = sp_fft.irfft(lp[None, :] * H * np.conj(H_min), n=n_fft, axis=-1)
 
     onset_delays = np.zeros(n_grid, dtype=np.float64)
@@ -305,14 +337,16 @@ def _decompose_min_phase_and_onset(irs: np.ndarray, fs: float):
             h_min[i] = 0.0
             continue
         # Fallback to 4x-oversampled broadband cross-correlation for high-pass /
-        # >3 kHz IRs with < 5% of spectral energy inside the low-pass band.
+        # >3 kHz IRs whose low-pass mean PSD is < 15% of the broadband mean PSD.
         # Oversampling prevents high-frequency negative sidelobes from beating a
-        # half-sample-straddling mainlobe peak.
-        if lp_spec_e[i] < 0.05 * total_spec_e[i]:
+        # half-sample-straddling mainlobe peak; Nyquist bin is halved for exact
+        # zero-padded real IFFT scaling.
+        if lp_psd_ratio[i] < 0.15:
             os_factor = 4
             n_xc = os_factor * n_fft
             spec_bb = np.zeros(n_xc // 2 + 1, dtype=np.complex128)
             spec_bb[: H.shape[1]] = H[i] * np.conj(H_min[i])
+            spec_bb[n_fft // 2] *= 0.5
             xc_os = sp_fft.irfft(spec_bb, n=n_xc)
             k0_os = int(np.argmax(np.abs(xc_os[: ir_len * os_factor])))
             y0 = float(xc_os[k0_os])
@@ -353,9 +387,11 @@ def _decompose_min_phase_and_onset(irs: np.ndarray, fs: float):
             delta = 0.0
         onset_delays[i] = max(0.0, float(k0) + delta)
 
+    is_nonzero = np.ascontiguousarray(~is_zero, dtype=bool)
     h_min.setflags(write=False)
     onset_delays.setflags(write=False)
-    return h_min, onset_delays
+    is_nonzero.setflags(write=False)
+    return h_min, onset_delays, is_nonzero
 
 
 class MeasuredDirectivityEnergyDistribution(random.distributions.Distribution):
@@ -721,10 +757,10 @@ class MeasuredDirectivity(Directivity):
                 ):
                     self._min_phase_data = self._min_phase_cache["data"]
                 else:
-                    h_min, onset_delays = _decompose_min_phase_and_onset(
+                    h_min, onset_delays, is_nonzero = _decompose_min_phase_and_onset(
                         self._irs, self.fs
                     )
-                    self._min_phase_data = (h_min, onset_delays)
+                    self._min_phase_data = (h_min, onset_delays, is_nonzero)
                     if self._min_phase_cache is not None:
                         self._min_phase_cache["data"] = self._min_phase_data
 
@@ -748,7 +784,7 @@ class MeasuredDirectivity(Directivity):
         onset_delays : ndarray, shape (N,), float64
             Interpolated fractional onset delays in samples.
         """
-        (h_min, onset_delays), (tri,) = self._get_min_phase_decomposition()
+        (h_min, onset_delays, is_nonzero), (tri,) = self._get_min_phase_decomposition()
         dirs = np.asarray(directions, dtype=np.float64)
         if dirs.ndim != 2 or dirs.shape[1] != 3:
             raise ValueError(
@@ -763,7 +799,14 @@ class MeasuredDirectivity(Directivity):
         verts, weights = _query_spherical_barycentric(
             local_u, self._local_dirs, self._local_kdtree, tri
         )
-        interp_delays = np.sum(weights * onset_delays[verts], axis=-1)
+        # Exclude exact-zero null vertices from onset-delay interpolation so
+        # rotating past a null does not pull the VDL delay toward 0.
+        nz_w = weights * is_nonzero[verts]
+        nz_sum = np.sum(nz_w, axis=-1, keepdims=True)
+        eff_w = np.where(
+            nz_sum > 1e-12, nz_w / np.where(nz_sum > 1e-12, nz_sum, 1.0), weights
+        )
+        interp_delays = np.sum(eff_w * onset_delays[verts], axis=-1)
         return h_min, verts, weights, interp_delays
 
     def get_response_cartesian(self, directions, magnitude=False):

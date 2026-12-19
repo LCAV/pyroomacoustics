@@ -811,12 +811,14 @@ class Simulator:
             0, np.iinfo(np.uint64).max, size=n_anchors, dtype=np.uint64
         )
         anchor_rirs: List[np.ndarray] = []
+        prev_pose_key = None
         pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         try:
             for a_idx in range(n_anchors):
                 t_a = np.array([float(anchor_times[a_idx])], dtype=np.float64)
                 anchor_rng = np.random.default_rng(int(anchor_seeds[a_idx]))
                 rot_dir_cache = {}
+                pose_parts: List[bytes] = []
 
                 def _get_rotated_dir(d, rot_mat):
                     if d is None:
@@ -836,11 +838,14 @@ class Simulator:
                 for s in src_tuple:
                     pos = _eval_pos_clamped(s, t_a, max_time=duration)[0]
                     rot = _eval_rot_clamped(s, t_a, max_time=duration)[0]
-                    p_key = (pos + 0.0).tobytes()
-                    u_s = src_pos_to_uidx.get(p_key)
+                    p_bytes = (pos + 0.0).tobytes()
+                    pose_parts.append(p_bytes)
+                    if any(_is_directional_directivity(d) for d in s.directivities):
+                        pose_parts.append((rot + 0.0).tobytes())
+                    u_s = src_pos_to_uidx.get(p_bytes)
                     if u_s is None:
                         u_s = len(unique_src_positions)
-                        src_pos_to_uidx[p_key] = u_s
+                        src_pos_to_uidx[p_bytes] = u_s
                         unique_src_positions.append(pos)
                     for d in s.directivities:
                         tx_positions.append(pos)
@@ -854,15 +859,27 @@ class Simulator:
                 for m in mic_tuple:
                     pos = _eval_pos_clamped(m, t_a, max_time=duration)[0]
                     rot = _eval_rot_clamped(m, t_a, max_time=duration)[0]
-                    p_key = (pos + 0.0).tobytes()
-                    u_m = mic_pos_to_uidx.get(p_key)
+                    p_bytes = (pos + 0.0).tobytes()
+                    pose_parts.append(p_bytes)
+                    if any(_is_directional_directivity(d) for d in m.directivities):
+                        pose_parts.append((rot + 0.0).tobytes())
+                    u_m = mic_pos_to_uidx.get(p_bytes)
                     if u_m is None:
                         u_m = len(unique_mic_positions)
-                        mic_pos_to_uidx[p_key] = u_m
+                        mic_pos_to_uidx[p_bytes] = u_m
                         unique_mic_positions.append(pos)
                     for d in m.directivities:
                         rx_dirs.append(_get_rotated_dir(d, rot))
                         rx_to_umic.append(u_m)
+
+                # Reuse the previous anchor's RIR tensor when all transducer
+                # poses are identical across a stationary hold (no extra ray
+                # tracing, and `_render_rt_anchors` holds weight=1.0 cleanly).
+                pose_key = tuple(pose_parts)
+                if prev_pose_key is not None and pose_key == prev_pose_key:
+                    anchor_rirs.append(anchor_rirs[-1])
+                    continue
+                prev_pose_key = pose_key
 
                 umic_locs_f64 = np.vstack(unique_mic_positions)
                 umic_locs_f32 = np.ascontiguousarray(umic_locs_f64, dtype=np.float32)
@@ -1240,7 +1257,7 @@ class Simulator:
         dynamic: Optional[DynamicConfig] = None,
         seed: SeedLike = None,
     ) -> DynamicResult:
-        """
+        r"""
         Compute a signal-independent dynamic (moving source / receiver)
         acoustic scene using continuous retarded-time ISM path tracking and
         the C++ Variable Delay Line (VDL) renderer.
@@ -1264,6 +1281,17 @@ class Simulator:
         Returns
         -------
         DynamicResult
+
+        Notes
+        -----
+        When ray tracing is enabled, coarse spatial/angular RT anchors are
+        crossfaded with an equal-power (:math:`\cos/\sin`) envelope designed
+        for uncorrelated diffuse late reverberation in hybrid ISM + RT mode.
+        Running in RT-only mode (``ism=None``) does not model coherent
+        direct-path Doppler shifts, and rotating-in-place direct arrivals can
+        interfere across equal-power crossfades; enable at least
+        ``ISMConfig(max_order=0)`` whenever accurate moving direct-sound
+        propagation is required.
         """
         if self._ism is None and self._rt is None:
             raise ValueError(
