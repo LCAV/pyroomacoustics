@@ -997,8 +997,12 @@ void vdl_render(const py::buffer signals_buf,
   auto gains =
       py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(
           gains_buf);
-  auto output_raw = py::array::ensure(output_buf);
-  if (!signals || !signal_indices || !delays || !gains || !output_raw) {
+  if (!py::isinstance<py::array>(output_buf)) {
+    throw std::runtime_error(
+        "vdl_render: output must be a writeable C-contiguous float64 numpy array.");
+  }
+  auto output_raw = py::cast<py::array>(output_buf);
+  if (!signals || !signal_indices || !delays || !gains) {
     throw std::runtime_error("vdl_render: invalid buffer argument.");
   }
   require_writeable_c_contiguous(output_raw, "output");
@@ -1017,12 +1021,15 @@ void vdl_render(const py::buffer signals_buf,
     throw std::runtime_error("vdl_render: gains must be 2D.");
   if (output.ndim() != 1)
     throw std::runtime_error("vdl_render: output must be 1D.");
-  if (!std::isfinite(hop_samples) || hop_samples <= 0.0)
+  if (!std::isfinite(hop_samples) || hop_samples <= 0.0 ||
+      !std::isfinite(1.0 / hop_samples))
     throw std::runtime_error("vdl_render: hop_samples must be finite and > 0.");
-  if (vdl_taps < 4 || (vdl_taps & 1) != 0)
-    throw std::runtime_error("vdl_render: vdl_taps must be an even int >= 4.");
-  if (lut_phases < 1)
-    throw std::runtime_error("vdl_render: lut_phases must be >= 1.");
+  if (vdl_taps < 4 || (vdl_taps & 1) != 0 || vdl_taps > 65536)
+    throw std::runtime_error(
+        "vdl_render: vdl_taps must be an even int in [4, 65536].");
+  if (lut_phases < 1 || lut_phases > (static_cast<size_t>(1) << 24))
+    throw std::runtime_error(
+        "vdl_render: lut_phases must be in [1, 16777216].");
 
   const size_t n_unique = static_cast<size_t>(signals.shape(0));
   const size_t n_in = static_cast<size_t>(signals.shape(1));
@@ -1175,11 +1182,13 @@ void vdl_render(const py::buffer signals_buf,
     }
   };
 
-  constexpr size_t kMinWorkPerThread = 131072;
+  constexpr uint64_t kMinWorkPerThread = 131072;
   const size_t max_threads = std::max<size_t>(1, num_threads);
-  const size_t total_work = n_paths * n_out;
-  const size_t n_workers = std::min<size_t>(
-      max_threads, std::max<size_t>(1, total_work / kMinWorkPerThread));
+  const uint64_t total_work =
+      static_cast<uint64_t>(n_paths) * static_cast<uint64_t>(n_out);
+  const uint64_t est_workers = std::max<uint64_t>(1, total_work / kMinWorkPerThread);
+  const size_t n_workers = static_cast<size_t>(
+      std::min<uint64_t>(static_cast<uint64_t>(max_threads), est_workers));
 
   if (n_workers == 1) {
     render_slice(0, n_out);

@@ -226,9 +226,10 @@ def _normalize_render_signals(
     for idx, (sig, d_sec) in enumerate(zip(sig_list, delay_sec)):
         if not math.isfinite(d_sec) or d_sec < 0.0:
             raise ValueError(f"delays[{idx}] must be finite and >= 0 (got {d_sec}).")
-        d_samp = int(round(d_sec * fs))
+        d_samp = int(math.floor(d_sec * fs))
         delay_samples.append(d_samp)
-        if sig is None:
+        if sig is None or sig.shape[0] == 0:
+            sig_list[idx] = None
             continue
         if not np.all(np.isfinite(sig)):
             raise ValueError(f"signals[{idx}] contains non-finite values.")
@@ -350,7 +351,7 @@ class DynamicResult:
     ):
         self._fs: Union[int, float] = fs
         self._duration: float = float(duration)
-        ct = np.ascontiguousarray(control_times, dtype=np.float64)
+        ct = np.array(control_times, dtype=np.float64, order="C", copy=True)
         ct.setflags(write=False)
         self._control_times: np.ndarray = ct
         self._hop_samples: float = float(hop_samples)
@@ -371,7 +372,7 @@ class DynamicResult:
         self._static_mic_positions: Optional[np.ndarray] = (
             None
             if static_mic_positions is None
-            else np.ascontiguousarray(static_mic_positions, dtype=np.float64)
+            else np.array(static_mic_positions, dtype=np.float64, order="C", copy=True)
         )
         if self._static_mic_positions is not None:
             self._static_mic_positions.setflags(write=False)
@@ -547,16 +548,25 @@ class DynamicResult:
             else:
                 n_filt, f_len = pair.path_filters.shape
                 trim = pair.filter_trim_offset
-                filt_len = sig.shape[0] + f_len - 1 - trim
+                # Keep full convolution (including linear-phase pre-ringing before
+                # `trim`) and shift VDL delays by `-trim` so pre-ringing lands at
+                # causal output times `d - trim >= 0`, matching static compute_ism_rir.
+                filt_len = sig.shape[0] + f_len - 1
                 if n_filt <= filter_chunk_size:
                     sig_bank = np.empty((n_filt, filt_len), dtype=np.float64)
                     for f_idx in range(n_filt):
-                        conv = fftconvolve(sig, pair.path_filters[f_idx])
-                        sig_bank[f_idx] = conv[trim : trim + filt_len]
+                        sig_bank[f_idx] = fftconvolve(sig, pair.path_filters[f_idx])
+                    eff_del = (
+                        pair.delays_samples
+                        if trim == 0
+                        else np.ascontiguousarray(
+                            pair.delays_samples - float(trim), dtype=np.float64
+                        )
+                    )
                     libroom.vdl_render(
                         sig_bank,
                         pair.filter_indices,
-                        pair.delays_samples,
+                        eff_del,
                         pair.gains,
                         self._hop_samples,
                         out_buf,
@@ -576,15 +586,16 @@ class DynamicResult:
                             pair.filter_indices[mask] - f0, dtype=np.int32
                         )
                         sub_del = np.ascontiguousarray(
-                            pair.delays_samples[mask], dtype=np.float64
+                            pair.delays_samples[mask] - float(trim), dtype=np.float64
                         )
                         sub_gain = np.ascontiguousarray(
                             pair.gains[mask], dtype=np.float64
                         )
                         sig_bank = np.empty((f1 - f0, filt_len), dtype=np.float64)
                         for local_f, f_idx in enumerate(range(f0, f1)):
-                            conv = fftconvolve(sig, pair.path_filters[f_idx])
-                            sig_bank[local_f] = conv[trim : trim + filt_len]
+                            sig_bank[local_f] = fftconvolve(
+                                sig, pair.path_filters[f_idx]
+                            )
                         libroom.vdl_render(
                             sig_bank,
                             sub_idx,
@@ -1177,22 +1188,28 @@ def build_dynamic_ism_scene(
     # Use exact hop_samples / fs grid so control frame j aligns with j * hop_samples.
     t_ctrl = np.arange(n_frames, dtype=np.float64) * (hop_samples / float(fs))
     t_active = np.minimum(t_ctrl, duration)
+    # Number of unique active frames (remaining ring-out frames repeat `duration`).
+    n_unique_active = min(n_frames, int(np.sum(t_ctrl < duration)) + 1)
+    active_frame_mask = t_ctrl <= duration + 1e-12
+    if not np.any(active_frame_mask):
+        active_frame_mask[0] = True
 
-    # Validate moving source trajectories on the full active control grid (catches
+    # Validate moving source trajectories on the unique active control grid (catches
     # cubic-spline overshoot outside room walls between keyframes).
     if not is_anechoic:
         assert cpp_geometry is not None
+        t_check = t_active[:n_unique_active]
         for s_idx, src in enumerate(sources):
             if src.is_moving:
                 s_pts = np.ascontiguousarray(
-                    _eval_pos_clamped(src, t_active, max_time=duration),
+                    _eval_pos_clamped(src, t_check, max_time=duration),
                     dtype=np.float32,
                 )
                 for f_idx in range(s_pts.shape[0]):
                     if not cpp_geometry.contains(s_pts[f_idx], True):
                         raise ValueError(
                             f"Source {s_idx} trajectory leaves the room at t="
-                            f"{float(t_active[f_idx]):.4f} s "
+                            f"{float(t_check[f_idx]):.4f} s "
                             f"(position {s_pts[f_idx].tolist()})."
                         )
 
@@ -1228,11 +1245,12 @@ def build_dynamic_ism_scene(
     else:
         assert cpp_geometry is not None
         for m_pos in mic_pos_by_obj:
-            pts_f32 = np.ascontiguousarray(m_pos, dtype=np.float32)
-            inside = np.array(
-                [cpp_geometry.contains(pts_f32[j], True) for j in range(n_frames)],
-                dtype=bool,
-            )
+            pts_f32 = np.ascontiguousarray(m_pos[:n_unique_active], dtype=np.float32)
+            inside = np.empty(n_frames, dtype=bool)
+            for j in range(n_unique_active):
+                inside[j] = cpp_geometry.contains(pts_f32[j], True)
+            if n_unique_active < n_frames:
+                inside[n_unique_active:] = inside[n_unique_active - 1]
             mic_inside_by_obj.append(inside)
 
     # Precompute geometry-wide wall arrays once
@@ -1319,6 +1337,19 @@ def build_dynamic_ism_scene(
         for s_idx, src in enumerate(sources):
             src_needs_rot = any(d is not None for d in src.directivities)
             if is_anechoic or is_shoebox:
+                if mic_inside is not None and not np.any(mic_inside):
+                    geom_cache[(m_idx, s_idx)] = (
+                        np.zeros((0, n_frames), dtype=np.float64),
+                        np.zeros((0, n_frames), dtype=np.float64),
+                        np.zeros((0, n_frames, 3), dtype=np.float64),
+                        np.zeros((0, n_frames, 3), dtype=np.float64),
+                        None,
+                        np.zeros(0, dtype=np.int32),
+                        None,
+                        0,
+                        0.0,
+                    )
+                    continue
                 H, b, band_att, signs = sb_H, sb_b, sb_att, sb_signs
                 t_emit, s_pos, img_pos, dist = _solve_retarded_positions(
                     src,
@@ -1428,13 +1459,15 @@ def build_dynamic_ism_scene(
                 ).reshape(n_p, n_frames, 3)[active_mask]
                 vis_smooth = _raised_cosine_smooth(vis_raw, fade_frames)
 
-            # Mean visible distance per path (for air absorption LTI filter)
-            vis_w = np.maximum(vis_smooth, 0.0)
+            # Mean visible distance per path over active frames [0, duration]
+            # (excluding endpoint-clamped ring-out tail) for air absorption filter.
+            vis_w = np.maximum(vis_smooth[:, active_frame_mask], 0.0)
+            dist_act = dist[:, active_frame_mask]
             w_sum = np.sum(vis_w, axis=1)
             dist_ref = np.where(
                 w_sum > 1e-12,
-                np.sum(dist * vis_w, axis=1) / np.where(w_sum > 1e-12, w_sum, 1.0),
-                np.mean(dist, axis=1),
+                np.sum(dist_act * vis_w, axis=1) / np.where(w_sum > 1e-12, w_sum, 1.0),
+                np.mean(dist_act, axis=1),
             )
             scalar_att, filt_idx, path_filters, trim_offset = _build_path_filters(
                 band_att,

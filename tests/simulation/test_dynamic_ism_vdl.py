@@ -882,3 +882,137 @@ def test_review_regressions_trajectory_rotating_source_multisource_and_bounds():
     assert (
         abs(f_ring - f_expected) < 5.0
     ), f"Ring-out Doppler froze: {f_ring:.1f} vs {f_expected:.1f}"
+
+
+def test_second_pass_review_regressions():
+    """Cover second-pass review fixes: linear-phase impulse pre-ringing, static-vs-moving
+    transducer equality, caller array writeability, with_offset n_samples validation,
+    ShoeBox OOB short-circuit, empty signal + delay, and vdl_render buffer/bounds checks.
+    """
+    # 1. Linear-phase multiband impulse at t=0 preserves left-half pre-ringing
+    fs = 16000
+    mat_mb = pra.Material(
+        {
+            "coeffs": [0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75],
+            "center_freqs": [125, 250, 500, 1000, 2000, 4000, 8000],
+        }
+    )
+    geo = ShoeBoxGeometry([14.0, 12.0, 6.0], materials=mat_mb)
+    sim = Simulator(
+        geo,
+        fs=fs,
+        medium=Medium(air_absorption=True),
+        ism=ISMConfig(max_order=2),
+        rt=None,
+        rir=RIRConfig(hpf_enable=False, min_phase=False),
+        num_threads=2,
+    )
+    # Distance = 8.0 m -> delay ~ 373 samples > trim (256 samples): full symmetric pre-ringing is causal!
+    src_p = [2.0, 5.0, 2.5]
+    mic_p = [10.0, 5.0, 2.5]
+    imp = np.zeros(1024, dtype=np.float64)
+    imp[0] = 1.0
+
+    y_st = sim.compute_rir(Source(src_p), Microphone(mic_p)).render(imp)[0][
+        sim.rir.frac_delay_length // 2 :
+    ]
+    dyn = sim.compute_dynamic(
+        Source(Trajectory([0.0, 0.1], [src_p, src_p])),
+        Microphone(mic_p),
+    )
+    y_dy = dyn.render(imp)[0]
+    n_c = min(len(y_st), len(y_dy))
+    # Compare low-pass-filtered impulse responses (below 0.85 * Nyquist where 16-tap Kaiser matches 81-tap Hann)
+    from scipy.signal import butter, sosfilt
+
+    sos_lp = butter(4, 0.75, output="sos")
+    y_st_lp = sosfilt(sos_lp, y_st[:n_c])
+    y_dy_lp = sosfilt(sos_lp, y_dy[:n_c])
+    rel_err = np.linalg.norm(y_dy_lp - y_st_lp) / np.linalg.norm(y_st_lp)
+    assert rel_err < 0.02, f"Linear-phase impulse pre-ringing mismatch: {rel_err:.4f}"
+
+    # 2. Static vs moving Source / Microphone equality must not raise ValueError
+    tr = Trajectory.linear([1.0, 1.0, 1.5], [2.0, 1.0, 1.5], duration=0.2)
+    s_static, s_moving = Source([1.0, 1.0, 1.5]), Source(tr)
+    m_static, m_moving = Microphone([1.0, 1.0, 1.5]), Microphone(tr)
+    assert (s_static == s_moving) is False
+    assert (s_moving == s_static) is False
+    assert (s_static != s_moving) is True
+    assert (m_static == m_moving) is False
+    assert (m_moving == m_static) is False
+    assert (m_static != m_moving) is True
+
+    # 3. Trajectory does not flip caller-owned numpy arrays to read-only
+    t_in = np.array([0.0, 1.0], dtype=np.float64)
+    p_in = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+    tr_copy = Trajectory(t_in, p_in)
+    assert t_in.flags.writeable and p_in.flags.writeable
+    t_in[1] = 99.0
+    p_in[1, 0] = 99.0
+    assert tr_copy.t_end == 1.0
+    np.testing.assert_allclose(tr_copy.position_at(1.0), [1.0, 0.0, 0.0])
+
+    # 4. with_offset validates n_samples even when orientations is None
+    with pytest.raises(ValueError, match="n_samples"):
+        tr_copy.with_offset([0.1, 0.0, 0.0], n_samples=-3)
+    tr_resampled = tr_copy.with_offset([0.1, 0.0, 0.0], n_samples=5)
+    assert tr_resampled.n_keyframes == 5
+
+    # 5. Out-of-room ShoeBox mic short-circuits to 0 paths; empty signal + delay returns zeros
+    dyn_oob = sim.compute_dynamic(
+        Source(src_p), Microphone([50.0, 50.0, 50.0]), duration=0.1
+    )
+    assert dyn_oob._ism_pairs[0][0].delays_samples.shape[0] == 0
+    assert dyn_oob._ism_pairs[0][0].max_delay_samples == 0.0
+    y_empty = dyn.convolve(np.array([], dtype=np.float64), delays=0.02)
+    assert y_empty.shape == (1, 1, 0)
+
+    # 6. C++ vdl_render buffer & bounds checks + hop_samples < 1.0 determinism
+    sig = np.ones((1, 64), dtype=np.float64)
+    s_idx = np.zeros(1, dtype=np.int32)
+    dels = np.full((1, 4), 2.5, dtype=np.float64)
+    gns = np.ones((1, 4), dtype=np.float64)
+
+    # Reject non-ndarray, read-only, float32, and non-contiguous output buffers
+    with pytest.raises(RuntimeError, match="numpy array"):
+        pra.libroom.vdl_render(
+            sig, s_idx, dels, gns, 16.0, memoryview(bytearray(64 * 8)), 16, 1024, 1
+        )
+    ro_out = np.zeros(64, dtype=np.float64)
+    ro_out.setflags(write=False)
+    with pytest.raises(RuntimeError, match="writeable"):
+        pra.libroom.vdl_render(sig, s_idx, dels, gns, 16.0, ro_out, 16, 1024, 1)
+    with pytest.raises(RuntimeError, match="float64"):
+        pra.libroom.vdl_render(
+            sig, s_idx, dels, gns, 16.0, np.zeros(64, dtype=np.float32), 16, 1024, 1
+        )
+    with pytest.raises(RuntimeError, match="C-contiguous"):
+        pra.libroom.vdl_render(
+            sig,
+            s_idx,
+            dels,
+            gns,
+            16.0,
+            np.zeros(128, dtype=np.float64)[::2],
+            16,
+            1024,
+            1,
+        )
+    with pytest.raises(RuntimeError, match="hop_samples"):
+        pra.libroom.vdl_render(
+            sig, s_idx, dels, gns, 1e-320, np.zeros(64, dtype=np.float64), 16, 1024, 1
+        )
+    with pytest.raises(RuntimeError, match="lut_phases"):
+        pra.libroom.vdl_render(
+            sig, s_idx, dels, gns, 16.0, np.zeros(64, dtype=np.float64), 16, 1 << 25, 1
+        )
+
+    # hop_samples < 1.0 determinism across num_threads
+    dels_sub = np.full((1, 200), 4.25, dtype=np.float64)
+    gns_sub = np.ones((1, 200), dtype=np.float64)
+    out_s1 = np.zeros(64, dtype=np.float64)
+    out_s4 = np.zeros(64, dtype=np.float64)
+    pra.libroom.vdl_render(sig, s_idx, dels_sub, gns_sub, 0.35, out_s1, 16, 1024, 1)
+    pra.libroom.vdl_render(sig, s_idx, dels_sub, gns_sub, 0.35, out_s4, 16, 1024, 4)
+    np.testing.assert_array_equal(out_s1, out_s4)
+    assert np.min(out_s1[15:50]) > 0.999

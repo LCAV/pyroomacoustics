@@ -479,10 +479,21 @@ class Geometry {
     const size_t n_paths = static_cast<size_t>(wall_seq_offsets.size() - 1);
     const size_t n_frames = static_cast<size_t>(mic_positions.rows());
     const size_t n_walls = walls_.size();
+    if (wall_seq_data.size() >
+        static_cast<Eigen::Index>(std::numeric_limits<int>::max())) {
+      throw std::overflow_error(
+          "wall_seq_data exceeds 32-bit offset limit.");
+    }
     const int seq_total = static_cast<int>(wall_seq_data.size());
+    if (n_frames > 0 &&
+        n_paths > static_cast<size_t>(std::numeric_limits<Eigen::Index>::max()) /
+                      n_frames) {
+      throw std::overflow_error("n_paths * n_frames exceeds index limit.");
+    }
+    const size_t total_pf = n_paths * n_frames;
 
     const bool per_path_src =
-        (static_cast<size_t>(src_positions.rows()) == n_paths * n_frames);
+        (static_cast<size_t>(src_positions.rows()) == total_pf);
     const bool shared_src =
         (static_cast<size_t>(src_positions.rows()) == n_frames);
     if (n_paths > 0 && n_frames > 0 && !per_path_src && !shared_src) {

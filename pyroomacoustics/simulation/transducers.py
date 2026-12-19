@@ -154,10 +154,14 @@ class Source:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Source):
             return NotImplemented
-        if isinstance(self.position, Trajectory) or isinstance(
+        if isinstance(self.position, Trajectory) and isinstance(
             other.position, Trajectory
         ):
             pos_eq = self.position == other.position
+        elif isinstance(self.position, Trajectory) or isinstance(
+            other.position, Trajectory
+        ):
+            return False
         else:
             pos_eq = bool(np.array_equal(self.position, other.position))
         return (
@@ -247,10 +251,14 @@ class Microphone:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Microphone):
             return NotImplemented
-        if isinstance(self.position, Trajectory) or isinstance(
+        if isinstance(self.position, Trajectory) and isinstance(
             other.position, Trajectory
         ):
             pos_eq = self.position == other.position
+        elif isinstance(self.position, Trajectory) or isinstance(
+            other.position, Trajectory
+        ):
+            return False
         else:
             pos_eq = bool(np.array_equal(self.position, other.position))
         return (
@@ -334,9 +342,9 @@ def normalize_sources(sources: SourcesInput) -> Tuple[Source, ...]:
     """
     Normalize source input into a tuple of :py:class:`Source` objects.
 
-    Accepts a single :py:class:`Source`, a sequence of :py:class:`Source`
-    objects, a single 3D point of shape ``(3,)``, or a row-major array of shape
-    ``(N, 3)``.
+    Accepts a single :py:class:`Source` or :py:class:`Trajectory`, a sequence
+    of :py:class:`Source` / :py:class:`Trajectory` / 3D coordinates, a single
+    3D point of shape ``(3,)``, or a row-major array of shape ``(N, 3)``.
     """
     return _normalize_transducers(sources, Source, Microphone, "sources")
 
@@ -345,8 +353,9 @@ def normalize_microphones(mics: MicrophonesInput) -> Tuple[Microphone, ...]:
     """
     Normalize microphone input into a tuple of :py:class:`Microphone` objects.
 
-    Accepts a single :py:class:`Microphone`, a sequence of
-    :py:class:`Microphone` objects, a single 3D point of shape ``(3,)``, or a
-    row-major array of shape ``(N, 3)``.
+    Accepts a single :py:class:`Microphone` or :py:class:`Trajectory`, a
+    sequence of :py:class:`Microphone` / :py:class:`Trajectory` / 3D
+    coordinates, a single 3D point of shape ``(3,)``, or a row-major array of
+    shape ``(N, 3)``.
     """
     return _normalize_transducers(mics, Microphone, Source, "mics")

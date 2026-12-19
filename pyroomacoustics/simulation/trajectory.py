@@ -244,9 +244,9 @@ class Trajectory:
 
         rot = _normalize_orientations(self.orientations, t.shape[0])
 
-        t_ro = np.ascontiguousarray(t, dtype=np.float64)
+        t_ro = np.array(t, dtype=np.float64, order="C", copy=True)
         t_ro.setflags(write=False)
-        p_ro = np.ascontiguousarray(p, dtype=np.float64)
+        p_ro = np.array(p, dtype=np.float64, order="C", copy=True)
         p_ro.setflags(write=False)
 
         object.__setattr__(self, "times", t_ro)
@@ -511,12 +511,31 @@ class Trajectory:
             raise ValueError(
                 f"local_offset must be a finite 3D vector of shape (3,) (got {off.shape})."
             )
+        if n_samples is not None:
+            if (
+                isinstance(n_samples, (bool, np.bool_))
+                or not isinstance(n_samples, (int, np.integer))
+                or int(n_samples) < 2
+            ):
+                raise ValueError(
+                    f"n_samples must be an integer >= 2 (got {n_samples})."
+                )
         if self.orientations is None or self.n_keyframes == 1:
             r0 = (
                 np.eye(3)
                 if self.orientations is None
                 else self.orientations[0].as_matrix()
             )
+            if n_samples is not None and self.n_keyframes > 1:
+                t_new = np.linspace(self.t_start, self.t_end, int(n_samples))
+                pos_new = self.position_at(t_new) + (r0 @ off)[None, :]
+                return Trajectory(
+                    times=t_new,
+                    positions=pos_new,
+                    orientations=None,
+                    interpolation=self.interpolation,
+                    outside=self.outside,
+                )
             return Trajectory(
                 times=self.times,
                 positions=self.positions + (r0 @ off)[None, :],
@@ -534,14 +553,6 @@ class Trajectory:
         max_step = float(np.max(step_angles)) if step_angles.size > 0 else 0.0
 
         if n_samples is not None:
-            if (
-                isinstance(n_samples, (bool, np.bool_))
-                or not isinstance(n_samples, (int, np.integer))
-                or int(n_samples) < 2
-            ):
-                raise ValueError(
-                    f"n_samples must be an integer >= 2 (got {n_samples})."
-                )
             t_new = np.linspace(self.t_start, self.t_end, int(n_samples))
         else:
             if max_step > np.radians(5.0):
