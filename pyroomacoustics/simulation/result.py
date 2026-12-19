@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 import numpy as np
 from scipy import fft as sp_fft
+from scipy.signal import sosfiltfilt
 
 from ..experimental import measure_rt60 as _measure_rt60
 from .config import SeedLike
@@ -81,6 +82,60 @@ def _validate_channel_counts(name: str, counts, total: int) -> Tuple[int, ...]:
             f"`{name}` must contain positive ints summing to {total} (got {tup})."
         )
     return tup
+
+
+def _channel_slice(counts: Tuple[int, ...], idx: int, name: str) -> slice:
+    """Return the flattened channel slice for logical transducer ``idx``."""
+    i = _check_index(name, idx, len(counts))
+    start = sum(counts[:i])
+    return slice(start, start + counts[i])
+
+
+def _apply_zero_phase_hpf(buf: np.ndarray, hpf_sos: Optional[np.ndarray]) -> np.ndarray:
+    """Apply zero-phase ``sosfiltfilt`` with safe short-buffer ``padlen`` handling."""
+    if hpf_sos is None or buf.size <= 1 or not np.any(buf != 0):
+        return buf
+    default_padlen = 3 * (2 * hpf_sos.shape[0] + 1)
+    if buf.size > default_padlen:
+        return np.ascontiguousarray(sosfiltfilt(hpf_sos, buf))
+    return np.ascontiguousarray(sosfiltfilt(hpf_sos, buf, padlen=buf.size - 1))
+
+
+def _validate_clean_mix(clean_mix, n_mics: int) -> np.ndarray:
+    """Validate and coerce ``clean_mix`` to finite real-valued ``(n_mics, T)`` float64."""
+    raw_mix = np.asarray(clean_mix)
+    if np.iscomplexobj(raw_mix):
+        raise TypeError("`clean_mix` must be a real-valued array (got complex dtype).")
+    mix_arr = raw_mix.astype(np.float64, copy=False)
+    if mix_arr.ndim != 2 or mix_arr.shape[0] != n_mics:
+        raise ValueError(
+            f"`clean_mix` must have shape ({n_mics}, n_samples) (got {mix_arr.shape})."
+        )
+    if not np.all(np.isfinite(mix_arr)):
+        raise ValueError("`clean_mix` must contain only finite values.")
+    return mix_arr
+
+
+def _add_noise_impl(
+    result_obj,
+    clean_mix: np.ndarray,
+    noise: Optional["NoiseInput"],
+    *,
+    seed: SeedLike = None,
+    return_noise: bool = False,
+) -> Union[np.ndarray, Tuple[np.ndarray, Optional[np.ndarray]]]:
+    """Shared ``add_noise`` implementation for ``RIRResult`` and ``DynamicResult``."""
+    mix_arr = _validate_clean_mix(clean_mix, result_obj.n_mics)
+    noises = _normalize_noises(noise)
+    if not noises:
+        if return_noise:
+            return mix_arr.copy(), None
+        return mix_arr.copy()
+    noise_arr = result_obj.generate_noise(mix_arr, noises, seed=seed)
+    noisy_mix = mix_arr + noise_arr
+    if return_noise:
+        return noisy_mix, noise_arr
+    return noisy_mix
 
 
 @dataclass(frozen=True)
@@ -708,17 +763,11 @@ class RIRResult:
 
     def mic_channel_slice(self, mic_index: int) -> slice:
         """Return the channel slice in ``rirs`` for input microphone ``mic_index``."""
-        idx = _check_index("mic_index", mic_index, len(self.mic_channel_counts))
-        start = sum(self.mic_channel_counts[:idx])
-        return slice(start, start + self.mic_channel_counts[idx])
+        return _channel_slice(self.mic_channel_counts, mic_index, "mic_index")
 
     def source_channel_slice(self, source_index: int) -> slice:
         """Return the channel slice in ``rirs`` for input source ``source_index``."""
-        idx = _check_index(
-            "source_index", source_index, len(self.source_channel_counts)
-        )
-        start = sum(self.source_channel_counts[:idx])
-        return slice(start, start + self.source_channel_counts[idx])
+        return _channel_slice(self.source_channel_counts, source_index, "source_index")
 
     def mic_rirs(self, mic_index: int) -> np.ndarray:
         """Return RIRs for input microphone ``mic_index``, shape ``(n_ch, n_sources, n_samples)``."""
@@ -930,19 +979,7 @@ class RIRResult:
             raise TypeError(
                 "`noise` must be a Noise instance or sequence of Noise instances (got None)."
             )
-        raw_mix = np.asarray(clean_mix)
-        if np.iscomplexobj(raw_mix):
-            raise TypeError(
-                "`clean_mix` must be a real-valued array (got complex dtype)."
-            )
-        mix_arr = raw_mix.astype(np.float64, copy=False)
-        if mix_arr.ndim != 2 or mix_arr.shape[0] != self.n_mics:
-            raise ValueError(
-                f"`clean_mix` must have shape ({self.n_mics}, n_samples) "
-                f"(got {mix_arr.shape})."
-            )
-        if not np.all(np.isfinite(mix_arr)):
-            raise ValueError("`clean_mix` must contain only finite values.")
+        mix_arr = _validate_clean_mix(clean_mix, self.n_mics)
         noises = _normalize_noises(noise)
         total = np.zeros(mix_arr.shape, dtype=np.float64)
         if not noises:
@@ -984,30 +1021,9 @@ class RIRResult:
             Noisy microphone signals (or ``(noisy_mix, noise_array)`` when
             ``return_noise=True``).
         """
-        raw_mix = np.asarray(clean_mix)
-        if np.iscomplexobj(raw_mix):
-            raise TypeError(
-                "`clean_mix` must be a real-valued array (got complex dtype)."
-            )
-        mix_arr = raw_mix.astype(np.float64, copy=False)
-        if mix_arr.ndim != 2 or mix_arr.shape[0] != self.n_mics:
-            raise ValueError(
-                f"`clean_mix` must have shape ({self.n_mics}, n_samples) "
-                f"(got {mix_arr.shape})."
-            )
-        if not np.all(np.isfinite(mix_arr)):
-            raise ValueError("`clean_mix` must contain only finite values.")
-        noises = _normalize_noises(noise)
-        if not noises:
-            if return_noise:
-                return mix_arr.copy(), None
-            return mix_arr.copy()
-
-        noise_arr = self.generate_noise(mix_arr, noises, seed=seed)
-        noisy_mix = mix_arr + noise_arr
-        if return_noise:
-            return noisy_mix, noise_arr
-        return noisy_mix
+        return _add_noise_impl(
+            self, clean_mix, noise, seed=seed, return_noise=return_noise
+        )
 
     def render(
         self,
