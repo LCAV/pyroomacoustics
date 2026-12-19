@@ -38,7 +38,8 @@ from ..directivities import MeasuredDirectivity
 from ..doa import fibonacci_spherical_sampling
 from ..parameters import get_num_threads
 from ..utilities import design_highpass_filter_sos
-from .config import ISMConfig, RayTracingConfig, RIRConfig, SeedLike
+from .config import DynamicConfig, ISMConfig, RayTracingConfig, RIRConfig, SeedLike
+from .dynamic import DynamicResult, build_dynamic_ism_scene
 from .geometry import AnechoicGeometry, RoomGeometry
 from .ism import compute_ism_rir
 from .medium import Medium
@@ -111,6 +112,9 @@ class Simulator:
         Ray Tracing configuration. Set to ``None`` to disable RT (default).
     rir : RIRConfig, optional
         RIR synthesis & filtering configuration (default: ``RIRConfig()``).
+    dynamic : DynamicConfig, optional
+        Dynamic (moving source / receiver) simulation configuration (default:
+        ``DynamicConfig()``).
     num_threads : int, optional
         Number of worker threads for C++ simulation kernels and Stage 3
         RIR synthesis. Defaults to OS/env thread count from
@@ -126,6 +130,7 @@ class Simulator:
         ism: Optional[ISMConfig] = ISMConfig(),
         rt: Optional[RayTracingConfig] = None,
         rir: Optional[RIRConfig] = None,
+        dynamic: Optional[DynamicConfig] = None,
         num_threads: Optional[int] = None,
     ):
         if not isinstance(geometry, RoomGeometry):
@@ -169,6 +174,11 @@ class Simulator:
         self._ism: Optional[ISMConfig] = ism
         self._rt: Optional[RayTracingConfig] = rt
         self._rir: RIRConfig = RIRConfig() if rir is None else rir
+        if dynamic is not None and not isinstance(dynamic, DynamicConfig):
+            raise TypeError(
+                f"`dynamic` must be a DynamicConfig instance or None (got {type(dynamic).__name__})."
+            )
+        self._dynamic: DynamicConfig = DynamicConfig() if dynamic is None else dynamic
 
         if num_threads is None:
             self._num_threads: int = max(1, int(get_num_threads() or 1))
@@ -276,6 +286,10 @@ class Simulator:
     @property
     def rir(self) -> RIRConfig:
         return self._rir
+
+    @property
+    def dynamic(self) -> DynamicConfig:
+        return self._dynamic
 
     @property
     def num_threads(self) -> int:
@@ -459,6 +473,18 @@ class Simulator:
         """
         src_tuple = normalize_sources(sources)
         mic_tuple = normalize_microphones(mics)
+        for s_idx, src in enumerate(src_tuple):
+            if src.is_moving:
+                raise TypeError(
+                    f"Source {s_idx} has a Trajectory position. `compute_rir()` "
+                    "only supports static transducers; use `compute_dynamic()` instead."
+                )
+        for m_idx, mic in enumerate(mic_tuple):
+            if mic.is_moving:
+                raise TypeError(
+                    f"Microphone {m_idx} has a Trajectory position. `compute_rir()` "
+                    "only supports static transducers; use `compute_dynamic()` instead."
+                )
         source_channel_counts = tuple(s.n_channels for s in src_tuple)
         mic_channel_counts = tuple(m.n_channels for m in mic_tuple)
 
@@ -1057,6 +1083,152 @@ class Simulator:
             mic_channel_counts=mic_channel_counts,
             source_channel_counts=source_channel_counts,
         )
+
+    def compute_dynamic(
+        self,
+        sources: SourcesInput,
+        mics: MicrophonesInput,
+        duration: Optional[float] = None,
+        *,
+        dynamic: Optional[DynamicConfig] = None,
+        seed: SeedLike = None,
+    ) -> DynamicResult:
+        """
+        Compute a signal-independent dynamic (moving source / receiver)
+        acoustic scene using continuous retarded-time ISM path tracking and
+        the C++ Variable Delay Line (VDL) renderer.
+
+        Parameters
+        ----------
+        sources : Source, Trajectory, sequence, or array_like
+            Static and/or moving sources (freely mixable).
+        mics : Microphone, Trajectory, sequence, or array_like
+            Static and/or moving microphones (freely mixable).
+        duration : float, optional
+            Active simulation window duration in seconds. When ``None``,
+            inferred from the maximum ``t_end`` across all ``Trajectory``
+            inputs (required if all transducers are static).
+        dynamic : DynamicConfig, optional
+            Optional per-call override of :py:class:`DynamicConfig`.
+        seed : SeedLike, optional
+            Reserved for stochastic dynamic components (dynamic RT in PR 3B).
+
+        Returns
+        -------
+        DynamicResult
+        """
+        del seed  # Used by dynamic RT anchors in PR 3B.
+        if self._rt is not None:
+            raise NotImplementedError(
+                "Dynamic ray tracing (rt != None) will be added in PR 3B; "
+                "set rt=None for dynamic early ISM rendering."
+            )
+        if self._ism is None:
+            raise ValueError("Dynamic ISM requires `ism` to be enabled.")
+
+        dyn_cfg = self._dynamic if dynamic is None else dynamic
+        if not isinstance(dyn_cfg, DynamicConfig):
+            raise TypeError(
+                f"`dynamic` must be a DynamicConfig instance or None (got {type(dyn_cfg).__name__})."
+            )
+
+        src_tuple = normalize_sources(sources)
+        mic_tuple = normalize_microphones(mics)
+
+        if duration is None:
+            traj_ends = [
+                obj.position.t_end for obj in (*src_tuple, *mic_tuple) if obj.is_moving
+            ]
+            if not traj_ends:
+                raise ValueError(
+                    "`duration` must be provided explicitly when all sources and "
+                    "microphones are static."
+                )
+            dur = float(max(traj_ends))
+        else:
+            if isinstance(duration, (bool, np.bool_)):
+                raise TypeError("`duration` must be a real number (got bool).")
+            dur = float(duration)
+        if not math.isfinite(dur) or dur <= 0.0:
+            raise ValueError(f"`duration` must be finite and > 0 (got {dur}).")
+
+        # Validate source keyframes within the active window [0, duration] lie inside the room.
+        if not self._geometry.is_anechoic:
+            for s_idx, src in enumerate(src_tuple):
+                if src.is_moving:
+                    kf_times = src.position.times
+                    pts = np.asarray(src.position.positions, dtype=np.float32)
+                    for k_idx in range(pts.shape[0]):
+                        if float(kf_times[k_idx]) > dur:
+                            continue
+                        if not self._cpp_geometry.contains(pts[k_idx], True):
+                            raise ValueError(
+                                f"Source {s_idx} trajectory keyframe {k_idx} at "
+                                f"{pts[k_idx].tolist()} is outside the room."
+                            )
+                else:
+                    if not self._cpp_geometry.contains(
+                        src.position.astype(np.float32), True
+                    ):
+                        raise ValueError(
+                            f"Source {s_idx} at {src.position.tolist()} is outside the room."
+                        )
+
+        if self._ism is not None and self._ism.use_rand_ism:
+            warnings.warn(
+                "ISMConfig.use_rand_ism=True is ignored by compute_dynamic(); "
+                "deterministic image source tracking is used instead.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        return build_dynamic_ism_scene(
+            geometry=self._geometry,
+            cpp_geometry=self._cpp_geometry,
+            fs=self._fs,
+            c=self._medium.speed_of_sound,
+            n_bands=self._n_bands,
+            octave_bands=self._octave_bands,
+            air_abs_coeffs=self._air_abs_coeffs,
+            min_phase=self._rir.min_phase,
+            max_order=self._ism.max_order,
+            is_hybrid=(self._rt is not None),
+            hpf_sos=self._hpf_sos,
+            sources=src_tuple,
+            mics=mic_tuple,
+            duration=dur,
+            dynamic_config=dyn_cfg,
+            num_threads=self._num_threads,
+        )
+
+
+def compute_dynamic(
+    geometry: RoomGeometry,
+    sources: SourcesInput,
+    mics: MicrophonesInput,
+    duration: Optional[float] = None,
+    *,
+    fs: Union[int, float] = 16000,
+    medium: Optional[Medium] = None,
+    ism: Optional[ISMConfig] = ISMConfig(),
+    rt: Optional[RayTracingConfig] = None,
+    rir: Optional[RIRConfig] = None,
+    dynamic: Optional[DynamicConfig] = None,
+    num_threads: Optional[int] = None,
+    seed: SeedLike = None,
+) -> DynamicResult:
+    """One-line functional shortcut for :py:meth:`Simulator.compute_dynamic`."""
+    sim = Simulator(
+        geometry,
+        fs=fs,
+        medium=medium,
+        ism=ism,
+        rt=rt,
+        rir=rir,
+        dynamic=dynamic,
+        num_threads=num_threads,
+    )
+    return sim.compute_dynamic(sources, mics, duration=duration, seed=seed)
 
 
 def compute_rir(

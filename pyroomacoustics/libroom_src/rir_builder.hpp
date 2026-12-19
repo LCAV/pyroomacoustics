@@ -25,6 +25,11 @@ py::array_t<int32_t> sample_directional_cdf(const py::buffer hist,
 void fractional_delay(py::buffer out, const py::buffer time, size_t lut_gran,
                       size_t num_threads);
 
+void vdl_render(const py::buffer signals, const py::buffer signal_indices,
+                const py::buffer delays, const py::buffer gains,
+                double hop_samples, py::buffer output, size_t vdl_taps,
+                size_t lut_phases, size_t num_threads);
+
 #include "rir_builder.cpp"
 
 #endif  // __RIR_BUILDER_HPP__

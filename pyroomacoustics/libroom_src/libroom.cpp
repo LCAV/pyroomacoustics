@@ -248,6 +248,12 @@ PYBIND11_MODULE(libroom, m) {
         "Sample directional bin indices from a column-wise energy histogram",
         py::arg("hist"), py::arg("bins"), py::arg("z"));
   m.def("fractional_delay", &fractional_delay, "Fractional delays");
+  m.def("vdl_render", &vdl_render,
+        "Kaiser-windowed sinc Variable Delay Line (VDL) renderer",
+        py::arg("signals"), py::arg("signal_indices"), py::arg("delays"),
+        py::arg("gains"), py::arg("hop_samples"), py::arg("output"),
+        py::arg("vdl_taps") = 16, py::arg("lut_phases") = 1024,
+        py::arg("num_threads") = 1);
 
   m.def("triangulate_walls", &triangulate_walls,
         "Triangulates a set of walls into a mesh");
@@ -300,6 +306,11 @@ PYBIND11_MODULE(libroom, m) {
       .def_readonly("band_histograms", &RTResult::band_histograms)
       .def_readonly("dir_histograms", &RTResult::dir_histograms);
 
+  py::class_<PathVisibilityResult>(m, "PathVisibilityResult")
+      .def_readonly("visible", &PathVisibilityResult::visible)
+      .def_readonly("src_depart_dirs", &PathVisibilityResult::src_depart_dirs)
+      .def_readonly("mic_arrive_dirs", &PathVisibilityResult::mic_arrive_dirs);
+
   py::class_<Geometry>(m, "Geometry")
       .def(py::init<const std::vector<Wall> &, bool>(), py::arg("walls"),
            py::arg("is_convex") = false)
@@ -322,6 +333,11 @@ PYBIND11_MODULE(libroom, m) {
       .def("image_source_model", &Geometry::image_source_model,
            py::arg("source"), py::arg("mic_locs"), py::arg("max_order"),
            py::arg("is_hybrid_sim") = false, py::arg("num_threads") = 1,
+           py::call_guard<py::gil_scoped_release>())
+      .def("check_path_visibility", &Geometry::check_path_visibility,
+           py::arg("src_positions"), py::arg("mic_positions"),
+           py::arg("wall_seq_data"), py::arg("wall_seq_offsets"),
+           py::arg("num_threads") = 1,
            py::call_guard<py::gil_scoped_release>())
       .def(
           "ray_tracing",

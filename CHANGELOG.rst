@@ -115,6 +115,24 @@ Added
   ``Simulator.compute_rir`` parallelizes Stage 3 RT synthesis (with
   deterministic per-job RNG seeds) and ``(rx, tx)`` ISM/HPF synthesis across
   threads.
+- Added moving-source and moving-receiver dynamic ISM auralization to the
+  stateless 3D API (PR 3A):
+
+  - ``Trajectory`` (immutable keyframe 3D positions with linear or cubic spline
+    interpolation, quaternion SLERP orientations, analytic ``velocity_at``,
+    rigid-array ``with_offset``, and ``linear`` / ``circular`` /
+    ``from_callable`` constructors), plus ``Trajectory`` support in ``Source``
+    and ``Microphone`` (with rigid-body directivity rotation composition
+    :math:`R_{\mathrm{eff}}(t) = R_{\mathrm{traj}}(t) R_{\mathrm{dir}}`).
+  - ``DynamicConfig``, ``DynamicResult`` (``convolve``, ``render``,
+    ``generate_noise``, ``add_noise`` with ``RenderResult`` and ``Noise``
+    integration), ``Simulator.compute_dynamic()``, and top-level
+    ``compute_dynamic()`` for omni and scalar analytical directivities, with
+    retarded-time fixed-point emission, ShoeBox and general-mesh affine wall-
+    sequence tracking, and raised-cosine BVH occlusion gating.
+  - Multi-threaded C++ ``libroom.vdl_render`` (cached Kaiser-windowed sinc
+    Variable Delay Line, bit-for-bit deterministic across ``num_threads``) and
+    batch ``libroom.Geometry.check_path_visibility``.
 
 Fixed
 ~~~~~

@@ -30,13 +30,20 @@ from typing import Optional, Tuple, Union
 import numpy as np
 
 from ..directivities import Directivity
+from .trajectory import Trajectory
+
+PositionInput = Union[np.ndarray, Sequence[float], Trajectory]
 
 
-def _validate_position_3d(position, label: str) -> np.ndarray:
+def _validate_position_or_trajectory(
+    position, label: str
+) -> Union[np.ndarray, Trajectory]:
+    if isinstance(position, Trajectory):
+        return position
     arr = np.asarray(position, dtype=np.float64)
     if arr.ndim != 1 or arr.shape != (3,):
         raise ValueError(
-            f"{label}.position must be a 1D 3D coordinate of shape (3,) "
+            f"{label}.position must be a 1D 3D coordinate of shape (3,) or a Trajectory "
             f"(got shape {arr.shape})."
         )
     if not np.all(np.isfinite(arr)):
@@ -82,26 +89,55 @@ class Source:
 
     Parameters
     ----------
-    position : array_like, shape (3,)
-        3D Cartesian coordinates ``[x, y, z]`` in meters.
+    position : array_like of shape (3,) or Trajectory
+        3D Cartesian coordinates ``[x, y, z]`` in meters, or a
+        :py:class:`Trajectory` for a moving/rotating source.
     directivity : Directivity, sequence of Directivity or None, optional
         Source directivity pattern (``None`` for omnidirectional). Passing a
         non-empty sequence defines a multi-channel co-located source (e.g.,
         multi-orientation or multi-way source); each entry becomes one channel
-        along the source axis of :py:class:`RIRResult`.
+        along the source axis of :py:class:`RIRResult` / :py:class:`DynamicResult`.
     name : str, optional
         Optional human-readable label.
     """
 
-    position: np.ndarray
+    position: Union[np.ndarray, Trajectory]
     directivity: DirectivityInput = None
     name: Optional[str] = None
 
     def __post_init__(self):
-        pos = _validate_position_3d(self.position, "Source")
+        pos = _validate_position_or_trajectory(self.position, "Source")
         norm_dir = _normalize_directivity(self.directivity, "Source")
         object.__setattr__(self, "position", pos)
         object.__setattr__(self, "directivity", norm_dir)
+
+    @property
+    def is_moving(self) -> bool:
+        """True if this source has a :py:class:`Trajectory` position."""
+        return isinstance(self.position, Trajectory)
+
+    def position_at(self, t) -> np.ndarray:
+        """Evaluate 3D position at time(s) ``t``."""
+        if isinstance(self.position, Trajectory):
+            return self.position.position_at(t)
+        arr = np.asarray(t, dtype=np.float64)
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("Query times must contain only finite values.")
+        if arr.ndim == 0:
+            return self.position.copy()
+        return np.broadcast_to(self.position, arr.shape + (3,)).copy()
+
+    def rotation_at(self, t) -> np.ndarray:
+        """Evaluate 3x3 body-to-world rotation matrix at time(s) ``t``."""
+        if isinstance(self.position, Trajectory):
+            return self.position.rotation_at(t)
+        arr = np.asarray(t, dtype=np.float64)
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("Query times must contain only finite values.")
+        eye = np.eye(3, dtype=np.float64)
+        if arr.ndim == 0:
+            return eye
+        return np.broadcast_to(eye, arr.shape + (3, 3)).copy()
 
     @property
     def n_channels(self) -> int:
@@ -118,14 +154,27 @@ class Source:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Source):
             return NotImplemented
+        if isinstance(self.position, Trajectory) and isinstance(
+            other.position, Trajectory
+        ):
+            pos_eq = self.position == other.position
+        elif isinstance(self.position, Trajectory) or isinstance(
+            other.position, Trajectory
+        ):
+            return False
+        else:
+            pos_eq = bool(np.array_equal(self.position, other.position))
         return (
-            np.array_equal(self.position, other.position)
-            and self.directivity == other.directivity
-            and self.name == other.name
+            pos_eq and self.directivity == other.directivity and self.name == other.name
         )
 
     def __hash__(self) -> int:
-        return hash((tuple(self.position.tolist()), self.directivity, self.name))
+        pos_key = (
+            self.position
+            if isinstance(self.position, Trajectory)
+            else tuple(self.position.tolist())
+        )
+        return hash((pos_key, self.directivity, self.name))
 
 
 @dataclass(frozen=True)
@@ -135,27 +184,57 @@ class Microphone:
 
     Parameters
     ----------
-    position : array_like, shape (3,)
-        3D Cartesian coordinates ``[x, y, z]`` in meters.
+    position : array_like of shape (3,) or Trajectory
+        3D Cartesian coordinates ``[x, y, z]`` in meters, or a
+        :py:class:`Trajectory` for a moving/rotating microphone (or rigid head).
     directivity : Directivity, sequence of Directivity or None, optional
         Microphone directivity pattern (``None`` for omnidirectional). Passing
         a non-empty sequence defines a multi-channel co-located receiver (e.g.,
         a binaural HRTF pair ``[dir_left, dir_right]``, coincident stereo pair,
         or FOA/HOA capsule ``[None, fig8_x, fig8_y, fig8_z]``); each entry
-        becomes one channel along the microphone axis of :py:class:`RIRResult`.
+        becomes one channel along the microphone axis of :py:class:`RIRResult`
+        / :py:class:`DynamicResult`.
     name : str, optional
         Optional human-readable label.
     """
 
-    position: np.ndarray
+    position: Union[np.ndarray, Trajectory]
     directivity: DirectivityInput = None
     name: Optional[str] = None
 
     def __post_init__(self):
-        pos = _validate_position_3d(self.position, "Microphone")
+        pos = _validate_position_or_trajectory(self.position, "Microphone")
         norm_dir = _normalize_directivity(self.directivity, "Microphone")
         object.__setattr__(self, "position", pos)
         object.__setattr__(self, "directivity", norm_dir)
+
+    @property
+    def is_moving(self) -> bool:
+        """True if this microphone has a :py:class:`Trajectory` position."""
+        return isinstance(self.position, Trajectory)
+
+    def position_at(self, t) -> np.ndarray:
+        """Evaluate 3D position at time(s) ``t``."""
+        if isinstance(self.position, Trajectory):
+            return self.position.position_at(t)
+        arr = np.asarray(t, dtype=np.float64)
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("Query times must contain only finite values.")
+        if arr.ndim == 0:
+            return self.position.copy()
+        return np.broadcast_to(self.position, arr.shape + (3,)).copy()
+
+    def rotation_at(self, t) -> np.ndarray:
+        """Evaluate 3x3 body-to-world rotation matrix at time(s) ``t``."""
+        if isinstance(self.position, Trajectory):
+            return self.position.rotation_at(t)
+        arr = np.asarray(t, dtype=np.float64)
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("Query times must contain only finite values.")
+        eye = np.eye(3, dtype=np.float64)
+        if arr.ndim == 0:
+            return eye
+        return np.broadcast_to(eye, arr.shape + (3, 3)).copy()
 
     @property
     def n_channels(self) -> int:
@@ -172,39 +251,61 @@ class Microphone:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Microphone):
             return NotImplemented
+        if isinstance(self.position, Trajectory) and isinstance(
+            other.position, Trajectory
+        ):
+            pos_eq = self.position == other.position
+        elif isinstance(self.position, Trajectory) or isinstance(
+            other.position, Trajectory
+        ):
+            return False
+        else:
+            pos_eq = bool(np.array_equal(self.position, other.position))
         return (
-            np.array_equal(self.position, other.position)
-            and self.directivity == other.directivity
-            and self.name == other.name
+            pos_eq and self.directivity == other.directivity and self.name == other.name
         )
 
     def __hash__(self) -> int:
-        return hash((tuple(self.position.tolist()), self.directivity, self.name))
+        pos_key = (
+            self.position
+            if isinstance(self.position, Trajectory)
+            else tuple(self.position.tolist())
+        )
+        return hash((pos_key, self.directivity, self.name))
 
 
-SourcesInput = Union[Source, Sequence[Source], np.ndarray, Sequence[Sequence[float]]]
+SourcesInput = Union[
+    Source, Trajectory, Sequence[Union[Source, Trajectory, Sequence[float]]], np.ndarray
+]
 MicrophonesInput = Union[
-    Microphone, Sequence[Microphone], np.ndarray, Sequence[Sequence[float]]
+    Microphone,
+    Trajectory,
+    Sequence[Union[Microphone, Trajectory, Sequence[float]]],
+    np.ndarray,
 ]
 
 
 def _normalize_transducers(items, cls, other_cls, plural_name: str):
     if isinstance(items, cls):
         return (items,)
+    if isinstance(items, Trajectory):
+        return (cls(position=items),)
     if isinstance(items, other_cls):
         raise TypeError(
             f"Expected {cls.__name__} for `{plural_name}`, got {other_cls.__name__}."
         )
 
-    # Handle sequences (including mixed sequences of `cls` and 3D coordinate array-likes).
-    if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
+    # Handle sequences (including mixed sequences of `cls`, Trajectory, and 3D coords).
+    if isinstance(items, Sequence) and not isinstance(
+        items, (str, bytes, bytearray, memoryview)
+    ):
         if len(items) == 0:
             raise ValueError(f"`{plural_name}` cannot be empty.")
         if any(isinstance(x, other_cls) for x in items):
             raise TypeError(
                 f"`{plural_name}` cannot contain {other_cls.__name__} instances."
             )
-        if any(isinstance(x, cls) for x in items):
+        if any(isinstance(x, (cls, Trajectory)) for x in items):
             out = []
             for x in items:
                 if isinstance(x, cls):
@@ -241,9 +342,9 @@ def normalize_sources(sources: SourcesInput) -> Tuple[Source, ...]:
     """
     Normalize source input into a tuple of :py:class:`Source` objects.
 
-    Accepts a single :py:class:`Source`, a sequence of :py:class:`Source`
-    objects, a single 3D point of shape ``(3,)``, or a row-major array of shape
-    ``(N, 3)``.
+    Accepts a single :py:class:`Source` or :py:class:`Trajectory`, a sequence
+    of :py:class:`Source` / :py:class:`Trajectory` / 3D coordinates, a single
+    3D point of shape ``(3,)``, or a row-major array of shape ``(N, 3)``.
     """
     return _normalize_transducers(sources, Source, Microphone, "sources")
 
@@ -252,8 +353,9 @@ def normalize_microphones(mics: MicrophonesInput) -> Tuple[Microphone, ...]:
     """
     Normalize microphone input into a tuple of :py:class:`Microphone` objects.
 
-    Accepts a single :py:class:`Microphone`, a sequence of
-    :py:class:`Microphone` objects, a single 3D point of shape ``(3,)``, or a
-    row-major array of shape ``(N, 3)``.
+    Accepts a single :py:class:`Microphone` or :py:class:`Trajectory`, a
+    sequence of :py:class:`Microphone` / :py:class:`Trajectory` / 3D
+    coordinates, a single 3D point of shape ``(3,)``, or a row-major array of
+    shape ``(N, 3)``.
     """
     return _normalize_transducers(mics, Microphone, Source, "mics")
