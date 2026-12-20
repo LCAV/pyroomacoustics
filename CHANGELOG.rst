@@ -150,6 +150,11 @@ Added
     each anchor with rigid-body rotated directivities, and equal-power
     (:math:`\cos / \sin`) output crossfading in ``DynamicResult`` (supporting
     both hybrid ISM+RT and RT-only dynamic scenes).
+- Added Sphinx documentation and runnable examples for dynamic auralization
+  (``docs/pyroomacoustics.simulation.trajectory.rst``,
+  ``docs/pyroomacoustics.simulation.dynamic.rst``,
+  ``examples/dynamic_moving_source.py``, and
+  ``examples/directivities/dynamic_binaural_moving_head.py``) (PR 3C).
 
 Fixed
 ~~~~~

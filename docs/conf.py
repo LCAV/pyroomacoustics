@@ -15,61 +15,27 @@
 import os
 import sys
 
-# mock modules for compilation without installing all packages
-MOCK_MODULES = [
+# Mock C-extension and optional scientific dependencies so Sphinx / ReadTheDocs
+# can build API docs without compiling libroom or installing heavy binaries.
+autodoc_mock_imports = [
     "numpy",
-    "numpy.fft",
-    "numpy.random",
     "scipy",
     "matplotlib",
-    "matplotlib.pyplot",
-    "scipy.spatial",
-    "pyroomacoustics.libroom",
-    "scipy.interpolate",
-    "scikits.audiolab",
-    "scikits.samplerate",
-    "scipy.stats",
-    "scipy.fftpack",
-    "scipy.linalg",
-    "scipy.signal",
-    "matplotlib.pyplot",
-    "numpy.lib",
-    "numpy.lib.stride_tricks",
-    "matplotlib.axes",
-    "matplotlib.transforms",
-    "matplotlib.collections",
-    "matplotlib.scale",
-    "matplotlib.tri.triangulation",
-    "matplotlib.colors",
-    "matplotlib.cm",
-    "matplotlib.patches",
-    "matplotlib.cbook",
-    "matplotlib.projections",
-    "matplotlib.ticker",
-    "scipy.special",
-    "scipy.fft",
-    "scipy.optimize",
-    "numpy.linalg",
     "mpl_toolkits",
-    "mpl_toolkits.mplot3d",
+    "pyroomacoustics.libroom",
+    "scikits",
     "joblib",
-    "scipy.io",
     "soxr",
+    "pybind11",
+    "soundfile",
+    "samplerate",
+    "mir_eval",
+    "pesq",
+    "pystoi",
+    "h5py",
+    "netCDF4",
+    "sofar",
 ]
-
-try:
-    from unittest.mock import MagicMock
-except:
-    from mock import Mock as MagicMock
-
-
-class Mock(MagicMock):
-    @classmethod
-    def __getattr__(cls, name):
-        return MagicMock()
-
-
-sys.modules.update((mod_name, Mock()) for mod_name in MOCK_MODULES)
 
 # If extensions (or modules to document with autodoc) are in another directory,
 # add these directories to sys.path here. If the directory is relative to the

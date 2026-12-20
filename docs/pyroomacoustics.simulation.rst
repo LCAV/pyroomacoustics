@@ -14,19 +14,24 @@ It separates simulation into independent, immutable pieces:
   :py:class:`~pyroomacoustics.simulation.geometry.AnechoicGeometry`) and mesh
   validation (:py:mod:`pyroomacoustics.simulation.validation`)
 * **Acoustic medium** (:py:class:`~pyroomacoustics.simulation.medium.Medium`)
-* **Transducers** (:py:class:`~pyroomacoustics.simulation.transducers.Source`,
-  :py:class:`~pyroomacoustics.simulation.transducers.Microphone`) using
+* **Transducers & Trajectories**
+  (:py:class:`~pyroomacoustics.simulation.transducers.Source`,
+  :py:class:`~pyroomacoustics.simulation.transducers.Microphone`,
+  :py:class:`~pyroomacoustics.simulation.trajectory.Trajectory`) using
   canonical row-major ``(N, 3)`` coordinates
 * **Solver configuration**
   (:py:class:`~pyroomacoustics.simulation.config.ISMConfig`,
   :py:class:`~pyroomacoustics.simulation.config.RayTracingConfig`,
-  :py:class:`~pyroomacoustics.simulation.config.RIRConfig`) with explicit
+  :py:class:`~pyroomacoustics.simulation.config.RIRConfig`,
+  :py:class:`~pyroomacoustics.simulation.config.DynamicConfig`) with explicit
   defaults (zero reads from global ``pyroomacoustics.constants`` or
   ``pyroomacoustics.random``)
-* **Simulation** (:py:class:`~pyroomacoustics.simulation.simulator.Simulator`
-  and :py:func:`~pyroomacoustics.simulation.simulator.compute_rir`)
+* **Simulation** (:py:class:`~pyroomacoustics.simulation.simulator.Simulator`,
+  :py:func:`~pyroomacoustics.simulation.simulator.compute_rir`, and
+  :py:func:`~pyroomacoustics.simulation.simulator.compute_dynamic`)
 * **Results & Rendering**
   (:py:class:`~pyroomacoustics.simulation.result.RIRResult`,
+  :py:class:`~pyroomacoustics.simulation.dynamic.DynamicResult`,
   :py:class:`~pyroomacoustics.simulation.result.RenderResult`,
   :py:class:`~pyroomacoustics.simulation.result.ISMPaths`,
   :py:class:`~pyroomacoustics.simulation.result.ReflectionPath`)
@@ -156,6 +161,74 @@ To inspect specular reflection paths after running ISM, pass
     res = sim.compute_rir(sources=[2.0, 2.0, 1.5], mics=[[6.0, 4.0, 1.2]], return_paths=True)
     paths = res.ism_paths[0].reconstruct_paths(mic=0, max_order=2)
 
+Moving Sources and Receivers (Dynamic Auralization)
+---------------------------------------------------
+
+To simulate moving or rotating sources and microphones, attach a
+:py:class:`~pyroomacoustics.simulation.trajectory.Trajectory` to any
+:py:class:`~pyroomacoustics.simulation.transducers.Source` or
+:py:class:`~pyroomacoustics.simulation.transducers.Microphone` (static and
+moving transducers can be freely mixed) and call
+:py:meth:`~pyroomacoustics.simulation.simulator.Simulator.compute_dynamic` (or
+the functional shortcut
+:py:func:`~pyroomacoustics.simulation.simulator.compute_dynamic`).
+
+The dynamic backend combines three physically exact stages:
+
+* **Direct sound & early specular ISM (C++ Variable Delay Line)**: solves
+  retarded emission times :math:`t_e = t - d(t_e)/c`, tracks BVH visibility
+  with raised-cosine occlusion gating across non-convex rooms, and renders
+  continuous fractional delays via a multi-threaded C++ Kaiser-windowed sinc
+  VDL for exact Doppler shifts and zero spatial-aliasing grid artifacts.
+* **Measured directivities & SOFA HRTFs (minimum-phase + fractional ITD)**:
+  :py:class:`~pyroomacoustics.directivities.MeasuredDirectivity` instances are
+  lazily factored into minimum-phase filters and smooth fractional onset
+  delays with spherical Delaunay barycentric interpolation. Routing onset
+  delays into the VDL and crossfading phase-aligned minimum-phase filters
+  eliminates comb-filter notches during fast head or source motion.
+* **Late diffuse reverberation (coarse-anchor dynamic RT)**: selects coarse
+  spatial/angular RT anchors (configured via
+  :py:class:`~pyroomacoustics.simulation.config.DynamicConfig`), holds poses
+  causally across stationary intervals, and blends diffuse tails using
+  equal-power (:math:`\cos/\sin`) output crossfading. Enable at least
+  ``ISMConfig(max_order=0)`` whenever coherent moving direct-sound propagation
+  and Doppler are needed.
+
+.. code-block:: python
+
+    import numpy as np
+    import pyroomacoustics as pra
+
+    # Moving source flying past a stationary stereo pair in a 3D shoebox room
+    geom = pra.ShoeBoxGeometry(
+        [8.0, 6.0, 3.2],
+        materials=pra.Material(energy_absorption=0.25, scattering=0.2),
+    )
+    traj_src = pra.Trajectory.linear(
+        start=[1.5, 1.5, 1.5], end=[6.5, 1.5, 1.5], duration=1.5
+    )
+    sim = pra.Simulator(
+        geom,
+        fs=44100,
+        ism=pra.ISMConfig(max_order=2),
+        rt=pra.RayTracingConfig(n_rays=20000, receiver_radius=0.5),
+        dynamic=pra.DynamicConfig(update_rate=200.0, rt_max_dist=0.5),
+    )
+    dyn = sim.compute_dynamic(
+        sources=pra.Source(traj_src),
+        mics=[[4.0, 3.9, 1.5], [4.0, 4.1, 1.5]],
+        seed=42,
+    )
+
+    # Render any dry source waveform through the precomputed dynamic scene
+    t = np.arange(int(1.5 * 44100)) / 44100.0
+    dry = np.sin(2.0 * np.pi * 1000.0 * t)
+    mix = dyn.render(dry)  # shape (2, n_samples)
+
+See ``examples/dynamic_moving_source.py`` and
+``examples/directivities/dynamic_binaural_moving_head.py`` for complete
+runnable scripts (including moving/rotating SOFA HRTF binaural rendering).
+
 Migrating from Legacy ``Room`` / ``ShoeBox``
 --------------------------------------------
 
@@ -190,9 +263,11 @@ Submodules
    pyroomacoustics.simulation.validation
    pyroomacoustics.simulation.medium
    pyroomacoustics.simulation.transducers
+   pyroomacoustics.simulation.trajectory
    pyroomacoustics.simulation.config
    pyroomacoustics.simulation.simulator
    pyroomacoustics.simulation.result
+   pyroomacoustics.simulation.dynamic
    pyroomacoustics.simulation.noise
    pyroomacoustics.simulation.plotting
    pyroomacoustics.simulation.ism
