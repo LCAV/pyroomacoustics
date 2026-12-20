@@ -187,6 +187,32 @@ class Rotation3D:
 
         self._rot_matrix = self._compute_matrix()
 
+    @classmethod
+    def from_matrix(cls, matrix):
+        """
+        Construct a :py:class:`Rotation3D` directly from a proper 3x3
+        orthogonal rotation matrix.
+        """
+        raw = np.asarray(matrix)
+        if np.iscomplexobj(raw):
+            raise TypeError("Rotation matrix must be real-valued (got complex dtype).")
+        mat = np.array(raw, dtype=np.float64, copy=True)
+        if mat.shape != (3, 3) or not np.all(np.isfinite(mat)):
+            raise ValueError(
+                f"Rotation matrix must be a finite (3, 3) array (got shape {mat.shape})."
+            )
+        orth_err = float(np.max(np.abs(mat @ mat.T - np.eye(3))))
+        det = float(np.linalg.det(mat))
+        if orth_err > 1e-3 or det < 0.99:
+            raise ValueError(
+                "Rotation matrix must be proper orthogonal (R @ R.T == I, det(R) == +1)."
+            )
+        obj = cls.__new__(cls)
+        obj._angles = np.zeros(0, dtype=np.float64)
+        obj._rot_order = []
+        obj._rot_matrix = mat
+        return obj
+
     def _compute_matrix(self):
         """
         Compute the rotation matrix.

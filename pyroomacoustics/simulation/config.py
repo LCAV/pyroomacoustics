@@ -285,6 +285,9 @@ class DynamicConfig:
     rt_max_dist : float, optional
         Spatial displacement threshold (in meters) triggering a new coarse
         ray-tracing anchor along moving trajectories (default: ``0.5`` m).
+        Coarse-anchor RT equal-power crossfading is intended for diffuse late
+        tails in hybrid ISM + RT mode (enable at least ``ISMConfig(max_order=0)``
+        for coherent moving direct-sound propagation and Doppler).
     rt_max_angle : float, optional
         Angular rotation threshold (in degrees) triggering a new coarse
         ray-tracing anchor for directional moving transducers (default:
