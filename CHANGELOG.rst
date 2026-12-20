@@ -11,7 +11,11 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
-Nothing yet.
+Changed
+~~~~~~~
+
+- Speed up ``sweeping_echo_measure`` for scalar bounds at positive sample rates
+  without changing behavior for array-valued bounds.
 
 `0.11.1`_ - 2026-12-20
 ----------------------
