@@ -61,6 +61,17 @@ extensions = [
 
 numpydoc_show_class_members = False
 
+# Render common array-dimension variable names inside NumPy-style type fields
+# as literals rather than ambiguous cross-references to similarly named attributes.
+napoleon_preprocess_types = True
+napoleon_type_aliases = {
+    "n_mics": "``n_mics``",
+    "n_sources": "``n_sources``",
+    "n_channels": "``n_channels``",
+    "n_bands": "``n_bands``",
+    "samples": "``samples``",
+}
+
 
 # Custom function to define some 'noisy' class members to skip
 def skip_member(app, what, name, obj, skip, options):
@@ -82,7 +93,7 @@ def setup(app):
 templates_path = ["_templates"]
 
 # The suffix of source filenames.
-source_suffix = ".rst"
+source_suffix = {".rst": "restructuredtext"}
 
 # The encoding of source files.
 # source_encoding = 'utf-8-sig'
@@ -164,7 +175,6 @@ if not on_rtd:  # only import and set the theme if we're building docs locally
     import sphinx_rtd_theme
 
     html_theme = "sphinx_rtd_theme"
-    html_theme_path = [sphinx_rtd_theme.get_html_theme_path()]
 
 # otherwise, readthedocs.org uses their theme by default, so no need to specify it
 
@@ -195,7 +205,7 @@ if not on_rtd:  # only import and set the theme if we're building docs locally
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-html_static_path = ["_static"]
+html_static_path = []
 
 # Add any extra paths that contain custom files (such as robots.txt or
 # .htaccess) here, relative to this directory. These files are copied

@@ -208,6 +208,7 @@ Added
   theoretical RT60 values
   (`#481 <https://github.com/LCAV/pyroomacoustics/pull/481>`__).
 - Accelerated ``ShoeBox`` and general room simulations:
+
   - Vectorized ray-tracing RIR synthesis (``directional_sequence``,
     ``interp_hist``, and single-call octave-band analysis in ``simulation/rt.py``).
   - Cached ``AntoniOctaveFilterBank`` spectral windows, replaced the

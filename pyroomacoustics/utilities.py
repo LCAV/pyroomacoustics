@@ -283,7 +283,7 @@ def design_highpass_filter_sos(fs, fc, n=4, rp=5, rs=60, type="butter"):
         Cut-off frequency. (Hz)
     `n`: int
         Order of the filter.
-    `rp: float
+    `rp`: float
         For Chebyshev and elliptic filters, provides the maximum ripple in the
         passband. (dB)
     `rs`: float
@@ -765,7 +765,7 @@ def autocorr(x, p, biased=True, method="numpy"):
         Whether to return biased autocorrelation (default) or unbiased. As
         there are fewer samples for larger lags, the biased estimate tends to
         have better statistical stability under noise.
-    method : 'numpy, 'fft', 'time', `pra`
+    method : {'numpy', 'fft', 'time', 'pra'}
         Method for computing the autocorrelation: in the frequency domain with
         `fft` or `pra` (`np.fft.rfft` is used so only real signals are
         supported), in the time domain with `time`, or with `numpy`'s built-in
