@@ -26,8 +26,9 @@
 import concurrent.futures
 import math
 import warnings
+from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -59,6 +60,93 @@ from .transducers import (
     normalize_microphones,
     normalize_sources,
 )
+
+
+@dataclass(frozen=True)
+class _RTMicGroup:
+    """Co-located receiver channel group sharing one C++ MicSpec3D and histogram."""
+
+    u_m: int
+    rx_indices: List[int]
+    dir_responses: List[dict]
+
+
+@dataclass(frozen=True)
+class _FlattenedChannels:
+    """Flattened transducer channels with deduplicated unique 3D positions."""
+
+    positions: List[np.ndarray]
+    dirs: List[Optional[object]]
+    ch_to_unique: List[int]
+    unique_positions: List[np.ndarray]
+    pose_parts: Tuple[bytes, ...]
+
+
+def _flatten_transducer_channels(
+    objs: Sequence[Union[Source, Microphone]],
+    *,
+    t_eval: Optional[np.ndarray] = None,
+    duration: Optional[float] = None,
+    rot_dir_cache: Optional[Dict[Tuple[int, bytes], object]] = None,
+) -> _FlattenedChannels:
+    """
+    Flatten multi-directivity ``Source`` or ``Microphone`` objects into
+    per-channel lists while deduplicating unique 3D positions.
+
+    When ``t_eval`` is provided (frozen dynamic RT anchor), positions and
+    rotations are evaluated at ``t_eval`` and directivities are rotated via
+    ``rotate_directivity_for_anchor`` with per-anchor memoization.
+    """
+    ch_positions: List[np.ndarray] = []
+    ch_dirs: List[Optional[object]] = []
+    ch_to_unique: List[int] = []
+    unique_positions: List[np.ndarray] = []
+    pos_to_uidx: Dict[bytes, int] = {}
+    pose_parts: List[bytes] = []
+
+    for obj in objs:
+        if t_eval is None:
+            pos = obj.position
+            rot = None
+        else:
+            pos = _eval_pos_clamped(obj, t_eval, max_time=duration)[0]
+            rot = _eval_rot_clamped(obj, t_eval, max_time=duration)[0]
+
+        p_bytes = (np.asarray(pos, dtype=np.float64) + 0.0).tobytes()
+        if t_eval is not None:
+            pose_parts.append(p_bytes)
+            if any(_is_directional_directivity(d) for d in obj.directivities):
+                assert rot is not None
+                pose_parts.append((rot + 0.0).tobytes())
+
+        u_idx = pos_to_uidx.get(p_bytes)
+        if u_idx is None:
+            u_idx = len(unique_positions)
+            pos_to_uidx[p_bytes] = u_idx
+            unique_positions.append(pos)
+
+        for d in obj.directivities:
+            ch_positions.append(pos)
+            if rot is None or d is None:
+                ch_dirs.append(d)
+            elif rot_dir_cache is not None:
+                r_key = (id(d), (rot + 0.0).tobytes())
+                cached = rot_dir_cache.get(r_key)
+                if cached is None:
+                    cached = rotate_directivity_for_anchor(d, rot)
+                    rot_dir_cache[r_key] = cached
+                ch_dirs.append(cached)
+            else:
+                ch_dirs.append(rotate_directivity_for_anchor(d, rot))
+            ch_to_unique.append(u_idx)
+
+    return _FlattenedChannels(
+        positions=ch_positions,
+        dirs=ch_dirs,
+        ch_to_unique=ch_to_unique,
+        unique_positions=unique_positions,
+        pose_parts=tuple(pose_parts),
+    )
 
 
 def _pack_rirs(
@@ -444,197 +532,164 @@ class Simulator:
             )
         return images, damping, visible_mics, src_dirs_m3n, paths
 
-    def _run_rt_stage(
+    def _mics_inside(self, umic_locs_f32: np.ndarray) -> np.ndarray:
+        """Return boolean mask of unique microphone positions lying inside the room."""
+        n_umics = umic_locs_f32.shape[0]
+        if self._geometry.is_anechoic:
+            return np.ones(n_umics, dtype=bool)
+        return np.array(
+            [
+                self._cpp_geometry.contains(umic_locs_f32[u], True)
+                for u in range(n_umics)
+            ],
+            dtype=bool,
+        )
+
+    def _build_rt_mic_groups(
         self,
-        *,
-        tx_positions: List[np.ndarray],
-        tx_dirs: List[Optional[object]],
-        tx_to_usrc: List[int],
-        unique_mic_positions: List[np.ndarray],
         umic_locs_f32: np.ndarray,
-        umics_inside: np.ndarray,
         rx_dirs: List[Optional[object]],
         rx_to_umic: List[int],
-        rng: np.random.Generator,
-        fdl: int,
-        stage3_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None,
-    ) -> Tuple[List[List[np.ndarray]], Optional[concurrent.futures.ThreadPoolExecutor]]:
+    ) -> Tuple[List[libroom.MicSpec3D], List[_RTMicGroup]]:
         """
-        Execute Stage 2 RT ray tracing and Stage 3 RT RIR synthesis for static
-        channel positions/directivities, returning ``rt_by_rx_tx[rx][tx]``.
+        Group co-located receiver channels into C++ ``MicSpec3D`` specs sharing
+        one directional histogram per ``(position, grid, orientation)`` group
+        so co-located binaural/FOA/HOA channels share stochastic RT draws.
         """
-        n_rx = len(rx_dirs)
-        n_tx = len(tx_dirs)
-        n_umics = len(unique_mic_positions)
-
-        # Build co-located receiver groups sharing one C++ MicSpec3D and
-        # one directional histogram (preserving binaural IACC / Ambisonics
-        # coherence across co-located channels).
+        n_umics = umic_locs_f32.shape[0]
         umic_rx_indices: List[List[int]] = [[] for _ in range(n_umics)]
         for rx_idx, u_m in enumerate(rx_to_umic):
             umic_rx_indices[u_m].append(rx_idx)
 
-        mic_specs = []
-        rt_groups = []  # list of dicts: {u_m, rx_indices, dir_responses}
-        # Share one C++ DirectionGrid across rotated orientations of the same
-        # measured grid (rotating incoming ray directions into local frame).
-        local_dir_grids = {}
+        mic_specs: List[libroom.MicSpec3D] = []
+        rt_groups: List[_RTMicGroup] = []
+        local_dir_grids: Dict[Tuple, libroom.DirectionGrid] = {}
         max_rt_dirs = self._rt.receiver_n_directions
 
         for u_m in range(n_umics):
             pos_f32 = umic_locs_f32[u_m]
-            rx_list = umic_rx_indices[u_m]
-
-            # Group channels at u_m by their directional grid & orientation.
-            # Each entry: (dv_world, c_grid, inv_rot_or_None, [rx_idx, ...])
             dir_grid_groups = []
             grid_key_to_idx = {}
-            omni_rxs = []
+            omni_rxs: List[int] = []
 
-            for rx_idx in rx_list:
+            for rx_idx in umic_rx_indices[u_m]:
                 d = rx_dirs[rx_idx]
                 if not _is_directional_directivity(d):
                     omni_rxs.append(rx_idx)
+                    continue
+                if isinstance(d, MeasuredDirectivity) and d.n_directions <= max_rt_dirs:
+                    local_f32 = np.ascontiguousarray(d._local_dirs, dtype=np.float32)
+                    l_key = (local_f32.shape, (local_f32 + np.float32(0.0)).tobytes())
+                    c_grid = local_dir_grids.get(l_key)
+                    if c_grid is None:
+                        c_grid = libroom.DirectionGrid(local_f32)
+                        local_dir_grids[l_key] = c_grid
+                    inv_rot = np.ascontiguousarray(
+                        d._orientation._rot_matrix.T, dtype=np.float32
+                    )
+                    g_key = (
+                        "measured",
+                        l_key,
+                        (inv_rot + np.float32(0.0)).tobytes(),
+                    )
+                    dv = None  # native measured group maps 1:1 to d._irs
                 else:
-                    if (
-                        isinstance(d, MeasuredDirectivity)
-                        and d.n_directions <= max_rt_dirs
-                    ):
-                        local_f32 = np.ascontiguousarray(
-                            d._local_dirs, dtype=np.float32
-                        )
-                        local_key_arr = local_f32 + np.float32(0.0)
-                        l_key = (local_f32.shape, local_key_arr.tobytes())
-                        c_grid = local_dir_grids.get(l_key)
-                        if c_grid is None:
-                            c_grid = libroom.DirectionGrid(local_f32)
-                            local_dir_grids[l_key] = c_grid
-                        inv_rot = np.ascontiguousarray(
-                            d._orientation._rot_matrix.T, dtype=np.float32
-                        )
-                        inv_rot_key = (inv_rot + np.float32(0.0)).tobytes()
-                        g_key = ("measured", l_key, inv_rot_key)
-                        dv = None  # native measured group uses d._irs directly
-                    else:
-                        dv = self._rt_default_mic_dirs
-                        c_grid = self._rt_default_dir_grid
-                        inv_rot = None
-                        g_key = ("default",)
-                    g_idx = grid_key_to_idx.get(g_key)
-                    if g_idx is None:
-                        g_idx = len(dir_grid_groups)
-                        grid_key_to_idx[g_key] = g_idx
-                        dir_grid_groups.append((dv, c_grid, inv_rot, [rx_idx]))
-                    else:
-                        dir_grid_groups[g_idx][3].append(rx_idx)
+                    dv = self._rt_default_mic_dirs
+                    c_grid = self._rt_default_dir_grid
+                    inv_rot = None
+                    g_key = ("default",)
+
+                g_idx = grid_key_to_idx.get(g_key)
+                if g_idx is None:
+                    grid_key_to_idx[g_key] = len(dir_grid_groups)
+                    dir_grid_groups.append((dv, c_grid, inv_rot, [rx_idx]))
+                else:
+                    dir_grid_groups[g_idx][3].append(rx_idx)
 
             if not dir_grid_groups:
-                # Pure omnidirectional group at u_m
                 mic_specs.append(libroom.MicSpec3D(pos_f32))
                 dir_resps = [
                     {
                         "response": np.full(
                             1,
-                            (
-                                1.0
-                                if rx_dirs[rx_idx] is None
-                                else float(rx_dirs[rx_idx]._gain)
-                            ),
+                            1.0 if rx_dirs[i] is None else float(rx_dirs[i]._gain),
                             dtype=np.float64,
                         ),
                         "is_impulse_response": False,
                     }
-                    for rx_idx in omni_rxs
+                    for i in omni_rxs
                 ]
-                rt_groups.append(
-                    {
-                        "u_m": u_m,
-                        "rx_indices": omni_rxs,
-                        "dir_responses": dir_resps,
-                    }
+                rt_groups.append(_RTMicGroup(u_m, omni_rxs, dir_resps))
+                continue
+
+            # Co-located omni channels (e.g. FOA W) share the first directional grid.
+            if omni_rxs:
+                dv0, g0, r0, rxs0 = dir_grid_groups[0]
+                dir_grid_groups[0] = (dv0, g0, r0, sorted(rxs0 + omni_rxs))
+
+            for dv, c_grid, inv_rot, grp_rxs in dir_grid_groups:
+                spec = (
+                    libroom.MicSpec3D(pos_f32, c_grid)
+                    if inv_rot is None
+                    else libroom.MicSpec3D(pos_f32, c_grid, inv_rot)
                 )
-            else:
-                # Any co-located omni channels (e.g. FOA W channel alongside
-                # X/Y/Z) share the first directional grid at u_m so all
-                # co-located channels trace once and share stochastic draws.
-                if omni_rxs:
-                    first_dv, first_grid, first_rot, first_rxs = dir_grid_groups[0]
-                    merged_rxs = sorted(first_rxs + omni_rxs)
-                    dir_grid_groups[0] = (
-                        first_dv,
-                        first_grid,
-                        first_rot,
-                        merged_rxs,
-                    )
-
-                for dv, c_grid, inv_rot, grp_rxs in dir_grid_groups:
-                    if inv_rot is None:
-                        mic_specs.append(libroom.MicSpec3D(pos_f32, c_grid))
+                mic_specs.append(spec)
+                n_grp_dirs = c_grid.n_dirs
+                dir_resps = []
+                for rx_idx in grp_rxs:
+                    d = rx_dirs[rx_idx]
+                    if not _is_directional_directivity(d):
+                        gain = 1.0 if d is None else float(d._gain)
+                        dir_resps.append(
+                            {
+                                "response": np.full(n_grp_dirs, gain, dtype=np.float64),
+                                "is_impulse_response": False,
+                            }
+                        )
+                    elif dv is None:
+                        dir_resps.append(
+                            {"response": d._irs, "is_impulse_response": True}
+                        )
                     else:
-                        mic_specs.append(libroom.MicSpec3D(pos_f32, c_grid, inv_rot))
-                    n_grp_dirs = c_grid.n_dirs
-                    dir_resps = []
-                    for rx_idx in grp_rxs:
-                        d = rx_dirs[rx_idx]
-                        if not _is_directional_directivity(d):
-                            gain = 1.0 if d is None else float(d._gain)
-                            dir_resps.append(
-                                {
-                                    "response": np.full(
-                                        n_grp_dirs, gain, dtype=np.float64
-                                    ),
-                                    "is_impulse_response": False,
-                                }
-                            )
-                        elif dv is None:
-                            # Native measured group: bin i in c_grid maps 1:1 to d._irs[i]
-                            dir_resps.append(
-                                {
-                                    "response": d._irs,
-                                    "is_impulse_response": True,
-                                }
-                            )
-                        else:
-                            dir_resps.append(
-                                {
-                                    "response": d.get_response_cartesian(dv),
-                                    "is_impulse_response": d.is_impulse_response,
-                                }
-                            )
-                    rt_groups.append(
-                        {
-                            "u_m": u_m,
-                            "rx_indices": grp_rxs,
-                            "dir_responses": dir_resps,
-                        }
-                    )
+                        dir_resps.append(
+                            {
+                                "response": d.get_response_cartesian(dv),
+                                "is_impulse_response": d.is_impulse_response,
+                            }
+                        )
+                rt_groups.append(_RTMicGroup(u_m, grp_rxs, dir_resps))
 
-        # Order groups by their earliest receiver channel index for
-        # deterministic RNG ordering matching single-channel inputs.
-        order = sorted(
-            range(len(rt_groups)), key=lambda i: rt_groups[i]["rx_indices"][0]
-        )
-        rt_groups = [rt_groups[i] for i in order]
-        mic_specs = [mic_specs[i] for i in order]
+        # Order groups by earliest receiver index for deterministic RNG ordering.
+        order = sorted(range(len(rt_groups)), key=lambda i: rt_groups[i].rx_indices[0])
+        return [mic_specs[i] for i in order], [rt_groups[i] for i in order]
 
-        # Deduplicate identical co-located (source_pos, source_directivity) RT passes
-        # and track `tx_to_rt_src` so Stage 3 RT synthesis also shares draws across
-        # identical co-located source channels.
-        rt_group_histograms = []
+    def _trace_rt_sources(
+        self,
+        tx_positions: List[np.ndarray],
+        tx_dirs: List[Optional[object]],
+        tx_to_usrc: List[int],
+        mic_specs: List[libroom.MicSpec3D],
+        rt_groups: List[_RTMicGroup],
+        umics_inside: np.ndarray,
+        rng: np.random.Generator,
+    ) -> Tuple[List[List[MarginalRTHistogram]], List[np.ndarray], List[int]]:
+        """
+        Execute C++ ray tracing per unique ``(source_pos, source_directivity)``
+        pair, returning ``(rt_group_histograms, rt_src_positions, tx_to_rt_src)``.
+        """
+        rt_group_histograms: List[List[MarginalRTHistogram]] = []
         cached_src_rt: List[Tuple[int, object]] = []
         tx_to_rt_src: List[int] = []
         rt_src_positions: List[np.ndarray] = []
-        for tx in range(n_tx):
+
+        for tx, s_dir in enumerate(tx_dirs):
             u_s = tx_to_usrc[tx]
-            s_dir = tx_dirs[tx]
             rt_src_idx = None
             for idx_prev, (prev_u_s, prev_dir) in enumerate(cached_src_rt):
                 if prev_u_s != u_s:
                     continue
-                same_dir = False
-                if prev_dir is s_dir:
-                    same_dir = True
-                elif prev_dir is not None and s_dir is not None:
+                same_dir = prev_dir is s_dir
+                if not same_dir and prev_dir is not None and s_dir is not None:
                     try:
                         same_dir = bool(prev_dir == s_dir)
                     except Exception:
@@ -686,37 +741,49 @@ class Simulator:
                         self._num_threads,
                         cpp_seed,
                     )
+
                 rt_src_idx = len(cached_src_rt)
                 cached_src_rt.append((u_s, s_dir))
                 rt_src_positions.append(tx_positions[tx])
-                per_group_hists = []
-                for g_idx, grp in enumerate(rt_groups):
-                    if umics_inside[grp["u_m"]]:
-                        per_group_hists.append(
-                            MarginalRTHistogram(
-                                band_hist=rt_res.band_histograms[g_idx],
-                                dir_hist=rt_res.dir_histograms[g_idx],
-                            )
+                per_group_hists = [
+                    (
+                        MarginalRTHistogram(
+                            band_hist=rt_res.band_histograms[g_idx],
+                            dir_hist=rt_res.dir_histograms[g_idx],
                         )
-                    else:
-                        per_group_hists.append(
-                            MarginalRTHistogram(
-                                band_hist=np.zeros(
-                                    (self._n_bands, 0), dtype=np.float32
-                                ),
-                                dir_hist=np.zeros(
-                                    (mic_specs[g_idx].n_dirs, 0), dtype=np.float32
-                                ),
-                            )
+                        if umics_inside[grp.u_m]
+                        else MarginalRTHistogram(
+                            band_hist=np.zeros((self._n_bands, 0), dtype=np.float32),
+                            dir_hist=np.zeros(
+                                (mic_specs[g_idx].n_dirs, 0), dtype=np.float32
+                            ),
                         )
+                    )
+                    for g_idx, grp in enumerate(rt_groups)
+                ]
                 rt_group_histograms.append(per_group_hists)
 
             tx_to_rt_src.append(rt_src_idx)
 
-        # Stage 3 RT synthesis
+        return rt_group_histograms, rt_src_positions, tx_to_rt_src
+
+    def _synthesize_rt_groups(
+        self,
+        *,
+        rt_groups: List[_RTMicGroup],
+        rt_group_histograms: List[List[MarginalRTHistogram]],
+        rt_src_positions: List[np.ndarray],
+        tx_to_rt_src: List[int],
+        unique_mic_positions: List[np.ndarray],
+        n_rx: int,
+        rng: np.random.Generator,
+        fdl: int,
+        stage3_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None,
+    ) -> Tuple[List[List[np.ndarray]], Optional[concurrent.futures.ThreadPoolExecutor]]:
+        """Synthesize per-channel RT RIRs from traced histograms across worker threads."""
         c = self._medium.speed_of_sound
         vol = self._geometry.volume
-        n_rt_srcs = len(cached_src_rt)
+        n_rt_srcs = len(rt_src_positions)
         rt_by_rx_rtsrc: List[List[Optional[np.ndarray]]] = [
             [None] * n_rt_srcs for _ in range(n_rx)
         ]
@@ -747,13 +814,13 @@ class Simulator:
         def _run_rt_job(job_idx: int):
             g_idx, rs_idx = rt_jobs[job_idx]
             grp = rt_groups[g_idx]
-            mic_pos = unique_mic_positions[grp["u_m"]]
+            mic_pos = unique_mic_positions[grp.u_m]
             t0 = float(np.linalg.norm(rt_src_positions[rs_idx] - mic_pos) / c)
             job_rng = np.random.default_rng(int(job_seeds[job_idx]))
             grp_rirs = compute_rt_rirs_group(
                 t0,
                 rt_group_histograms[rs_idx][g_idx],
-                grp["dir_responses"],
+                grp.dir_responses,
                 self._rt_hist_bin_size,
                 self._rt_hist_bin_size_samples,
                 vol,
@@ -783,14 +850,56 @@ class Simulator:
             rt_outputs = [_run_rt_job(j) for j in range(n_rt_jobs)]
 
         for g_idx, rs_idx, grp_rirs in rt_outputs:
-            for rx_idx, ir_rt in zip(rt_groups[g_idx]["rx_indices"], grp_rirs):
+            for rx_idx, ir_rt in zip(rt_groups[g_idx].rx_indices, grp_rirs):
                 rt_by_rx_rtsrc[rx_idx][rs_idx] = ir_rt
 
         rt_by_rx_tx = [
-            [rt_by_rx_rtsrc[rx][tx_to_rt_src[tx]] for tx in range(n_tx)]
-            for rx in range(n_rx)
+            [rt_by_rx_rtsrc[rx][rs] for rs in tx_to_rt_src] for rx in range(n_rx)
         ]
         return rt_by_rx_tx, stage3_pool
+
+    def _run_rt_stage(
+        self,
+        *,
+        tx_positions: List[np.ndarray],
+        tx_dirs: List[Optional[object]],
+        tx_to_usrc: List[int],
+        unique_mic_positions: List[np.ndarray],
+        umic_locs_f32: np.ndarray,
+        umics_inside: np.ndarray,
+        rx_dirs: List[Optional[object]],
+        rx_to_umic: List[int],
+        rng: np.random.Generator,
+        fdl: int,
+        stage3_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None,
+    ) -> Tuple[List[List[np.ndarray]], Optional[concurrent.futures.ThreadPoolExecutor]]:
+        """
+        Execute Stage 2 RT ray tracing and Stage 3 RT RIR synthesis for static
+        channel positions/directivities, returning ``rt_by_rx_tx[rx][tx]``.
+        """
+        mic_specs, rt_groups = self._build_rt_mic_groups(
+            umic_locs_f32, rx_dirs, rx_to_umic
+        )
+        rt_group_histograms, rt_src_positions, tx_to_rt_src = self._trace_rt_sources(
+            tx_positions,
+            tx_dirs,
+            tx_to_usrc,
+            mic_specs,
+            rt_groups,
+            umics_inside,
+            rng,
+        )
+        return self._synthesize_rt_groups(
+            rt_groups=rt_groups,
+            rt_group_histograms=rt_group_histograms,
+            rt_src_positions=rt_src_positions,
+            tx_to_rt_src=tx_to_rt_src,
+            unique_mic_positions=unique_mic_positions,
+            n_rx=len(rx_dirs),
+            rng=rng,
+            fdl=fdl,
+            stage3_pool=stage3_pool,
+        )
 
     def _compute_rt_anchor_rirs(
         self,
@@ -810,95 +919,50 @@ class Simulator:
             0, np.iinfo(np.uint64).max, size=n_anchors, dtype=np.uint64
         )
         anchor_rirs: List[np.ndarray] = []
-        prev_pose_key = None
+        prev_pose_key: Optional[Tuple[bytes, ...]] = None
         pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         try:
             for a_idx in range(n_anchors):
                 t_a = np.array([float(anchor_times[a_idx])], dtype=np.float64)
                 anchor_rng = np.random.default_rng(int(anchor_seeds[a_idx]))
-                rot_dir_cache = {}
-                pose_parts: List[bytes] = []
+                rot_dir_cache: Dict[Tuple[int, bytes], object] = {}
 
-                def _get_rotated_dir(d, rot_mat):
-                    if d is None:
-                        return None
-                    key = (id(d), (rot_mat + 0.0).tobytes())
-                    cached = rot_dir_cache.get(key)
-                    if cached is None:
-                        cached = rotate_directivity_for_anchor(d, rot_mat)
-                        rot_dir_cache[key] = cached
-                    return cached
-
-                tx_positions: List[np.ndarray] = []
-                tx_dirs: List[Optional[object]] = []
-                unique_src_positions: List[np.ndarray] = []
-                src_pos_to_uidx = {}
-                tx_to_usrc: List[int] = []
-                for s in src_tuple:
-                    pos = _eval_pos_clamped(s, t_a, max_time=duration)[0]
-                    rot = _eval_rot_clamped(s, t_a, max_time=duration)[0]
-                    p_bytes = (pos + 0.0).tobytes()
-                    pose_parts.append(p_bytes)
-                    if any(_is_directional_directivity(d) for d in s.directivities):
-                        pose_parts.append((rot + 0.0).tobytes())
-                    u_s = src_pos_to_uidx.get(p_bytes)
-                    if u_s is None:
-                        u_s = len(unique_src_positions)
-                        src_pos_to_uidx[p_bytes] = u_s
-                        unique_src_positions.append(pos)
-                    for d in s.directivities:
-                        tx_positions.append(pos)
-                        tx_dirs.append(_get_rotated_dir(d, rot))
-                        tx_to_usrc.append(u_s)
-
-                unique_mic_positions: List[np.ndarray] = []
-                mic_pos_to_uidx = {}
-                rx_dirs: List[Optional[object]] = []
-                rx_to_umic: List[int] = []
-                for m in mic_tuple:
-                    pos = _eval_pos_clamped(m, t_a, max_time=duration)[0]
-                    rot = _eval_rot_clamped(m, t_a, max_time=duration)[0]
-                    p_bytes = (pos + 0.0).tobytes()
-                    pose_parts.append(p_bytes)
-                    if any(_is_directional_directivity(d) for d in m.directivities):
-                        pose_parts.append((rot + 0.0).tobytes())
-                    u_m = mic_pos_to_uidx.get(p_bytes)
-                    if u_m is None:
-                        u_m = len(unique_mic_positions)
-                        mic_pos_to_uidx[p_bytes] = u_m
-                        unique_mic_positions.append(pos)
-                    for d in m.directivities:
-                        rx_dirs.append(_get_rotated_dir(d, rot))
-                        rx_to_umic.append(u_m)
+                tx_flat = _flatten_transducer_channels(
+                    src_tuple,
+                    t_eval=t_a,
+                    duration=duration,
+                    rot_dir_cache=rot_dir_cache,
+                )
+                rx_flat = _flatten_transducer_channels(
+                    mic_tuple,
+                    t_eval=t_a,
+                    duration=duration,
+                    rot_dir_cache=rot_dir_cache,
+                )
 
                 # Reuse the previous anchor's RIR tensor when all transducer
                 # poses are identical across a stationary hold (no extra ray
                 # tracing, and `_render_rt_anchors` holds weight=1.0 cleanly).
-                pose_key = tuple(pose_parts)
+                pose_key = tx_flat.pose_parts + rx_flat.pose_parts
                 if prev_pose_key is not None and pose_key == prev_pose_key:
                     anchor_rirs.append(anchor_rirs[-1])
                     continue
                 prev_pose_key = pose_key
 
-                umic_locs_f64 = np.vstack(unique_mic_positions)
-                umic_locs_f32 = np.ascontiguousarray(umic_locs_f64, dtype=np.float32)
-                umics_inside = np.array(
-                    [
-                        self._cpp_geometry.contains(umic_locs_f32[u], True)
-                        for u in range(len(unique_mic_positions))
-                    ],
-                    dtype=bool,
+                umic_locs_f32 = np.ascontiguousarray(
+                    np.vstack(rx_flat.unique_positions), dtype=np.float32
                 )
+                umics_inside = self._mics_inside(umic_locs_f32)
 
                 rt_by_rx_tx, pool = self._run_rt_stage(
-                    tx_positions=tx_positions,
-                    tx_dirs=tx_dirs,
-                    tx_to_usrc=tx_to_usrc,
-                    unique_mic_positions=unique_mic_positions,
+                    tx_positions=tx_flat.positions,
+                    tx_dirs=tx_flat.dirs,
+                    tx_to_usrc=tx_flat.ch_to_unique,
+                    unique_mic_positions=rx_flat.unique_positions,
                     umic_locs_f32=umic_locs_f32,
                     umics_inside=umics_inside,
-                    rx_dirs=rx_dirs,
-                    rx_to_umic=rx_to_umic,
+                    rx_dirs=rx_flat.dirs,
+                    rx_to_umic=rx_flat.ch_to_unique,
                     rng=anchor_rng,
                     fdl=0,
                     stage3_pool=pool,
@@ -913,6 +977,124 @@ class Simulator:
                 pool.shutdown(wait=True)
 
         return tuple(anchor_rirs)
+
+    def _should_parallelize_pairs(
+        self,
+        n_pairs: int,
+        ism_data,
+        rt_by_rx_tx: Optional[List[List[np.ndarray]]],
+        rx_dirs: List[Optional[object]],
+        tx_dirs: List[Optional[object]],
+    ) -> bool:
+        """Heuristic deciding whether per-(rx, tx) RIR synthesis warrants a thread pool."""
+        if self._num_threads <= 1 or n_pairs <= 1:
+            return False
+        if self._ism is not None:
+            max_n_img = max((d[0].shape[1] for d in ism_data), default=0)
+            has_ir_dir = any(
+                d is not None and d.is_impulse_response for d in (*rx_dirs, *tx_dirs)
+            )
+            if (
+                (has_ir_dir and n_pairs * max_n_img >= 64)
+                or (self._n_bands > 1 and n_pairs * max_n_img * self._n_bands >= 256)
+                or (n_pairs * max_n_img >= 4096)
+            ):
+                return True
+        if self._rt is not None and self._hpf_sos is not None and rt_by_rx_tx:
+            max_rt_len = max(
+                (r.shape[0] for row in rt_by_rx_tx for r in row), default=0
+            )
+            if n_pairs * max_rt_len >= 32768:
+                return True
+        return False
+
+    def _synthesize_rir_pairs(
+        self,
+        *,
+        rx_positions: List[np.ndarray],
+        rx_dirs: List[Optional[object]],
+        rx_to_umic: List[int],
+        tx_dirs: List[Optional[object]],
+        tx_to_usrc: List[int],
+        ism_data,
+        rt_by_rx_tx: Optional[List[List[np.ndarray]]],
+        stage3_pool: Optional[concurrent.futures.ThreadPoolExecutor],
+    ) -> Tuple[List[Tuple], Optional[concurrent.futures.ThreadPoolExecutor]]:
+        """Combine ISM and RT components + HPF for every ``(rx, tx)`` pair."""
+        n_rx, n_tx = len(rx_dirs), len(tx_dirs)
+        pairs = [(rx, tx) for rx in range(n_rx) for tx in range(n_tx)]
+        n_pairs = len(pairs)
+        use_pool = self._should_parallelize_pairs(
+            n_pairs, ism_data, rt_by_rx_tx, rx_dirs, tx_dirs
+        )
+        pair_workers = min(self._num_threads, n_pairs) if use_pool else 1
+        pair_inner_threads = (
+            max(1, self._num_threads // pair_workers)
+            if pair_workers > 1
+            else self._num_threads
+        )
+        c = self._medium.speed_of_sound
+        fdl = self._rir.frac_delay_length
+        lut_gran = self._rir.sinc_lut_granularity
+
+        def _synth_pair(pair_idx: int):
+            rx, tx = pairs[pair_idx]
+            u_m = rx_to_umic[rx]
+            parts = []
+            ir_ism = None
+            ir_rt = None
+
+            if self._ism is not None:
+                images, damping, vis_mics, src_dirs_m3n = ism_data[tx_to_usrc[tx]]
+                src_view = SimpleNamespace(
+                    images=images, damping=damping, directivity=tx_dirs[tx]
+                )
+                ir_ism = compute_ism_rir(
+                    src_view,
+                    rx_positions[rx],
+                    rx_dirs[rx],
+                    src_dirs_m3n[u_m, :, :],
+                    vis_mics[u_m, :],
+                    fdl,
+                    c,
+                    self._fs,
+                    self._octave_bands,
+                    min_phase=self._rir.min_phase,
+                    air_abs_coeffs=self._air_abs_coeffs,
+                    sinc_lut_granularity=lut_gran,
+                    num_threads=pair_inner_threads,
+                )
+                parts.append(ir_ism)
+
+            if self._rt is not None:
+                ir_rt = rt_by_rx_tx[rx][tx]
+                parts.append(ir_rt)
+
+            if len(parts) == 1:
+                rir = parts[0]
+            else:
+                rir = np.zeros(max(r.shape[0] for r in parts), dtype=np.float64)
+                for r in parts:
+                    rir[: r.shape[0]] += r
+
+            rir = _apply_zero_phase_hpf(rir, self._hpf_sos)
+            return rx, tx, rir, ir_ism, ir_rt
+
+        if pair_workers > 1:
+            created_pool = stage3_pool is None
+            if created_pool:
+                stage3_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=pair_workers
+                )
+            try:
+                pair_outputs = list(stage3_pool.map(_synth_pair, range(n_pairs)))
+            except Exception:
+                if created_pool and stage3_pool is not None:
+                    stage3_pool.shutdown(wait=True)
+                raise
+        else:
+            pair_outputs = [_synth_pair(p) for p in range(n_pairs)]
+        return pair_outputs, stage3_pool
 
     def compute_rir(
         self,
@@ -978,67 +1160,19 @@ class Simulator:
         # Flatten multi-directivity transducers into per-channel lists while
         # deduplicating unique 3D positions so co-located channels share ISM
         # geometry and RT ray-tracing passes.
-        tx_positions: List[np.ndarray] = []
-        tx_dirs = []
-        tx_to_usrc: List[int] = []
-        unique_src_positions: List[np.ndarray] = []
-        src_pos_to_u = {}
-        for src in src_tuple:
-            pos = src.position
-            key = (float(pos[0]), float(pos[1]), float(pos[2]))
-            u_s = src_pos_to_u.get(key)
-            if u_s is None:
-                u_s = len(unique_src_positions)
-                src_pos_to_u[key] = u_s
-                unique_src_positions.append(pos)
-            for d in src.directivities:
-                tx_positions.append(pos)
-                tx_dirs.append(d)
-                tx_to_usrc.append(u_s)
+        tx_flat = _flatten_transducer_channels(src_tuple)
+        rx_flat = _flatten_transducer_channels(mic_tuple)
+        n_tx = len(tx_flat.positions)
+        n_rx = len(rx_flat.positions)
+        n_umics = len(rx_flat.unique_positions)
 
-        rx_positions: List[np.ndarray] = []
-        rx_dirs = []
-        rx_to_umic: List[int] = []
-        unique_mic_positions: List[np.ndarray] = []
-        mic_pos_to_u = {}
-        for mic in mic_tuple:
-            pos = mic.position
-            key = (float(pos[0]), float(pos[1]), float(pos[2]))
-            u_m = mic_pos_to_u.get(key)
-            if u_m is None:
-                u_m = len(unique_mic_positions)
-                mic_pos_to_u[key] = u_m
-                unique_mic_positions.append(pos)
-            for d in mic.directivities:
-                rx_positions.append(pos)
-                rx_dirs.append(d)
-                rx_to_umic.append(u_m)
+        rng = _resolve_rng(seed)
 
-        n_tx = len(tx_positions)
-        n_rx = len(rx_positions)
-        n_umics = len(unique_mic_positions)
-
-        rng = (
-            seed
-            if isinstance(seed, np.random.Generator)
-            else np.random.default_rng(seed)
-        )
-
-        rx_locs_f64 = np.vstack(rx_positions)  # (n_rx, 3)
-        umic_locs_f64 = np.vstack(unique_mic_positions)  # (U_m, 3)
+        rx_locs_f64 = np.vstack(rx_flat.positions)
+        umic_locs_f64 = np.vstack(rx_flat.unique_positions)
         umic_locs_f32 = np.ascontiguousarray(umic_locs_f64, dtype=np.float32)
-        rx_to_umic_arr = np.asarray(rx_to_umic, dtype=np.intp)
-
-        if self._geometry.is_anechoic:
-            umics_inside = np.ones(n_umics, dtype=bool)
-        else:
-            umics_inside = np.array(
-                [
-                    self._cpp_geometry.contains(umic_locs_f32[u], True)
-                    for u in range(n_umics)
-                ],
-                dtype=bool,
-            )
+        rx_to_umic_arr = np.asarray(rx_flat.ch_to_unique, dtype=np.intp)
+        umics_inside = self._mics_inside(umic_locs_f32)
 
         # --- Stage 1: ISM geometry (deduplicated per unique source & mic position) ---
         ism_data = None
@@ -1047,7 +1181,7 @@ class Simulator:
             ism_data = []
             unique_ism_paths: Optional[List[ISMPaths]] = [] if return_paths else None
             need_expand = n_umics != n_rx
-            for src_pos in unique_src_positions:
+            for src_pos in tx_flat.unique_positions:
                 images, damping, vis_mics, src_dirs_m3n, paths = (
                     self._run_ism_for_source(
                         src_pos,
@@ -1064,149 +1198,51 @@ class Simulator:
                 if return_paths:
                     unique_ism_paths.append(paths)
             if return_paths:
-                ism_paths_list = [unique_ism_paths[u] for u in tx_to_usrc]
+                ism_paths_list = [unique_ism_paths[u] for u in tx_flat.ch_to_unique]
 
-        # --- Stage 2 & 3: Ray tracing histograms + RIR synthesis ---
-        c = self._medium.speed_of_sound
-        fdl = self._rir.frac_delay_length
-        lut_gran = self._rir.sinc_lut_granularity
-
+        # --- Stage 2 & 3: Ray tracing + per-pair ISM/RT/HPF synthesis ---
         stage3_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         try:
             rt_by_rx_tx: Optional[List[List[np.ndarray]]] = None
             if self._rt is not None:
                 rt_by_rx_tx, stage3_pool = self._run_rt_stage(
-                    tx_positions=tx_positions,
-                    tx_dirs=tx_dirs,
-                    tx_to_usrc=tx_to_usrc,
-                    unique_mic_positions=unique_mic_positions,
+                    tx_positions=tx_flat.positions,
+                    tx_dirs=tx_flat.dirs,
+                    tx_to_usrc=tx_flat.ch_to_unique,
+                    unique_mic_positions=rx_flat.unique_positions,
                     umic_locs_f32=umic_locs_f32,
                     umics_inside=umics_inside,
-                    rx_dirs=rx_dirs,
-                    rx_to_umic=rx_to_umic,
+                    rx_dirs=rx_flat.dirs,
+                    rx_to_umic=rx_flat.ch_to_unique,
                     rng=rng,
-                    fdl=fdl,
+                    fdl=self._rir.frac_delay_length,
                     stage3_pool=stage3_pool,
                 )
-
-            rir_grid: List[List[np.ndarray]] = [[None] * n_tx for _ in range(n_rx)]
-            ism_grid: Optional[List[List[np.ndarray]]] = (
-                [[None] * n_tx for _ in range(n_rx)]
-                if (return_components and self._ism is not None)
-                else None
+            pair_outputs, stage3_pool = self._synthesize_rir_pairs(
+                rx_positions=rx_flat.positions,
+                rx_dirs=rx_flat.dirs,
+                rx_to_umic=rx_flat.ch_to_unique,
+                tx_dirs=tx_flat.dirs,
+                tx_to_usrc=tx_flat.ch_to_unique,
+                ism_data=ism_data,
+                rt_by_rx_tx=rt_by_rx_tx,
+                stage3_pool=stage3_pool,
             )
-            rt_grid: Optional[List[List[np.ndarray]]] = (
-                [[None] * n_tx for _ in range(n_rx)]
-                if (return_components and self._rt is not None)
-                else None
-            )
-
-            pairs = [(rx, tx) for rx in range(n_rx) for tx in range(n_tx)]
-            n_pairs = len(pairs)
-            use_pair_pool = False
-            if self._num_threads > 1 and n_pairs > 1:
-                if self._ism is not None:
-                    max_n_img = max(
-                        (d[0].shape[1] for d in ism_data),
-                        default=0,
-                    )
-                    has_ir_dir = any(
-                        d is not None and d.is_impulse_response
-                        for d in (*rx_dirs, *tx_dirs)
-                    )
-                    if (
-                        (has_ir_dir and n_pairs * max_n_img >= 64)
-                        or (
-                            self._n_bands > 1
-                            and n_pairs * max_n_img * self._n_bands >= 256
-                        )
-                        or (n_pairs * max_n_img >= 4096)
-                    ):
-                        use_pair_pool = True
-                if (
-                    not use_pair_pool
-                    and self._rt is not None
-                    and self._hpf_sos is not None
-                ):
-                    max_rt_len = max(
-                        (
-                            rt_by_rx_tx[rx][tx].shape[0]
-                            for rx in range(n_rx)
-                            for tx in range(n_tx)
-                        ),
-                        default=0,
-                    )
-                    if n_pairs * max_rt_len >= 32768:
-                        use_pair_pool = True
-
-            pair_workers = min(self._num_threads, n_pairs) if use_pair_pool else 1
-            pair_inner_threads = (
-                max(1, self._num_threads // pair_workers)
-                if pair_workers > 1
-                else self._num_threads
-            )
-
-            def _synth_pair(pair_idx: int):
-                rx, tx = pairs[pair_idx]
-                u_m = rx_to_umic[rx]
-                mic_pos = rx_positions[rx]
-                mic_dir = rx_dirs[rx]
-                parts = []
-                ir_ism = None
-                ir_rt = None
-
-                if self._ism is not None:
-                    images, damping, vis_mics, src_dirs_m3n = ism_data[tx_to_usrc[tx]]
-                    src_view = SimpleNamespace(
-                        images=images,
-                        damping=damping,
-                        directivity=tx_dirs[tx],
-                    )
-                    ir_ism = compute_ism_rir(
-                        src_view,
-                        mic_pos,
-                        mic_dir,
-                        src_dirs_m3n[u_m, :, :],
-                        vis_mics[u_m, :],
-                        fdl,
-                        c,
-                        self._fs,
-                        self._octave_bands,
-                        min_phase=self._rir.min_phase,
-                        air_abs_coeffs=self._air_abs_coeffs,
-                        sinc_lut_granularity=lut_gran,
-                        num_threads=pair_inner_threads,
-                    )
-                    parts.append(ir_ism)
-
-                if self._rt is not None:
-                    ir_rt = rt_by_rx_tx[rx][tx]
-                    parts.append(ir_rt)
-
-                if len(parts) == 1:
-                    rir = parts[0]
-                else:
-                    max_len = max(r.shape[0] for r in parts)
-                    rir = np.zeros(max_len, dtype=np.float64)
-                    for r in parts:
-                        rir[: r.shape[0]] += r
-
-                rir = _apply_zero_phase_hpf(rir, self._hpf_sos)
-
-                return rx, tx, rir, ir_ism, ir_rt
-
-            if pair_workers > 1:
-                if stage3_pool is None:
-                    stage3_pool = concurrent.futures.ThreadPoolExecutor(
-                        max_workers=pair_workers
-                    )
-                pair_outputs = list(stage3_pool.map(_synth_pair, range(n_pairs)))
-            else:
-                pair_outputs = [_synth_pair(p) for p in range(n_pairs)]
         finally:
             if stage3_pool is not None:
                 stage3_pool.shutdown(wait=True)
 
+        rir_grid: List[List[np.ndarray]] = [[None] * n_tx for _ in range(n_rx)]
+        ism_grid: Optional[List[List[np.ndarray]]] = (
+            [[None] * n_tx for _ in range(n_rx)]
+            if (return_components and self._ism is not None)
+            else None
+        )
+        rt_grid: Optional[List[List[np.ndarray]]] = (
+            [[None] * n_tx for _ in range(n_rx)]
+            if (return_components and self._rt is not None)
+            else None
+        )
         for rx, tx, rir, ir_ism, ir_rt in pair_outputs:
             rir_grid[rx][tx] = rir
             if ism_grid is not None:
@@ -1215,16 +1251,17 @@ class Simulator:
                 rt_grid[rx][tx] = ir_rt
 
         rirs, lengths = _pack_rirs(rir_grid)
-
-        ism_rirs = None
-        if ism_grid is not None:
-            ism_rirs, _ = _pack_rirs(ism_grid, min_len=rirs.shape[2])
-
-        rt_rirs = None
-        if rt_grid is not None:
-            rt_rirs, _ = _pack_rirs(rt_grid, min_len=rirs.shape[2])
-
-        has_dir_mics = any(_is_directional_directivity(d) for d in rx_dirs)
+        ism_rirs = (
+            _pack_rirs(ism_grid, min_len=rirs.shape[2])[0]
+            if ism_grid is not None
+            else None
+        )
+        rt_rirs = (
+            _pack_rirs(rt_grid, min_len=rirs.shape[2])[0]
+            if rt_grid is not None
+            else None
+        )
+        has_dir_mics = any(_is_directional_directivity(d) for d in rx_flat.dirs)
 
         return RIRResult(
             rirs=rirs,
