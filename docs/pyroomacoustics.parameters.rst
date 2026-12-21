@@ -35,11 +35,11 @@ Acoustic Medium (``Medium``)
 :py:class:`~pyroomacoustics.simulation.medium.Medium` controls the physical
 properties of the air inside the room:
 
-* **Speed of sound (``c``)**: Defaults to ``343.0`` m/s (dry air at 20 °C).
+* **Speed of sound** (``c``): Defaults to ``343.0`` m/s (dry air at 20 °C).
   When ``c`` is left as ``None`` and ``temperature`` and/or ``humidity`` are
   provided, the speed of sound is computed automatically from the atmospheric
   conditions.
-* **Air absorption (``air_absorption``)**: Disabled by default (``False``).
+* **Air absorption** (``air_absorption``): Disabled by default (``False``).
   Set ``air_absorption=True`` to apply distance- and frequency-dependent
   attenuation in air derived from ``temperature`` and ``humidity`` (especially
   noticeable at high frequencies and in large rooms). You can also supply a
@@ -59,14 +59,14 @@ surfaces. Pass ``ism=None`` to disable ISM (for ray-tracing-only simulations).
 
 Key mechanics and tuning tips:
 
-* **``max_order``** (default ``3``): Maximum number of wall reflections per
+* ``max_order`` (default ``3``): Maximum number of wall reflections per
   path. Setting ``max_order=0`` computes only the direct path. In **hybrid**
   mode (ISM + ray tracing), ``max_order=2`` or ``3`` captures the perceptually
   important early reflections while ray tracing handles the diffuse tail. In
   **ISM-only** mode, higher orders (often chosen with
   :py:func:`~pyroomacoustics.acoustics.inverse_sabine`) are used to capture the
   full reverberation decay.
-* **``use_rand_ism``** (default ``False``) and **``max_rand_disp``** (default
+* ``use_rand_ism`` (default ``False``) and ``max_rand_disp`` (default
   ``0.08`` m): In highly symmetric rectangular rooms, regular spacing of high-
   order image sources can cause metallic "sweeping echoes". Enabling
   ``use_rand_ism=True`` adds small random displacements (up to
@@ -87,24 +87,24 @@ Pass ``rt=None`` (the default in ``compute_rir``) to disable ray tracing, or
 
 Key mechanics and tuning tips:
 
-* **``n_rays``** (default ``None``): Number of energy rays launched from each
+* ``n_rays`` (default ``None``): Number of energy rays launched from each
   source. When ``None``, Pyroomacoustics automatically chooses a ray count
   scaled to the room volume, ``receiver_radius``, speed of sound, and
   ``hist_bin_size`` so the late reverberation tail has consistent statistical
   smoothness. Increasing ``n_rays`` lowers stochastic variance at a linear
   increase in runtime.
-* **``receiver_radius``** (default ``0.5`` m): Radius of the spherical energy
+* ``receiver_radius`` (default ``0.5`` m): Radius of the spherical energy
   detector placed around each microphone. Larger radii collect more ray hits
   (smoother energy curves with fewer rays) while smaller radii give finer
   spatial localization in small rooms or near walls.
-* **``energy_thres``** (default ``1e-7``) and **``time_thres``** (default
+* ``energy_thres`` (default ``1e-7``) and ``time_thres`` (default
   ``10.0`` s): Stopping criteria for each ray. A ray stops once its relative
   energy drops below ``energy_thres`` (``1e-7`` corresponds to −70 dB) or its
   travel time exceeds ``time_thres``. Increase ``time_thres`` when simulating
   very reverberant halls (RT60 > 10 s).
-* **``hist_bin_size``** (default ``0.004`` s): Time resolution of the energy
+* ``hist_bin_size`` (default ``0.004`` s): Time resolution of the energy
   histogram used to build the diffuse tail impulse response.
-* **``receiver_n_directions``** (default ``360``): Angular resolution on the
+* ``receiver_n_directions`` (default ``360``): Angular resolution on the
   sphere used to bin incoming diffuse ray directions for directional
   microphones (such as cardioids or SOFA HRTFs). Early specular reflections from
   ISM always use the full native directivity resolution.
@@ -122,7 +122,7 @@ fractional-delay interpolation, multi-band filtering, and DC removal.
 
 Key mechanics and tuning tips:
 
-* **Fractional delays (``frac_delay_length`` and ``sinc_lut_granularity``)**:
+* **Fractional delays** (``frac_delay_length`` and ``sinc_lut_granularity``):
   Reflection arrival times rarely fall on exact sample instants, so each
   arrival is placed using a windowed-sinc fractional-delay filter of length
   ``frac_delay_length`` (default ``81`` samples, must be a positive odd
@@ -130,14 +130,14 @@ Key mechanics and tuning tips:
   ``frac_delay_length // 2`` samples (40 samples by default) across all
   channels. ``sinc_lut_granularity`` (default ``20``) sets the sub-sample
   phase spacing (``1 / sinc_lut_granularity`` samples).
-* **High-pass filter (``hpf_enable``, ``hpf_fc``, ``hpf_kwargs``)**:
+* **High-pass filter** (``hpf_enable``, ``hpf_fc``, ``hpf_kwargs``):
   Because idealized specular wall reflections all have positive reflection
   gains at 0 Hz, pure ISM impulse responses exhibit an unphysical positive DC
   offset. By default (``hpf_enable=True``), a zero-phase high-pass filter at
   ``hpf_fc=10.0`` Hz removes this DC drift without affecting audible
   frequencies. Set ``hpf_enable=False`` if you need the raw unfiltered RIR.
-* **Multi-band octave filters (``min_phase``, ``octave_bands_base_freq``,
-  ``octave_bands_n_fft``)**:
+* **Multi-band octave filters** (``min_phase``, ``octave_bands_base_freq``,
+  ``octave_bands_n_fft``):
   When walls have frequency-dependent absorption or air absorption is enabled,
   reflections are filtered across octave bands starting at
   ``octave_bands_base_freq`` (default ``125.0`` Hz) up to Nyquist using an FFT
@@ -159,24 +159,24 @@ microphones via
 
 Key mechanics and tuning tips:
 
-* **``update_rate``** (default ``200.0`` Hz): Rate at which trajectories,
+* ``update_rate`` (default ``200.0`` Hz): Rate at which trajectories,
   reflection delays, wall visibility, and rotating directivities are sampled
   (every 5 ms by default). Increase for very fast trajectories or rapid head
   rotations.
-* **``visibility_fade_time``** (default ``0.015`` s): Duration of the smooth
+* ``visibility_fade_time`` (default ``0.015`` s): Duration of the smooth
   raised-cosine fade applied when a moving source or reflection path crosses an
   occluding edge in a non-convex room, preventing clicks. Set to ``0.0`` for
   instant switching.
-* **``rt_max_dist``** (default ``0.5`` m) and **``rt_max_angle``** (default
+* ``rt_max_dist`` (default ``0.5`` m) and ``rt_max_angle`` (default
   ``20.0`` deg): Spatial displacement and angular rotation thresholds that
   determine how frequently coarse ray-tracing anchors are placed along a
   moving trajectory. Diffuse late reverberation is crossfaded smoothly with
   equal power between consecutive anchors.
-* **``retarded_time_iters``** (default ``3``): Number of fixed-point iterations
+* ``retarded_time_iters`` (default ``3``): Number of fixed-point iterations
   used to solve the retarded emission time equation
   :math:`t_e = t - d(t_e) / c` so moving sources exhibit physically accurate
   Doppler shifts.
-* **``vdl_taps``** (default ``16``) and **``vdl_lut_phases``** (default
+* ``vdl_taps`` (default ``16``) and ``vdl_lut_phases`` (default
   ``1024``): Filter length and fractional-phase resolution of the continuous
   variable delay line used to render smoothly varying propagation delays.
 
@@ -193,12 +193,12 @@ passed directly to :py:class:`~pyroomacoustics.simulation.simulator.Simulator`,
 :py:func:`~pyroomacoustics.simulation.simulator.compute_dynamic`, or
 ``result.render(...)``:
 
-* **``fs``**: Discrete sampling frequency in Hz (for example ``16000``,
+* ``fs``: Discrete sampling frequency in Hz (for example ``16000``,
   ``44100``, or ``48000``).
-* **``seed``**: Random seed (integer, ``numpy.random.SeedSequence``, or
+* ``seed``: Random seed (integer, ``numpy.random.SeedSequence``, or
   ``numpy.random.Generator``) for deterministic, reproducible ray tracing,
   randomized ISM displacements, and background noise generation.
-* **``num_threads``**: Optional number of CPU worker threads to use during
+* ``num_threads``: Optional number of CPU worker threads to use during
   simulation and rendering. When omitted, defaults to the available CPU count
   (or the ``PRA_NUM_THREADS`` environment variable if set).
 
