@@ -52,10 +52,12 @@ a pattern with arbitrary parameter :math:`p`.
 
 .. code-block:: python
 
-    # a cardioid pointing toward the ``z`` direction
-    from pyroomacoustics.directivities import CardioidFamily
+    import pyroomacoustics as pra
+    from pyroomacoustics.directivities import Cardioid
 
-    dir = Cardioid([0, 0, 1], gain=1.0)
+    # A cardioid pointing toward the +z direction
+    mic_dir = Cardioid([0, 0, 1], gain=1.0)
+    mic = pra.Microphone([3.0, 2.0, 1.5], directivity=mic_dir)
 """
 
 import numpy as np

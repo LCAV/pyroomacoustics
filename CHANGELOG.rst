@@ -11,6 +11,39 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
+This release introduces a major redesign of Pyroomacoustics' room acoustics
+simulation workflow, adds dynamic moving-scene auralization, and delivers large
+speedups and accuracy fixes for 3D and binaural rooms:
+
+- **New 3D Room Simulation API**: A cleaner, thread-safe interface
+  (``ShoeBoxGeometry``, ``RoomGeometry``, ``AnechoicGeometry``, ``Medium``,
+  ``Source``, ``Microphone``, ``Simulator``, ``compute_rir``, and
+  ``RIRResult``) that separates room geometry, solver settings, RIR
+  computation, and audio rendering — with explicit configuration objects
+  instead of global state. Existing 3D ``Room`` / ``ShoeBox`` code continues to
+  work via the legacy API.
+- **Moving Sources & Receivers (Dynamic Auralization)**: Attach 3D position and
+  orientation ``Trajectory`` objects to any source or microphone and render
+  moving scenes with ``compute_dynamic`` — including accurate Doppler shifts,
+  smooth occlusion fades in non-convex rooms, comb-filter-free rotating SOFA
+  HRTFs, and smooth time-varying late reverberation.
+- **Decoupled Mixing & Background Noise**: Render arbitrary dry signals, onset
+  delays, custom source mixes, and calibrated background noise
+  (``WhiteNoise``, ``ColoredNoise``, and spatially coherent ``DiffuseNoise``)
+  without re-running the acoustic solver.
+- **Co-located Multi-Channel Receivers & Major Speedups**: Attach lists of
+  directivities to a single ``Microphone`` or ``Source`` for binaural heads,
+  coincident stereo pairs, or Ambisonics capsules with physically coherent
+  diffuse reverberation, alongside large deterministic multi-threaded speedups
+  for binaural/directional ray tracing, general-mesh ISM, and RIR synthesis.
+- **3D Mesh Validation & Path Inspection**: Automatic geometry validation and
+  optional outward-normal fixing for imported 3D rooms and meshes, plus
+  on-demand 3D reflection path reconstruction (``ISMPaths``).
+- **Important Changes & Fixes**: 2D room simulation has been removed in favor
+  of 3D rooms (extrude 2D floor plans with ``RoomGeometry.from_floorplan``; 2D
+  array helpers for DOA and beamforming are unchanged). Also fixes ray-tracing
+  scattering energy double-counting and updates MIT KEMAR SOFA links to HTTPS.
+
 Added
 ~~~~~
 
@@ -150,6 +183,11 @@ Added
     each anchor with rigid-body rotated directivities, and equal-power
     (:math:`\cos / \sin`) output crossfading in ``DynamicResult`` (supporting
     both hybrid ISM+RT and RT-only dynamic scenes).
+- Added Sphinx documentation and runnable examples for dynamic auralization
+  (``docs/pyroomacoustics.simulation.trajectory.rst``,
+  ``docs/pyroomacoustics.simulation.dynamic.rst``,
+  ``examples/dynamic_moving_source.py``, and
+  ``examples/directivities/dynamic_binaural_moving_head.py``) (PR 3C).
 
 Fixed
 ~~~~~
@@ -203,6 +241,7 @@ Added
   theoretical RT60 values
   (`#481 <https://github.com/LCAV/pyroomacoustics/pull/481>`__).
 - Accelerated ``ShoeBox`` and general room simulations:
+
   - Vectorized ray-tracing RIR synthesis (``directional_sequence``,
     ``interp_hist``, and single-call octave-band analysis in ``simulation/rt.py``).
   - Cached ``AntoniOctaveFilterBank`` spectral windows, replaced the

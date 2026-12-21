@@ -25,17 +25,13 @@
 r"""
 .. note::
 
-    For new code, we recommend the stateless, thread-safe 3D simulation API in
-    :doc:`pyroomacoustics.simulation`, which decouples room geometry
-    (:py:class:`~pyroomacoustics.simulation.geometry.RoomGeometry`,
-    :py:class:`~pyroomacoustics.simulation.geometry.ShoeBoxGeometry`,
-    :py:class:`~pyroomacoustics.simulation.geometry.AnechoicGeometry`),
-    configuration, RIR computation, signal rendering, and background noise.
-    The stateful :py:class:`Room`, :py:class:`ShoeBox`, and
-    :py:class:`AnechoicRoom` classes documented on this page remain available
-    as a backwards-compatible 3D facade (with :py:meth:`Room.to_geometry`,
-    :py:meth:`Room.to_simulator`, and :py:meth:`Room.to_rir_result` bridge
-    methods). Note that 2D room simulation has been removed.
+    This page documents the legacy ``Room`` / ``ShoeBox`` / ``AnechoicRoom``
+    API (``<v0.12.0``), which remains available for backwards compatibility with
+    3D rooms (with :py:meth:`Room.to_geometry`, :py:meth:`Room.to_simulator`,
+    and :py:meth:`Room.to_rir_result` bridges). For new projects, we recommend
+    the current API in :doc:`pyroomacoustics.simulation`, which separates room
+    geometry, acoustic configuration, RIR computation, dynamic motion, and
+    signal rendering. Note that 2D room simulation has been removed.
 
 Pyroomacoustics has a large number of configuration options for the simulation.
 Please consult the dedicated section about

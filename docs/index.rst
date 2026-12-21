@@ -14,9 +14,9 @@ Table of contents
   contributing
   changelog
   pyroomacoustics.simulation
-  pyroomacoustics.room
   pyroomacoustics.directivities
   pyroomacoustics.parameters
+  pyroomacoustics.room
   pyroomacoustics.materials.database
   pyroomacoustics.transform
   pyroomacoustics.datasets

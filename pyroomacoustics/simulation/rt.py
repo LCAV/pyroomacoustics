@@ -237,9 +237,10 @@ def directional_sequence(
 
     Returns
     -------
-    A sequence built according to D. Schroeder, "Physically based real-time
-    auralization of interactive virtual environments," Section 5.3.4, "Binaural
-    Room Impulse Response".
+    ndarray
+        A sequence built according to D. Schroeder, "Physically based real-time
+        auralization of interactive virtual environments," Section 5.3.4, "Binaural
+        Room Impulse Response".
     """
     if rng is None:
         rng = random.get_rng()

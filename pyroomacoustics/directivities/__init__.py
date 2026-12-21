@@ -23,62 +23,18 @@
 # You should have received a copy of the MIT License along with this program. If
 # not, see <https://opensource.org/licenses/MIT>.
 r"""
-Real-world microphones and sound sources usually exhibit directional responses.
-That is, the impulse response (or frequency response) depends on the emission
-or reception angle (for sources and microphones, respectively).
-A concrete example is the human ear attached to the head. The left ear is
-typically more sensitive to sounds coming from the left side than from the right.
+Real-world microphones and sound sources usually exhibit directional responses:
+their impulse response (or frequency response) depends on the emission or
+reception angle. A familiar example is the human head and outer ears — the left
+ear is more sensitive to sounds arriving from the left than from the right, and
+sounds arrive slightly earlier at the nearer ear.
 
-This sub-module provides an interface to add such directional responses to
-microphones and sources in the room impulse response simulation.
-
-.. warning::
-    Directional responses are only supported for 3D rooms.
-
-
-The directivities are described by an object of a class derived from
-:py:class:`~pyroomacoustics.directivities.base.Directivity`.
-
-Let's dive right in with an example.
-Here, we simulate a shoebox room with a cardioid source and a dummy head
-receiver with two ears (i.e., microphones). This simulates a binaural response.
-
-.. code-block:: python
-
-    import pyroomacoustics as pra
-
-    room = pra.ShoeBox(
-        p=[5, 3, 3],
-        materials=pra.Material(energy_absorption),
-        fs=16000,
-        max_order=40,
-    )
-
-    # add a cardioid source
-    dir = pra.directivities.Cardioid(
-        DirectionVector(azimuth=-65, colatitude=90) , gain=1.0
-    )
-    room.add_source([3.75, 2.13, 1.41], directivity=dir)
-
-    # add a dummy head receiver from the MIT KEMAR database
-    hrtf = MeasuredDirectivityFile(
-        path="mit_kemar_normal_pinna.sofa",  # SOFA file is in the database
-        fs=room.fs,
-        interp_order=12,  # interpolation order
-        interp_n_points=1000,  # number of points in the interpolation grid
-    )
-
-    # provide the head rotation
-    orientation = Rotation3D([90.0, 30.0], "yz", degrees=True)
-
-    # choose and interpolate the directivities
-    dir_left = hrtf.get_mic_directivity("left", orientation=orientation)
-    dir_right = hrtf.get_mic_directivity("right", orientation=orientation)
-
-    # for a head-related transfer function, the microphone should be co-located
-    mic_pos = [1.05, 1.74, 1.81]
-    room.add_microphone(mic_pos, directivity=dir)
-    room.add_microphone(mic_pos, directivity=dir)
+This sub-module provides directional response models derived from
+:py:class:`~pyroomacoustics.directivities.base.Directivity` that can be
+attached to any :py:class:`~pyroomacoustics.simulation.transducers.Source` or
+:py:class:`~pyroomacoustics.simulation.transducers.Microphone` in both static
+(:py:func:`~pyroomacoustics.simulation.simulator.compute_rir`) and dynamic
+(:py:func:`~pyroomacoustics.simulation.simulator.compute_dynamic`) simulations.
 """
 
 from .analytic import (

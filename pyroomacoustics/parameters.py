@@ -23,10 +23,15 @@
 # not, see <https://opensource.org/licenses/MIT>.
 
 r"""
-Global Configuration
---------------------
+.. note::
 
-A few global configuration parameters are available though the following API.
+    The global settings below apply to the legacy :py:class:`~pyroomacoustics.room.Room` /
+    :py:class:`~pyroomacoustics.room.ShoeBox` API (<v0.12.0) and standalone
+    utility functions. The current room simulation API in
+    :doc:`pyroomacoustics.simulation` ignores global ``pra.constants`` and uses
+    the explicit configuration objects documented above.
+
+A few global configuration parameters are available through the following API.
 
 .. code-block:: python
 

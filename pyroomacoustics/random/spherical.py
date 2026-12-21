@@ -21,7 +21,7 @@ def uniform_spherical(dim=3, size=None, rng=None):
 
     Returns
     -------
-    out: ndarray, shape (*size, dim)
+    out: ndarray, shape ``(*size, dim)``
         The samples draw from the uniform distribution on the n-sphere
     """
     if size is None:
@@ -62,7 +62,7 @@ def power_spherical(loc=None, scale=None, size=None, rng=None):
 
     Returns
     -------
-    out: ndarray, shape (*size, dim)
+    out: ndarray, shape ``(*size, dim)``
         The samples draw from the uniform distribution on the n-sphere
     """
     if loc is None:
