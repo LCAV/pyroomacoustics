@@ -21,32 +21,38 @@
 # You should have received a copy of the MIT License along with this program. If
 # not, see <https://opensource.org/licenses/MIT>.
 r"""
-This class can be used to set a Real Spherical Harmonics directivities.
+This class can be used to set Real Spherical Harmonics directivities.
 
 Real Spherical Harmonics are used in the `Ambisonic file format
 <https://en.wikipedia.org/wiki/Ambisonic_data_exchange_formats>`_,
 which can be used to represent and restore a sound field at a given point.
 
-Here is a simple example of capturing room impulse response using real spherical harmonics directivities:
+Here is a simple example capturing a 2nd-order Ambisonics (9-channel) impulse
+response using a single co-located :py:class:`~pyroomacoustics.simulation.transducers.Microphone`:
 
 .. code-block:: python
 
-    # Simple example recording the different Harmonics as different microphones.
+    import numpy as np
+    import pyroomacoustics as pra
+    from pyroomacoustics.directivities import RealSphericalHarmonicsDirectivity
+    from pyroomacoustics.directivities.harmonics import get_mn_in_acn_order
+
     order = 2
     azimuth = np.deg2rad(50)
 
-    room = pra.AnechoicRoom(fs=16000)
-    room.add_source([np.cos(azimuth), np.sin(azimuth), 1.0])
+    sh_dirs = [
+        RealSphericalHarmonicsDirectivity(m, n)
+        for m, n in zip(*get_mn_in_acn_order(order))
+    ]
+    ambisonic_mic = pra.Microphone([0.0, 0.0, 1.0], directivity=sh_dirs)
 
-    for m, n in zip(*get_mn_in_acn_order(order)):
-        room.add_microphone(
-            [0.0, 0.0, 1.0],
-            directivity=pra.directivities.RealSphericalHarmonicsDirectivity(
-                m, n),
-        )
-
-    room.compute_rir()
-
+    result = pra.compute_rir(
+        pra.AnechoicGeometry(),
+        fs=16000,
+        sources=[[np.cos(azimuth), np.sin(azimuth), 1.0]],
+        mics=ambisonic_mic,
+    )
+    # result.rirs has shape (9, 1, n_samples) in ACN channel order
 """
 
 import numpy as np

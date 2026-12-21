@@ -23,51 +23,66 @@
 # not, see <https://opensource.org/licenses/MIT>.
 r"""
 Source and microphone directivities can be measured in an anechoic chamber.
-Such measurements result in a collection of impulse responses or transfer functions
-each associated with a specific source and receiver (i.e., microphone) location.
-The `SOFA file format <https://www.sofaconventions.org>`_ has been proposed
-as a standard for the storage of such measurements.
+Such measurements result in a collection of impulse responses or transfer functions,
+each associated with a specific source and receiver (i.e., microphone) direction.
+The `SOFA file format <https://www.sofaconventions.org>`_ is a standard format
+for storing such directional measurements (including HRTFs and loudspeaker
+directivities).
 
-This sub-module offers a way to read such measurements from (SOFA) files and
-use the measurement to obtain a more faithful simulation.
+This sub-module reads measurements from SOFA files so they can be used directly
+in room acoustics simulations.
 
-The workhorse of this module is the class :py:class:`MeasuredDirectivityFile`
-which reads the content of a file and standardize the data for futher use.
-A single SOFA file can contain multiple measurements (for example corresponding
-to different devices). The class provies a method to retrieve measurements
-from individual sources and turn them into a py:class:`MeasuredDirectivity` object
-that can be used to create a py:class:`pyroomacoustics.MicrophoneArray` object
-with this directivity.
+The workhorse of this module is :py:class:`MeasuredDirectivityFile`, which
+loads a SOFA file and standardizes its coordinates and sampling rate. A single
+SOFA file can contain multiple transducers (for example, the left and right
+ears of a dummy head). Individual patterns are extracted as
+:py:class:`MeasuredDirectivity` objects via
+:py:meth:`MeasuredDirectivityFile.get_mic_directivity` or
+:py:meth:`MeasuredDirectivityFile.get_source_directivity` and attached to
+:py:class:`~pyroomacoustics.simulation.transducers.Microphone` or
+:py:class:`~pyroomacoustics.simulation.transducers.Source` instances.
 
-Such measurements do not provide impulse responses for every possible impinging
-direction. Instead, during simulation the impulse response closest to the
-desired direction is used instead. To avoid sharp transitions, the py:class:`MeasuredDirectivityFile`
-provides an interpolation method in the spherical harmonics domain.
-This can be activated by providing an order for the interpolation, e.g, `interp_order=12`.
+Because measurements are only sampled at discrete angles on the sphere:
 
-Here is an example of loading a head-related transfer function and load
-the directivities for left and right ears of a dummy head HRTF.
+* In **static simulations** (:py:func:`~pyroomacoustics.simulation.simulator.compute_rir`),
+  the closest measured direction is looked up for each reflection path. To
+  obtain a denser, more uniform angular grid, :py:class:`MeasuredDirectivityFile`
+  supports spherical harmonics interpolation via ``interp_order`` (e.g.,
+  ``interp_order=12``) and ``interp_n_points``.
+* In **dynamic simulations** (:py:func:`~pyroomacoustics.simulation.simulator.compute_dynamic`),
+  :py:class:`MeasuredDirectivity` automatically performs smooth spherical
+  interpolation with separated minimum-phase responses and fractional onset
+  delays (ITD), so pre-resampling with ``interp_order`` is normally not needed.
+
+Here is an example of loading a dummy-head HRTF and constructing a co-located
+binaural receiver:
 
 .. code-block:: python
 
+    import pyroomacoustics as pra
     from pyroomacoustics.directivities import MeasuredDirectivityFile, Rotation3D
 
-    # the file reader object reads the file and optionally performs interpolation
-    # if the file contains multiple directivities, they are all read
+    fs = 16000
+
+    # Load a SOFA file from the built-in database (or a local path)
     hrtf = MeasuredDirectivityFile(
-        path="mit_kemar_normal_pinna.sofa",  # SOFA file is in the database
+        path="mit_kemar_normal_pinna.sofa",
         fs=fs,
         interp_order=12,
         interp_n_points=1000,
     )
 
-    # orientations can be provided as rotation matrices
-    orientation = Rotation3D([colatitude_deg, azimuth_deg], "yz", degrees=True)
+    # Rotate the head by 30 degrees around the vertical (+z) axis
+    orientation = Rotation3D([30.0], "z", degrees=True)
 
-    # we can then choose which directivities we want from the file
+    # Extract left and right ear directivities and combine on one co-located Microphone
     dir_left = hrtf.get_mic_directivity("left", orientation=orientation)
     dir_right = hrtf.get_mic_directivity("right", orientation=orientation)
-
+    binaural_head = pra.Microphone(
+        [2.5, 3.0, 1.5],
+        directivity=[dir_left, dir_right],
+        name="kemar_head",
+    )
 """
 
 import math

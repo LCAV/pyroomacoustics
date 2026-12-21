@@ -23,62 +23,72 @@
 # You should have received a copy of the MIT License along with this program. If
 # not, see <https://opensource.org/licenses/MIT>.
 r"""
-Real-world microphones and sound sources usually exhibit directional responses.
-That is, the impulse response (or frequency response) depends on the emission
-or reception angle (for sources and microphones, respectively).
-A concrete example is the human ear attached to the head. The left ear is
-typically more sensitive to sounds coming from the left side than from the right.
+Real-world microphones and sound sources usually exhibit directional responses:
+their impulse response (or frequency response) depends on the emission or
+reception angle. A familiar example is the human head and outer ears — the left
+ear is more sensitive to sounds arriving from the left than from the right, and
+sounds arrive slightly earlier at the nearer ear.
 
-This sub-module provides an interface to add such directional responses to
-microphones and sources in the room impulse response simulation.
+This sub-module provides directional response models derived from
+:py:class:`~pyroomacoustics.directivities.base.Directivity` that can be
+attached to any :py:class:`~pyroomacoustics.simulation.transducers.Source` or
+:py:class:`~pyroomacoustics.simulation.transducers.Microphone` in both static
+(:py:func:`~pyroomacoustics.simulation.simulator.compute_rir`) and dynamic
+(:py:func:`~pyroomacoustics.simulation.simulator.compute_dynamic`) simulations.
 
-.. warning::
-    Directional responses are only supported for 3D rooms.
-
-
-The directivities are described by an object of a class derived from
-:py:class:`~pyroomacoustics.directivities.base.Directivity`.
-
-Let's dive right in with an example.
-Here, we simulate a shoebox room with a cardioid source and a dummy head
-receiver with two ears (i.e., microphones). This simulates a binaural response.
+Here is a complete example simulating a shoebox room with a cardioid source and
+a binaural dummy-head receiver (two co-located ears from the MIT KEMAR SOFA
+database):
 
 .. code-block:: python
 
     import pyroomacoustics as pra
-
-    room = pra.ShoeBox(
-        p=[5, 3, 3],
-        materials=pra.Material(energy_absorption),
-        fs=16000,
-        max_order=40,
+    from pyroomacoustics.directivities import (
+        Cardioid,
+        DirectionVector,
+        MeasuredDirectivityFile,
+        Rotation3D,
     )
 
-    # add a cardioid source
-    dir = pra.directivities.Cardioid(
-        DirectionVector(azimuth=-65, colatitude=90) , gain=1.0
+    fs = 16000
+    geom = pra.ShoeBoxGeometry(
+        [5.0, 3.0, 3.0],
+        materials=pra.Material(energy_absorption=0.25, scattering=0.15),
     )
-    room.add_source([3.75, 2.13, 1.41], directivity=dir)
 
-    # add a dummy head receiver from the MIT KEMAR database
+    # Directional cardioid source
+    src_dir = Cardioid(DirectionVector(azimuth=-65, colatitude=90), gain=1.0)
+    source = pra.Source([3.75, 2.13, 1.41], directivity=src_dir, name="talker")
+
+    # Binaural dummy-head receiver from the built-in MIT KEMAR SOFA database
     hrtf = MeasuredDirectivityFile(
-        path="mit_kemar_normal_pinna.sofa",  # SOFA file is in the database
-        fs=room.fs,
-        interp_order=12,  # interpolation order
-        interp_n_points=1000,  # number of points in the interpolation grid
+        path="mit_kemar_normal_pinna.sofa",
+        fs=fs,
+        interp_order=12,
+        interp_n_points=1000,
     )
-
-    # provide the head rotation
-    orientation = Rotation3D([90.0, 30.0], "yz", degrees=True)
-
-    # choose and interpolate the directivities
+    orientation = Rotation3D([30.0], "z", degrees=True)  # 30 deg yaw
     dir_left = hrtf.get_mic_directivity("left", orientation=orientation)
     dir_right = hrtf.get_mic_directivity("right", orientation=orientation)
 
-    # for a head-related transfer function, the microphone should be co-located
-    mic_pos = [1.05, 1.74, 1.81]
-    room.add_microphone(mic_pos, directivity=dir)
-    room.add_microphone(mic_pos, directivity=dir)
+    # Pass both ears on a single Microphone so they are modeled as co-located
+    head = pra.Microphone(
+        [1.05, 1.74, 1.81],
+        directivity=[dir_left, dir_right],
+        name="kemar_head",
+    )
+
+    result = pra.compute_rir(
+        geom,
+        fs=fs,
+        sources=source,
+        mics=head,
+        ism=pra.ISMConfig(max_order=3),
+        rt=pra.RayTracingConfig(),
+        seed=0,
+    )
+
+    # result.rirs has shape (2, 1, n_samples): channel 0 = left, channel 1 = right
 """
 
 from .analytic import (
