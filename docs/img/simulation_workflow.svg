@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 396" width="920" height="396" role="img" aria-labelledby="title desc">
+  <title id="title">Pyroomacoustics Room Acoustics Simulation Workflow</title>
+  <desc id="desc">Flow diagram showing how Room Geometry and Materials, Acoustic Medium, Simulation Parameters, and Sources and Microphones feed into Simulator to produce RIRResult or DynamicResult, which then render dry audio signals and optional Noise into microphone signals.</desc>
+
+  <defs>
+    <style>
+      .bg { fill: #ffffff; }
+      .col-label {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        fill: #64748b;
+        text-transform: uppercase;
+      }
+      .card-title {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 13px;
+        font-weight: 700;
+        fill: #0f172a;
+      }
+      .card-sub {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 11px;
+        fill: #334155;
+      }
+      .card-code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 10.2px;
+        fill: #1e40af;
+      }
+      .card-code-teal {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 10.2px;
+        fill: #0f766e;
+      }
+      .card-code-amber {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 10.2px;
+        fill: #9a3412;
+      }
+      .card-code-purple {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 10.2px;
+        fill: #6b21a8;
+      }
+      .edge-label {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 10.5px;
+        font-weight: 600;
+        fill: #475569;
+      }
+      .arrow {
+        fill: none;
+        stroke: #64748b;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .arrow-dashed {
+        fill: none;
+        stroke: #94a3b8;
+        stroke-width: 1.6;
+        stroke-dasharray: 5 4;
+        stroke-linecap: round;
+      }
+      .box-input { fill: #f0f9ff; stroke: #38bdf8; stroke-width: 1.5; }
+      .box-sim { fill: #eef2ff; stroke: #6366f1; stroke-width: 2; }
+      .box-result { fill: #f0fdfa; stroke: #14b8a6; stroke-width: 1.6; }
+      .box-render { fill: #fff7ed; stroke: #f97316; stroke-width: 1.6; }
+      .box-aux { fill: #faf5ff; stroke: #a855f7; stroke-width: 1.4; }
+    </style>
+
+    <marker id="arrowhead" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748b" />
+    </marker>
+    <marker id="arrowhead-dashed" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#94a3b8" />
+    </marker>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect class="bg" x="0" y="0" width="920" height="396" rx="10" />
+
+  <!-- Column headers -->
+  <text class="col-label" x="124" y="26" text-anchor="middle">1. Describe the Scene</text>
+  <text class="col-label" x="372" y="26" text-anchor="middle">2. Simulate Acoustics</text>
+  <text class="col-label" x="602" y="26" text-anchor="middle">3. Acoustic Result</text>
+  <text class="col-label" x="814" y="26" text-anchor="middle">4. Render Audio</text>
+
+  <!-- ==================== COLUMN 1: SCENE INPUTS (x=16..232, w=216) ==================== -->
+  <!-- Geometry & Materials -->
+  <rect class="box-input" x="16" y="42" width="216" height="72" rx="8" />
+  <text class="card-title" x="28" y="63">Room Geometry &amp; Materials</text>
+  <text class="card-code" x="28" y="82">ShoeBoxGeometry, RoomGeometry</text>
+  <text class="card-code" x="28" y="98">AnechoicGeometry, Material</text>
+
+  <!-- Medium -->
+  <rect class="box-input" x="16" y="128" width="216" height="62" rx="8" />
+  <text class="card-title" x="28" y="149">Acoustic Medium</text>
+  <text class="card-code" x="28" y="168">Medium</text>
+  <text class="card-sub" x="74" y="168">(c, T, humidity, air abs.)</text>
+
+  <!-- Configuration -->
+  <rect class="box-input" x="16" y="204" width="216" height="72" rx="8" />
+  <text class="card-title" x="28" y="225">Simulation Parameters</text>
+  <text class="card-code" x="28" y="244">ISMConfig, RayTracingConfig</text>
+  <text class="card-code" x="28" y="260">RIRConfig, DynamicConfig</text>
+
+  <!-- Sources & Microphones -->
+  <rect class="box-input" x="16" y="290" width="216" height="86" rx="8" />
+  <text class="card-title" x="28" y="311">Sources &amp; Microphones</text>
+  <text class="card-code" x="28" y="330">Source, Microphone</text>
+  <text class="card-sub" x="28" y="348">Optional Directivity (HRTFs)</text>
+  <text class="card-sub" x="28" y="364">and Trajectory (motion)</text>
+
+  <!-- ==================== COLUMN 2: SIMULATOR (x=282..462, w=180) ==================== -->
+  <rect class="box-sim" x="282" y="112" width="180" height="156" rx="10" />
+  <text class="card-title" x="372" y="138" text-anchor="middle">Simulator</text>
+  <text class="card-sub" x="372" y="157" text-anchor="middle">Image Source Model (ISM)</text>
+  <text class="card-sub" x="372" y="173" text-anchor="middle">+ Ray Tracing (RT)</text>
+  <line x1="300" y1="188" x2="444" y2="188" stroke="#c7d2fe" stroke-width="1.2" />
+  <text class="card-code" x="372" y="209" text-anchor="middle">compute_rir(...)</text>
+  <text class="card-sub" x="372" y="224" text-anchor="middle">Static impulse responses</text>
+  <text class="card-code" x="372" y="245" text-anchor="middle">compute_dynamic(...)</text>
+  <text class="card-sub" x="372" y="260" text-anchor="middle">Moving sources &amp; receivers</text>
+
+  <!-- ==================== COLUMN 3: RESULTS (x=514..690, w=176) ==================== -->
+  <!-- Static Result -->
+  <rect class="box-result" x="514" y="68" width="176" height="98" rx="8" />
+  <text class="card-title" x="602" y="91" text-anchor="middle">RIRResult</text>
+  <text class="card-sub" x="602" y="110" text-anchor="middle">Signal-independent RIRs</text>
+  <text class="card-code-teal" x="602" y="130" text-anchor="middle">rirs, lengths, ism_paths</text>
+  <text class="card-code-teal" x="602" y="147" text-anchor="middle">measure_rt60(), plot()</text>
+
+  <!-- Dynamic Result -->
+  <rect class="box-result" x="514" y="202" width="176" height="98" rx="8" />
+  <text class="card-title" x="602" y="225" text-anchor="middle">DynamicResult</text>
+  <text class="card-sub" x="602" y="244" text-anchor="middle">Time-varying propagation</text>
+  <text class="card-sub" x="602" y="262" text-anchor="middle">Doppler, occlusion, rotating</text>
+  <text class="card-sub" x="602" y="278" text-anchor="middle">HRTFs &amp; diffuse late tail</text>
+
+  <!-- Optional Dry Audio + Noise auxiliary card -->
+  <rect class="box-aux" x="514" y="320" width="176" height="58" rx="8" />
+  <text class="card-title" x="602" y="340" text-anchor="middle">Dry Signals &amp; Noise</text>
+  <text class="card-code-purple" x="602" y="357" text-anchor="middle">WhiteNoise, ColoredNoise</text>
+  <text class="card-code-purple" x="602" y="371" text-anchor="middle">DiffuseNoise, delays</text>
+
+  <!-- ==================== COLUMN 4: RENDERING (x=724..904, w=180) ==================== -->
+  <rect class="box-render" x="724" y="126" width="180" height="148" rx="10" />
+  <text class="card-title" x="814" y="152" text-anchor="middle">Microphone Signals</text>
+  <text class="card-code-amber" x="814" y="174" text-anchor="middle">result.convolve(signals)</text>
+  <text class="card-sub" x="814" y="190" text-anchor="middle">Per-source separated tracks</text>
+  <line x1="742" y1="202" x2="886" y2="202" stroke="#fed7aa" stroke-width="1.2" />
+  <text class="card-code-amber" x="814" y="222" text-anchor="middle">result.render(signals,</text>
+  <text class="card-code-amber" x="814" y="237" text-anchor="middle">delays=..., noise=...)</text>
+  <text class="card-sub" x="814" y="256" text-anchor="middle">Mixed multi-channel audio</text>
+
+  <!-- ==================== CONNECTING ARROWS ==================== -->
+  <!-- Inputs -> Simulator -->
+  <path class="arrow" d="M 232 78 L 256 78 L 256 146 L 279 146" marker-end="url(#arrowhead)" />
+  <path class="arrow" d="M 232 159 L 279 159" marker-end="url(#arrowhead)" />
+  <path class="arrow" d="M 232 240 L 256 240 L 256 212 L 279 212" marker-end="url(#arrowhead)" />
+  <path class="arrow" d="M 232 333 L 267 333 L 267 242 L 279 242" marker-end="url(#arrowhead)" />
+
+  <!-- Simulator -> RIRResult & DynamicResult -->
+  <path class="arrow" d="M 462 164 L 488 164 L 488 117 L 511 117" marker-end="url(#arrowhead)" />
+  <text class="edge-label" x="488" y="106" text-anchor="middle">Static</text>
+
+  <path class="arrow" d="M 462 222 L 488 222 L 488 251 L 511 251" marker-end="url(#arrowhead)" />
+  <text class="edge-label" x="488" y="271" text-anchor="middle">Moving</text>
+
+  <!-- Results -> Microphone Signals -->
+  <path class="arrow" d="M 690 117 L 707 117 L 707 174 L 721 174" marker-end="url(#arrowhead)" />
+  <path class="arrow" d="M 690 251 L 707 251 L 707 222 L 721 222" marker-end="url(#arrowhead)" />
+
+  <!-- Dry Signals & Noise -> Microphone Signals (dashed input) -->
+  <path class="arrow-dashed" d="M 690 349 L 814 349 L 814 277" marker-end="url(#arrowhead-dashed)" />
+</svg>

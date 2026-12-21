@@ -56,7 +56,7 @@ the image source model (ISM) and ray tracing, supporting
 * Convex and non-convex 3D polyhedral and triangular mesh rooms
 * Frequency-dependent wall absorption, scattering, and air absorption
 * Analytical and measured (SOFA) source and microphone directivities
-* Moving and rotating sources and microphones (continuous VDL Doppler, comb-filter-free dynamic HRTFs, and coarse-anchor dynamic ray tracing)
+* Moving and rotating sources and microphones (physical Doppler shift, smooth dynamic HRTFs, and time-varying reverberation)
 
 The core image source model and ray tracing modules are written in C++ for
 high performance.

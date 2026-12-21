@@ -1,4 +1,4 @@
-"""Stateless 3D room acoustics simulation engine and configuration types."""
+"""3D room acoustics simulation engine and configuration types."""
 
 from .config import DynamicConfig, ISMConfig, RayTracingConfig, RIRConfig
 from .dynamic import DynamicResult

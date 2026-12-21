@@ -1,5 +1,5 @@
-Directional Sources and Microphones
-===================================
+Directional Sources and Receivers
+=================================
 
 .. automodule:: pyroomacoustics.directivities
    :undoc-members:
