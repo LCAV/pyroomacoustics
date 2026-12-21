@@ -35,60 +35,6 @@ attached to any :py:class:`~pyroomacoustics.simulation.transducers.Source` or
 :py:class:`~pyroomacoustics.simulation.transducers.Microphone` in both static
 (:py:func:`~pyroomacoustics.simulation.simulator.compute_rir`) and dynamic
 (:py:func:`~pyroomacoustics.simulation.simulator.compute_dynamic`) simulations.
-
-Here is a complete example simulating a shoebox room with a cardioid source and
-a binaural dummy-head receiver (two co-located ears from the MIT KEMAR SOFA
-database):
-
-.. code-block:: python
-
-    import pyroomacoustics as pra
-    from pyroomacoustics.directivities import (
-        Cardioid,
-        DirectionVector,
-        MeasuredDirectivityFile,
-        Rotation3D,
-    )
-
-    fs = 16000
-    geom = pra.ShoeBoxGeometry(
-        [5.0, 3.0, 3.0],
-        materials=pra.Material(energy_absorption=0.25, scattering=0.15),
-    )
-
-    # Directional cardioid source
-    src_dir = Cardioid(DirectionVector(azimuth=-65, colatitude=90), gain=1.0)
-    source = pra.Source([3.75, 2.13, 1.41], directivity=src_dir, name="talker")
-
-    # Binaural dummy-head receiver from the built-in MIT KEMAR SOFA database
-    hrtf = MeasuredDirectivityFile(
-        path="mit_kemar_normal_pinna.sofa",
-        fs=fs,
-        interp_order=12,
-        interp_n_points=1000,
-    )
-    orientation = Rotation3D([30.0], "z", degrees=True)  # 30 deg yaw
-    dir_left = hrtf.get_mic_directivity("left", orientation=orientation)
-    dir_right = hrtf.get_mic_directivity("right", orientation=orientation)
-
-    # Pass both ears on a single Microphone so they are modeled as co-located
-    head = pra.Microphone(
-        [1.05, 1.74, 1.81],
-        directivity=[dir_left, dir_right],
-        name="kemar_head",
-    )
-
-    result = pra.compute_rir(
-        geom,
-        fs=fs,
-        sources=source,
-        mics=head,
-        ism=pra.ISMConfig(max_order=3),
-        rt=pra.RayTracingConfig(),
-        seed=0,
-    )
-
-    # result.rirs has shape (2, 1, n_samples): channel 0 = left, channel 1 = right
 """
 
 from .analytic import (
