@@ -11,7 +11,11 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
-Nothing yet.
+Fixed
+~~~~~
+
+- ``denoise.SpectralSub`` returned NaN for bins with zero energy, so digital
+  silence in the input turned into NaN samples in the output.
 
 `0.11.1`_ - 2026-12-20
 ----------------------
