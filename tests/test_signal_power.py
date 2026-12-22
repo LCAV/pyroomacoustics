@@ -41,3 +41,14 @@ def test_normalize_power_of_wav_samples(wav_signals):
     normalized = normalize_pwr(signal, reference)
     assert _float_power(normalized) == pytest.approx(_float_power(reference))
     np.testing.assert_allclose(normalized, signal.astype(np.float64) * gain, rtol=3e-7)
+
+
+def test_python_sequence_and_unsigned_pcm():
+    seq_src = [30000, -32768, 16000, -24000]
+    seq_ref = [15000, -16384, 8000, -12000]
+    assert rms(seq_src) == pytest.approx(np.sqrt(_float_power(np.asarray(seq_src))))
+    normalized = normalize_pwr(seq_src, seq_ref)
+    assert _float_power(normalized) == pytest.approx(_float_power(np.asarray(seq_ref)))
+
+    u8 = np.array([0, 200, 255, 128], dtype=np.uint8)
+    assert rms(u8) == pytest.approx(np.sqrt(_float_power(u8)))

@@ -158,8 +158,9 @@ def create_noisy_signal(signal_fp, snr, noise_fp=None, offset=None):
 
 def _mean_square(data):
     # Widen raw PCM integers before multiplication, not after they overflow.
-    dtype = np.float64 if np.issubdtype(data.dtype, np.integer) else None
-    return np.mean(np.square(data, dtype=dtype))
+    arr = np.asarray(data)
+    dtype = np.float64 if np.issubdtype(arr.dtype, np.integer) else None
+    return np.mean(np.square(arr, dtype=dtype))
 
 
 def rms(data):
@@ -277,7 +278,7 @@ def normalize_pwr(sig1, sig2):
     p2 = _mean_square(sig2)
 
     # normalize
-    return sig1.copy() * np.sqrt(p2 / p1)
+    return np.array(sig1, copy=True) * np.sqrt(p2 / p1)
 
 
 def design_highpass_filter_sos(fs, fc, n=4, rp=5, rs=60, type="butter"):
