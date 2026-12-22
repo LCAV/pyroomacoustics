@@ -172,15 +172,19 @@ def directional_sequence(t0, times, response, hist, hist_bin_size, fs):
     """
     rng = random.get_rng()
 
-    # Compute the delta binary sequency first to compute local energy average
-    # for each sequence bin.
-    seq_bp = binary_sequence(times, fs)
-    seq_power = seq_rolling_power(seq_bp, int(hist_bin_size * fs), filter_length_mult=2)
+    # Rounded times of the deltas.
+    indices = (times * fs).astype(np.int64)
+
+    # Compute local rolling power from exact pulse counts per sample (preserving
+    # multi-pulse collisions so the RT tail energy matches the histogram at every
+    # sampling rate without the lambda / (1 - exp(-lambda)) bias).
+    counts = np.bincount(indices).astype(np.float64)
+    hbss_local = max(1, int(round(hist_bin_size * fs)))
+    win = np.ones(2 * hbss_local, dtype=np.float64) / 2.0
+    seq_power = fftconvolve(counts, win, mode="same")
     nonzero = seq_power > 1e-10
     seq_power_norm = np.where(nonzero, 1.0 / np.where(nonzero, seq_power, 1.0), 0.0)
 
-    # Rounded times of the deltas.
-    indices = (times * fs).astype(np.int64)
     n_dirs = hist.shape[0]
     n_taps = response.shape[1]
 

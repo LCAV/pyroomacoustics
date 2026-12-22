@@ -11,6 +11,40 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
+Fixed
+~~~~~
+
+- Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
+  the power of raw PCM samples, such as arrays read from WAV files
+  (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
+  `@Chorispora <https://github.com/Chorispora>`__).
+
+`0.11.1`_ - 2026-12-20
+----------------------
+
+Fixed
+~~~~~
+
+- Updated MIT KEMAR SOFA database URLs in ``pyroomacoustics/data/sofa_files.json``
+  from ``http://`` to ``https://`` because ``sofacoustics.org`` now rejects plain
+  HTTP requests with HTTP 403 Forbidden.
+- Fixed three ray-tracing energy bugs reported by Hubert Potomski (`@hubert12399
+  <https://github.com/hubert12399>`__) in `#507
+  <https://github.com/LCAV/pyroomacoustics/issues/507>`__:
+
+  - Prevented double-counting of scattered energy on receiver sphere hits
+    immediately following a scattering bounce by weighting sphere detections
+    with a per-ray ``specular_part`` factor (``0`` on the diffuse branch,
+    ``(1 - s_band) / (1 - average_scatter)`` on the specular branch).
+  - Removed the absolute ``energy_thres`` cutoff in ``scat_ray_impl`` that
+    prematurely terminated diffuse rain after a few bounces (especially at high
+    ray counts); diffuse rain now runs until the ray itself stops at the
+    relative threshold.
+  - Normalized ``directional_sequence`` using exact per-sample arrival counts
+    (``np.bincount``) instead of ``binary_sequence``, removing the
+    ``lambda / (1 - exp(-lambda))`` RT tail energy boost (+1.29 dB at 16 kHz,
+    +0.44 dB at 48 kHz).
+
 Deprecated
 ~~~~~~~~~~
 
@@ -19,13 +53,6 @@ Deprecated
   simulations on ``Room`` / ``Room.from_corners``). 3D extrusion via
   ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
   room simulation will be removed in a future release.
-
-
-Fixed
-~~~~~
-
-- Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
-  the power of raw PCM samples, such as arrays read from WAV files.
 
 
 `0.11.0`_ - 2026-12-12
@@ -962,7 +989,8 @@ Changed
    ``pyroomacoustics.datasets.timit``
 
 
-.. _Unreleased: https://github.com/LCAV/pyroomacoustics/compare/v0.11.0...master
+.. _Unreleased: https://github.com/LCAV/pyroomacoustics/compare/v0.11.1...master
+.. _0.11.1: https://github.com/LCAV/pyroomacoustics/compare/v0.11.0...v0.11.1
 .. _0.11.0: https://github.com/LCAV/pyroomacoustics/compare/v0.10.1...v0.11.0
 .. _0.10.1: https://github.com/LCAV/pyroomacoustics/compare/v0.10.0...v0.10.1
 .. _0.10.0: https://github.com/LCAV/pyroomacoustics/compare/v0.9.0...v0.10.0
