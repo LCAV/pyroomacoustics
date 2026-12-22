@@ -29,7 +29,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # The desired reverberation time and dimensions of the room
-    rt60_tgt = 0.3  # seconds
+    rt60_tgt = 0.4  # seconds
     room_dim = [10, 7.5, 3.5]  # meters
 
     # import a mono wavfile as the source signal
@@ -96,6 +96,7 @@ if __name__ == "__main__":
             materials=test_material,
             max_order=3,
             ray_tracing=True,
+            use_rand_ism=True,
             air_absorption=True,
             use_third_octave_filterbank=True,
         )
@@ -105,8 +106,8 @@ if __name__ == "__main__":
     )
     rotation_data = pra.Rotation3D([0, 0], "yz", degrees=True)
     directivity_loudspeaker = dtf_sofa.get_source_directivity(
-        "Palmer_1x12inch",
-        # "Genelec_8020",
+        # "Palmer_1x12inch",
+        "Genelec_8020",
         orientation=rotation_data,
         use_third_octave_bands=True,
     )
