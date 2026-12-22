@@ -11,7 +11,13 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
-Nothing yet.
+Fixed
+~~~~~
+
+- Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
+  the power of raw PCM samples, such as arrays read from WAV files
+  (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
+  `@Chorispora <https://github.com/Chorispora>`__).
 
 `0.11.1`_ - 2026-12-20
 ----------------------
