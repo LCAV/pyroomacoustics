@@ -14,6 +14,10 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 Fixed
 ~~~~~
 
+- Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
+  the power of raw PCM samples, such as arrays read from WAV files
+  (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
+  `@Chorispora <https://github.com/Chorispora>`__).
 - ``DOA.locate_sources`` no longer overwrites ``num_src`` with the number of
   peaks it found. Previously, a block with fewer peaks than sources (e.g.,
   silence) reduced the number of sources searched for in all the following
