@@ -11,7 +11,14 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
-Nothing yet.
+Fixed
+~~~~~
+
+- ``DOA.locate_sources`` no longer overwrites ``num_src`` with the number of
+  peaks it found. Previously, a block with fewer peaks than sources (e.g.,
+  silence) reduced the number of sources searched for in all the following
+  calls, and after a block with no peak at all every local maximum was returned.
+  The number of sources found is ``len(doa.azimuth_recon)``.
 
 `0.11.1`_ - 2026-12-20
 ----------------------
