@@ -6,6 +6,7 @@ import pyroomacoustics as pra
 from pyroomacoustics.directivities import DirectionVector, FigureEight
 
 # Disable the high-pass filter to keep consistent test result.
+_prev_rir_hpf = pra.constants.get("rir_hpf_enable")
 pra.constants.set("rir_hpf_enable", False)
 
 # create room
@@ -27,7 +28,10 @@ room.add_source([2.5, 2.5, 2.5], directivity=directivity)
 room.add_microphone([5, 2.5, 2.5])
 
 # compute rir
-room.compute_rir()
+try:
+    room.compute_rir()
+finally:
+    pra.constants.set("rir_hpf_enable", _prev_rir_hpf)
 
 
 class TestSourceDirectivity(TestCase):

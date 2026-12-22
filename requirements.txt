@@ -1,6 +1,6 @@
 Cython
-numpy>=1.13.0
-scipy>=0.18.0
+numpy>=1.21
+scipy>=1.7
 pybind11>=2.2
 matplotlib
 sounddevice

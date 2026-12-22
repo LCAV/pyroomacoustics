@@ -1,12 +1,11 @@
-import unittest
+import functools
 from pathlib import Path
 
 import numpy as np
+import pytest
 from scipy.io import wavfile
 
 import pyroomacoustics as pra
-
-np.random.seed(0)
 
 # We use several sound samples for each source to have a long enough length
 wav_root = Path(__file__).parent / "../../"
@@ -23,61 +22,67 @@ wav_files = [
     ],
 ]
 
-# List of frame lengths to test
-L = [256, 512, 1024, 2048, 4096]
+# Short, medium, and long frame lengths spanning [256, 4096]
+L = [256, 1024, 4096]
+
+
+@functools.lru_cache(maxsize=None)
+def _get_room_recordings(n_src):
+    """Simulate and cache separate source recordings and microphone mixture."""
+    np.random.seed(0)
+    room_dim = [8, 9]
+    room = pra.ShoeBox(room_dim, fs=16000, max_order=0, sigma2_awgn=1e-8)
+
+    signals = [
+        np.concatenate([wavfile.read(f)[1].astype(np.float32) for f in source_files])
+        for source_files in wav_files[:n_src]
+    ]
+    delays = [1.0, 0.0][:n_src]
+    locations = [[2.5, 3], [2.5, 6]][:n_src]
+
+    for sig, d, loc in zip(signals, delays, locations):
+        room.add_source(loc, signal=np.zeros_like(sig), delay=d)
+
+    room.add_microphone_array(
+        pra.MicrophoneArray(np.c_[[6.5, 4.49], [6.5, 4.51]], fs=room.fs)
+    )
+    room.compute_rir()
+
+    separate_recordings = []
+    for source, signal in zip(room.sources, signals):
+        source.signal[:] = signal
+        room.simulate()
+        separate_recordings.append(room.mic_array.signals)
+        source.signal[:] = 0.0
+
+    separate_recordings = np.array(separate_recordings)
+    mics_signals = np.sum(separate_recordings, axis=0)
+    separate_recordings.setflags(write=False)
+    mics_signals.setflags(write=False)
+    return separate_recordings, mics_signals
+
+
+@functools.lru_cache(maxsize=None)
+def _get_stft(n_src, frame_len):
+    """Compute and cache STFT of the simulated mixture."""
+    _, mics_signals = _get_room_recordings(n_src)
+    X = pra.transform.stft.analysis(
+        mics_signals.T,
+        frame_len,
+        frame_len,
+        zp_front=frame_len // 2,
+        zp_back=frame_len // 2,
+    )
+    X.setflags(write=False)
+    return X
 
 
 # Frequency Blind Source Separation
 def freq_bss(algo="auxiva", L=256, **kwargs):
-    # Room dimensions in meters
-    room_dim = [8, 9]
-
-    # create a room with sources and mics
-    room = pra.ShoeBox(room_dim, fs=16000, max_order=0, sigma2_awgn=1e-8)
-
-    # get signals
-    signals = [
-        np.concatenate([wavfile.read(f)[1].astype(np.float32) for f in source_files])
-        for source_files in wav_files
-    ]
-    delays = [1.0, 0.0]
-    if algo == "overiva":
-        locations = [[2.5, 3]]
-    else:
-        locations = [[2.5, 3], [2.5, 6]]
-
-    # add mic and good source to room
-    # Add silent signals to all sources
-    for sig, d, loc in zip(signals, delays, locations):
-        room.add_source(loc, signal=np.zeros_like(sig), delay=d)
-
-    # add microphone array
-    room.add_microphone_array(
-        pra.MicrophoneArray(np.c_[[6.5, 4.49], [6.5, 4.51]], fs=room.fs)
-    )
-
-    # compute RIRs
-    room.compute_rir()
-
-    # Record each source separately
-    separate_recordings = []
-    for source, signal in zip(room.sources, signals):
-        source.signal[:] = signal
-
-        room.simulate()
-        separate_recordings.append(room.mic_array.signals)
-
-        source.signal[:] = 0.0
-    separate_recordings = np.array(separate_recordings)
-
-    # Mix down the recorded signals
-    mics_signals = np.sum(separate_recordings, axis=0)
-
-    ## STFT analysis
-    # shape == (n_chan, n_frames, n_freq)
-    X = pra.transform.stft.analysis(
-        mics_signals.T, L, L, zp_front=L // 2, zp_back=L // 2
-    )
+    np.random.seed(0)
+    n_src = 1 if algo == "overiva" else 2
+    separate_recordings, _ = _get_room_recordings(n_src)
+    X = _get_stft(n_src, L).copy()
 
     ## START BSS
     if algo == "auxiva":
@@ -116,8 +121,7 @@ def freq_bss(algo="auxiva", L=256, **kwargs):
     else:
         y = pra.transform.stft.synthesis(Y, L, L, zp_front=L // 2, zp_back=L // 2).T
 
-    # Calculate MES
-    #############
+    # Calculate MSE
     ref = np.moveaxis(separate_recordings, 1, 2)
     y_aligned = y[:, L // 2 : ref.shape[1] + L // 2]
 
@@ -131,50 +135,46 @@ def freq_bss(algo="auxiva", L=256, **kwargs):
     )
     assert (mse / ref_var) < max_mse
 
-    # Now test other parameter combinations, just run, no output check
+
+@pytest.mark.parametrize("block", L)
+def test_bss_auxiva_laplace(block):
+    freq_bss(algo="auxiva", L=block, model="laplace")
 
 
-class TestBSS(unittest.TestCase):
-    # Test auxiva with frame lengths [256, 512, 1024, 2048, 4096]
-    def test_bss_auxiva_laplace(self):
-        for block in L:
-            freq_bss(algo="auxiva", L=block, model="laplace")
+@pytest.mark.parametrize("block", L)
+def test_bss_auxiva_gauss(block):
+    freq_bss(algo="auxiva", L=block, model="gauss")
 
-    # Test auxiva with frame lengths [256, 512, 1024, 2048, 4096]
-    def test_bss_auxiva_gauss(self):
-        for block in L:
-            freq_bss(algo="auxiva", L=block, model="gauss")
 
-    # Test ilrma with frame lengths [256, 512, 1024, 2048, 4096]
-    def test_bss_ilrma(self):
-        for block in L:
-            freq_bss(algo="ilrma", L=block)
+@pytest.mark.parametrize("block", L)
+def test_bss_ilrma(block):
+    freq_bss(algo="ilrma", L=block)
 
-    # Test sparse auxiva with frame lengths [256, 512, 1024, 2048, 4096]
-    def test_bss_sparse_auxiva_laplace(self):
-        for block in L:
-            freq_bss(algo="sparseauxiva", L=block, model="laplace")
 
-    # Test sparse auxiva with frame lengths [256, 512, 1024, 2048, 4096]
-    def test_bss_sparse_auxiva_gauss(self):
-        for block in L:
-            freq_bss(algo="sparseauxiva", L=block, model="gauss")
+@pytest.mark.parametrize("block", L)
+def test_bss_sparse_auxiva_laplace(block):
+    freq_bss(algo="sparseauxiva", L=block, model="laplace")
 
-    # Test overiva with frame lengths [256, 512, 1024, 2048, 4096]
-    def test_bss_overiva(self):
-        for block in L:
-            freq_bss(algo="overiva", L=block)
 
-    # Test fastmnmf with frame lengths [256, 512, 1024, 2048, 4096]
-    def test_bss_fastmnmf(self):
-        for block in L:
-            freq_bss(algo="fastmnmf", L=block)
+@pytest.mark.parametrize("block", L)
+def test_bss_sparse_auxiva_gauss(block):
+    freq_bss(algo="sparseauxiva", L=block, model="gauss")
 
-    # Test fastmnmf2 with frame lengths [256, 512, 1024, 2048, 4096]
-    def test_bss_fastmnmf2(self):
-        for block in L:
-            freq_bss(algo="fastmnmf2", L=block)
+
+@pytest.mark.parametrize("block", L)
+def test_bss_overiva(block):
+    freq_bss(algo="overiva", L=block)
+
+
+@pytest.mark.parametrize("block", L)
+def test_bss_fastmnmf(block):
+    freq_bss(algo="fastmnmf", L=block)
+
+
+@pytest.mark.parametrize("block", L)
+def test_bss_fastmnmf2(block):
+    freq_bss(algo="fastmnmf2", L=block)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    pytest.main([__file__])

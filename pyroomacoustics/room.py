@@ -97,12 +97,6 @@ The fourth and last argument is the maximum number of reflections allowed in the
     Note that Sabine's formula is only an approximation and that the actually
     simulated RT60 may vary by quite a bit.
 
-.. warning::
-
-    Until recently, rooms would take an ``absorption`` parameter that was
-    actually **not** the energy absorption we use now.  The ``absorption``
-    parameter is now deprecated and will be removed in the future.
-
 
 
 Randomized Image Method
@@ -640,24 +634,42 @@ evaluate the output from blind source separation algorithms. In this case, the
 Reverberation Time
 ------------------
 
-The reverberation time (RT60) is defined as the time needed for the enery of
+The reverberation time (RT60) is defined as the time needed for the energy of
 the RIR to decrease by 60 dB. It is a useful measure of the amount of
-reverberation.  We provide a method in the
+reverberation. We provide a method in
 :py:func:`~pyroomacoustics.experimental.rt60.measure_rt60` to measure the RT60
-of recorded or simulated RIR.
+of recorded or simulated RIRs.
 
-The method is also directly integrated in the :py:obj:`~pyroomacoustics.room.Room` object as the method :py:func:`~pyroomacoustics.room.Room.measure_rt60`.
+The method is also directly integrated in the :py:obj:`~pyroomacoustics.room.Room`
+object as :py:meth:`~pyroomacoustics.room.Room.measure_rt60`.
 
 .. code-block:: python
 
     # assuming the simulation has already been carried out
     rt60 = room.measure_rt60()
 
-    for m in room.n_mics:
-        for s in room.n_sources:
+    for m in range(room.n_mics):
+        for s in range(room.n_sources):
             print(
                 "RT60 between the {}th mic and {}th source: {:.3f} s".format(m, s, rt60[m, s])
             )
+
+You can also compute the theoretical RT60 directly from the room geometry,
+wall materials, and air absorption using
+:py:meth:`~pyroomacoustics.room.Room.rt60_theory`, which supports both
+Sabine's (``formula="sabine"``, default) and Eyring's (``formula="eyring"``)
+formulas. For rooms with multiband materials or air absorption, ``rt60_theory``
+aggregates the per-band decay times into a single broadband RT60 using the
+exact theoretical multiband Schroeder energy decay curve (``-5 dB`` to
+``-65 dB``), or returns the per-octave-band array when ``per_band=True``.
+
+.. code-block:: python
+
+    # theoretical broadband RT60 using Eyring's formula
+    rt60_eyr = room.rt60_theory(formula="eyring")
+
+    # per-octave-band theoretical RT60 (matches room.octave_bands.centers)
+    rt60_bands = room.rt60_theory(formula="eyring", per_band=True)
 
 Free-field simulation
 =====================
@@ -720,6 +732,7 @@ import warnings
 
 import numpy as np
 import scipy.spatial as spatial
+from scipy.optimize import brentq
 from scipy.signal import sosfiltfilt
 
 from . import beamforming as bf
@@ -815,7 +828,6 @@ class Room(object):
     :attribute sources: (SoundSource array) list of sound sources
     :attribute mics: (MicrophoneArray) array of microphones
     :attribute corners: (numpy.ndarray 2xN or 3xN, N=number of walls) array containing a point belonging to each wall, used for calculations
-    :attribute absorption: (numpy.ndarray size N, N=number of walls)  array containing the absorption factor for each wall, used for calculations
     :attribute dim: (int) dimension of the room (2 or 3 meaning 2D or 3D)
     :attribute wallsId: (int dictionary) stores the mapping "wall name -> wall id (in the array walls)"
 
@@ -992,6 +1004,19 @@ class Room(object):
         self.rir = None
 
         self.min_phase = min_phase
+
+    def _warn_2d_deprecated(self, stacklevel=3):
+        """Emit a one-time deprecation warning when simulating in 2D."""
+        if self.dim == 2 and not getattr(self, "_warned_2d_deprecated", False):
+            self._warned_2d_deprecated = True
+            warnings.warn(
+                "2D room simulation is deprecated and will be removed in a "
+                "future release. Please use 3D rooms instead (e.g., "
+                "ShoeBox([Lx, Ly, Lz]), AnechoicRoom(dim=3), "
+                "Room.from_corners(...).extrude(height), or Room.from_mesh(...)).",
+                DeprecationWarning,
+                stacklevel=stacklevel,
+            )
 
     def _init_room_engine(self, *args):
         args = list(args)
@@ -2272,6 +2297,7 @@ class Room(object):
         return self.add(sndsrc)
 
     def image_source_model(self):
+        self._warn_2d_deprecated(stacklevel=3)
         if not self.simulator_state["ism_needed"]:
             return
 
@@ -2338,6 +2364,7 @@ class Room(object):
         self.simulator_state["ism_done"] = True
 
     def ray_tracing(self):
+        self._warn_2d_deprecated(stacklevel=3)
         if not self.simulator_state["rt_needed"]:
             return
 
@@ -2432,6 +2459,7 @@ class Room(object):
         """
         Compute the room impulse response between every source and microphone.
         """
+        self._warn_2d_deprecated(stacklevel=3)
 
         if self.simulator_state["ism_needed"] and not self.simulator_state["ism_done"]:
             self.image_source_model()
@@ -2573,8 +2601,10 @@ class Room(object):
             Depends on the value of ``return_premix`` option
         """
 
-        # import convolution routine
-        from scipy.signal import fftconvolve
+        # import batched FFT routine
+        from scipy import fft as sp_fft
+
+        self._warn_2d_deprecated(stacklevel=3)
 
         # Throw an error if we are missing some hardware in the room
         if len(self.sources) == 0:
@@ -2607,17 +2637,46 @@ class Room(object):
         # the array that will receive all the signals
         premix_signals = np.zeros((S, M, L))
 
-        # compute the signal at every microphone in the array
-        for m in np.arange(M):
-            for s in np.arange(S):
-                sig = self.sources[s].signal
-                if sig is None:
-                    continue
-                d = int(np.floor(self.sources[s].delay * self.fs))
-                h = self.rir[m][s]
-                premix_signals[s, m, d : d + len(sig) + len(h) - 1] += fftconvolve(
-                    h, sig
-                )
+        # compute the signal at every microphone in the array, batching all M
+        # microphones per source so rfft(sig) is computed only once per source
+        for s in range(S):
+            sig = self.sources[s].signal
+            if sig is None:
+                continue
+            sig_arr = np.asarray(sig)
+            sig_len = sig_arr.shape[0]
+            if sig_len == 0:
+                continue
+            d = int(np.floor(self.sources[s].delay * self.fs))
+            rirs_s = [self.rir[m][s] for m in range(M)]
+            max_h_len = max(len(h) for h in rirs_s)
+            if max_h_len == 0:
+                continue
+            conv_len = sig_len + max_h_len - 1
+            fshape = sp_fft.next_fast_len(conv_len, real=True)
+
+            conv_dtype = np.result_type(
+                sig_arr.dtype, *(h.dtype for h in rirs_s), np.float32
+            )
+            sig_f = sp_fft.rfft(np.asarray(sig_arr, dtype=conv_dtype), n=fshape)
+
+            # Chunk microphones to cap temporary FFT memory (~64 MB) on large arrays.
+            bytes_per_mic = fshape * np.dtype(conv_dtype).itemsize * 2
+            chunk_m = max(1, (64 * 1024 * 1024) // max(1, bytes_per_mic))
+            for m0 in range(0, M, chunk_m):
+                m1 = min(m0 + chunk_m, M)
+                h_mat = np.zeros((m1 - m0, max_h_len), dtype=conv_dtype)
+                for j, m in enumerate(range(m0, m1)):
+                    h = rirs_s[m]
+                    h_mat[j, : len(h)] = h
+
+                h_f = sp_fft.rfft(h_mat, n=fshape, axis=-1)
+                h_f *= sig_f
+                conv = sp_fft.irfft(h_f, n=fshape, axis=-1, overwrite_x=True)
+
+                for j, m in enumerate(range(m0, m1)):
+                    out_len = sig_len + len(rirs_s[m]) - 1
+                    premix_signals[s, m, d : d + out_len] += conv[j, :out_len]
 
         if callback_mix is not None:
             # Execute user provided callback
@@ -2842,21 +2901,37 @@ class Room(object):
     def n_sources(self):
         return len(self.sources) if self.sources is not None else 0
 
-    def rt60_theory(self, formula="sabine"):
+    def rt60_theory(self, formula="sabine", per_band=False):
         """
         Compute the theoretical reverberation time (RT60) for the room.
 
         Parameters
         ----------
-        formula: str
-            The formula to use for the calculation, 'sabine' (default) or 'eyring'
+        formula: str, optional
+            The formula to use for the calculation, ``'sabine'`` (default) or
+            ``'eyring'``.
+        per_band: bool, optional
+            If ``True``, return a 1D array of per-band RT60 values matching
+            ``self.octave_bands.centers`` (or length 1 for single-band rooms).
+            If ``False`` (default), return a single broadband float; for
+            multiband rooms this is computed from the exact theoretical
+            multiband Schroeder energy decay curve (``-5 dB`` to ``-65 dB``).
+
+        Returns
+        -------
+        float or ndarray
+            Theoretical RT60 in seconds (scalar if ``per_band=False``,
+            1D array if ``per_band=True``).
         """
-        if self.is_multi_band:
-            bandwidths = self.octave_bands.get_bw()
+        self._warn_2d_deprecated(stacklevel=3)
+        use_multi_band = self.is_multi_band or self.air_absorption is not None
+        if use_multi_band:
+            bandwidths = np.asarray(self.octave_bands.get_bw(), dtype=float)
         else:
-            bandwidths = [1.0]
+            bandwidths = np.array([1.0], dtype=float)
 
         V = self.volume
+        S = sum(w.area() for w in self.walls)
         c = self.c
 
         if formula == "eyring":
@@ -2866,15 +2941,61 @@ class Room(object):
         else:
             raise ValueError("Only Eyring and Sabine's formulas are supported")
 
-        # The harmonic mean will naturally average the absorption over the Octave bands
-        # and walls.
-        inv_rt60 = 0.0
-        for i, bw in enumerate(bandwidths):
-            m = 0.0 if self.air_absorption is None else self.air_absorption[i]
-            for w in self.walls:
-                inv_rt60 += bw / rt60_fn(w.area(), V, w.absorption[i], m, c)
+        rt60_bands = np.empty(len(bandwidths), dtype=float)
+        for i in range(len(bandwidths)):
+            m = 0.0 if self.air_absorption is None else float(self.air_absorption[i])
+            a_avg = (
+                sum(
+                    w.area() * w.absorption[i if len(w.absorption) > 1 else 0]
+                    for w in self.walls
+                )
+                / S
+            )
+            rt60_bands[i] = rt60_fn(S, V, a_avg, m, c)
 
-        return np.sum(bandwidths) / inv_rt60
+        if per_band:
+            return rt60_bands
+
+        if len(rt60_bands) == 1:
+            return float(rt60_bands[0])
+
+        # Broadband aggregation via the exact theoretical multiband Schroeder EDC:
+        # E(t) = sum_i (bw_i * T_i * exp(-6 * ln(10) * t / T_i)) / sum_i (bw_i * T_i)
+        if np.any(np.isinf(rt60_bands)):
+            return float("inf")
+        if np.any(np.isnan(rt60_bands)):
+            return float("nan")
+
+        pos = rt60_bands > 0.0
+        if not np.any(pos):
+            return 0.0
+
+        T_pos = rt60_bands[pos]
+        bw_pos = bandwidths[pos]
+        t_min = float(np.min(T_pos))
+        t_max = float(np.max(T_pos))
+        if t_max - t_min <= 1e-12 * max(1.0, t_max):
+            return t_max
+
+        weights = bw_pos * T_pos
+        weights = weights / np.sum(weights)
+        rates = 6.0 * np.log(10.0) / T_pos
+
+        def _solve_edc_db(level_db):
+            target = 10.0 ** (-level_db / 10.0)
+            lo = (level_db / 60.0) * t_min
+            hi = (level_db / 60.0) * t_max
+            return brentq(
+                lambda t: float(np.dot(weights, np.exp(-rates * t))) - target,
+                lo,
+                hi,
+                xtol=1e-12,
+                rtol=1e-12,
+            )
+
+        t_5 = _solve_edc_db(5.0)
+        t_65 = _solve_edc_db(65.0)
+        return float(t_65 - t_5)
 
     def measure_rt60(
         self, decay_db=60, plot=False, label=None, linear_domain_fit=False
@@ -2993,6 +3114,7 @@ class ShoeBox(Room):
             raise ValueError("`p` must be a vector of length 2 or 3.")
 
         self.dim = p.shape[0]
+        self._warn_2d_deprecated(stacklevel=3)
 
         # record shoebox dimension in object
         self.shoebox_dim = np.array(p)
@@ -3163,6 +3285,9 @@ class AnechoicRoom(ShoeBox):
     ):
         if not dim in [2, 3]:
             raise ValueError("Anechoic room dimension has to be either 2 or 3.")
+
+        self.dim = dim
+        self._warn_2d_deprecated(stacklevel=3)
 
         # Setting max_order to 0 emulates an anechoic room.
         max_order = 0

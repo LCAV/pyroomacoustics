@@ -11,6 +11,53 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
+Fixed
+~~~~~
+
+- Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
+  the power of raw PCM samples, such as arrays read from WAV files
+  (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
+  `@Chorispora <https://github.com/Chorispora>`__).
+
+`0.11.1`_ - 2026-12-20
+----------------------
+
+Fixed
+~~~~~
+
+- Updated MIT KEMAR SOFA database URLs in ``pyroomacoustics/data/sofa_files.json``
+  from ``http://`` to ``https://`` because ``sofacoustics.org`` now rejects plain
+  HTTP requests with HTTP 403 Forbidden.
+- Fixed three ray-tracing energy bugs reported by Hubert Potomski (`@hubert12399
+  <https://github.com/hubert12399>`__) in `#507
+  <https://github.com/LCAV/pyroomacoustics/issues/507>`__:
+
+  - Prevented double-counting of scattered energy on receiver sphere hits
+    immediately following a scattering bounce by weighting sphere detections
+    with a per-ray ``specular_part`` factor (``0`` on the diffuse branch,
+    ``(1 - s_band) / (1 - average_scatter)`` on the specular branch).
+  - Removed the absolute ``energy_thres`` cutoff in ``scat_ray_impl`` that
+    prematurely terminated diffuse rain after a few bounces (especially at high
+    ray counts); diffuse rain now runs until the ray itself stops at the
+    relative threshold.
+  - Normalized ``directional_sequence`` using exact per-sample arrival counts
+    (``np.bincount``) instead of ``binary_sequence``, removing the
+    ``lambda / (1 - exp(-lambda))`` RT tail energy boost (+1.29 dB at 16 kHz,
+    +0.44 dB at 48 kHz).
+
+Deprecated
+~~~~~~~~~~
+
+- 2D room simulation is now deprecated and emits a ``DeprecationWarning``
+  (when creating 2D ``ShoeBox`` / ``AnechoicRoom`` instances or running 2D
+  simulations on ``Room`` / ``Room.from_corners``). 3D extrusion via
+  ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
+  room simulation will be removed in a future release.
+
+
+`0.11.0`_ - 2026-12-12
+----------------------
+
 Added
 ~~~~~
 
@@ -22,20 +69,48 @@ Added
 - Added ``Room.from_mesh`` class method to construct 3D rooms directly from
   triangular meshes (``vertices``, ``faces``, ``materials``).
 - Added ``orientation`` parameter to ``RealSphericalHarmonicsDirectivity`` object.
+- Added ``per_band`` option to ``Room.rt60_theory`` to return per-octave-band
+  theoretical RT60 values
+  (`#481 <https://github.com/LCAV/pyroomacoustics/pull/481>`__).
+- Accelerated ``ShoeBox`` and general room simulations:
+  - Vectorized ray-tracing RIR synthesis (``directional_sequence``,
+    ``interp_hist``, and single-call octave-band analysis in ``simulation/rt.py``).
+  - Cached ``AntoniOctaveFilterBank`` spectral windows, replaced the
+    wavelet roundtrip in ``analysis()`` with direct spectral filtering, and
+    added single-IFFT ``combine_bands()`` for multi-band ISM RIRs.
+  - Cached transposed Hann-windowed SIMD sinc LUTs, added a single-threaded
+    fast path and 2D multi-band support in ``libroom.rir_builder``.
+  - Replaced ``ShoeBox`` ray intersection with zero-allocation analytical slab
+    intersection, reused per-worker scratch buffers in ray tracing, and
+    rewrote ``image_source_shoebox`` to write directly into flat matrices.
+  - Batched FFT convolution per source across microphones in ``Room.simulate()``.
 
 Fixed
 ~~~~~
 
+- Fixed far-field beamforming with multiple source images. Each image now uses its own direction, phase reference, and spreading distance.
+- Fix ``BlockRLS`` keeping every desired-signal sample in its internal buffer,
+  which made memory grow without bound with the number of processed samples.
+  ``Buffer.flush(0)`` is now a no-op instead of raising ``ValueError``.
 - Fix missing late reverberation tail in ray-traced RIRs for sources close to
   the microphone by replacing the frozen-rate sampler in ``rt.poisson_sequence``
   with exact vectorized Lewis-Shedler thinning
   (`#460 <https://github.com/LCAV/pyroomacoustics/issues/460>`_).
+- Fix 2D ``ShoeBox`` ray-tracing wall-index mapping in ``libroom`` (walls were
+  indexed in ``[west, east, south, north]`` order instead of
+  ``[south, east, north, west]``).
+- Fix off-by-one trailing pad in ``rt.interp_hist`` (last ``pad`` samples were
+  zero instead of repeating the last bin value) and missing ``throw`` keywords
+  on invalid dtype checks in ``rir_builder.cpp``.
 - Preserve NLMS and normalized BlockLMS coefficients when input vectors have zero energy.
 - Fix a ``NameError`` in ``examples/doa_algorithms.py`` by printing the
   configured ``use_anechoic_class`` flag (`#454 <https://github.com/LCAV/pyroomacoustics/issues/454>`_).
 - Use the selected resampling backend when microphones record at a different sampling rate.
 - `spiral_2D_array` now correctly uses the ``center`` parameter. Previously, it always returned the array at the origin. (`#413 <https://github.com/LCAV/pyroomacoustics/issues/413>`_).
 - ``to_float32`` no longer produces ``nan``/``inf`` for unsigned-integer input (e.g. 8-bit WAV read as ``uint8``). Unsigned PCM is now centered and scaled correctly instead of dividing by zero.
+- ``Room.plot`` no longer fails with ``AttributeError`` when a source or microphone has a measured (SOFA) directivity. ``MeasuredDirectivity`` now has a ``plot_response`` method like the analytic directivities, drawing the normalized magnitude at one frequency bin (1 kHz by default). (`#391 <https://github.com/LCAV/pyroomacoustics/issues/391>`_).
+- Corrected the speaker metadata in the CMU ARCTIC dataset to match the official festvox listing: ``fem`` accent is now ``German`` (was ``Irish``), ``rxr`` accent is now ``Israeli`` (was ``Dutch``), and ``slp`` sex is now ``male`` (was ``female``). (`#359 <https://github.com/LCAV/pyroomacoustics/issues/359>`_).
+- The iterative Wiener filter (``denoise.iterative_wiener``) no longer scales its output down by ``sqrt(frame_len)``. The enhanced signal now keeps the same amplitude as the input. (`#420 <https://github.com/LCAV/pyroomacoustics/issues/420>`_).
 - ``CardioidFamily.get_azimuth`` and ``CardioidFamily.get_colatitude`` no longer raise ``TypeError`` (the ``degrees`` flag was passed twice to ``DirectionVector``). This also fixes the title of ``CardioidFamily.plot``.
 - ``Room.compute_rir`` no longer raises ``ValueError: zero-size array to reduction operation maximum`` when a microphone sees no image source of a source (e.g. in a non-convex room with a low ``max_order``). ``compute_ism_rir`` now returns a silent impulse response for such a dead channel. (`#441 <https://github.com/LCAV/pyroomacoustics/issues/441>`_).
 - ``rt60_eyring`` now adds the air absorption term instead of subtracting it, so the RT60 decreases with air attenuation (`#453 <https://github.com/LCAV/pyroomacoustics/issues/453>`_).
@@ -49,6 +124,30 @@ Fixed
   the image source model and logged again by the ray tracer.
 - Assigning ``room.air_absorption`` no longer breaks the simulation later with ``TypeError: 'bool' object is not subscriptable``. ``True`` now calls ``set_air_absorption()``, ``False`` or ``None`` calls ``unset_air_absorption()``, and an array of coefficients calls ``set_air_absorption(coefficients=...)`` (`#379 <https://github.com/LCAV/pyroomacoustics/issues/379>`_).
 - ``unset_air_absorption()`` now actually removes air absorption from ``compute_rir()`` and ``rt60_theory()``. Previously it only cleared a flag that the simulation never read, and ``room.air_absorption`` now reads ``None`` after it (`#456 <https://github.com/LCAV/pyroomacoustics/issues/456>`_).
+- Fix ``Room.rt60_theory`` for rooms with air absorption, heterogeneous wall
+  absorption, and multiband materials: air absorption is no longer multiplied
+  by the number of walls, single-band walls with ``air_absorption=True`` are
+  handled properly, Eyring's formula now uses area-weighted mean absorption
+  across walls, and broadband multiband RT60 is aggregated via the exact
+  theoretical multiband Schroeder energy decay curve (``-5 dB`` to ``-65 dB``)
+  instead of a harmonic mean
+  (`#481 <https://github.com/LCAV/pyroomacoustics/pull/481>`__).
+- Replace vector-mixing ray-tracing scattering with stochastic
+  (Russian-roulette) scattering in ``libroom``, eliminating the normal-focusing
+  angular bias and improving RT60 accuracy and ray-tracing speed
+  (`#475 <https://github.com/LCAV/pyroomacoustics/issues/475>`__).
+- The package metadata now declares the license with the SPDX expression
+  ``MIT`` (PEP 639). Previously the ``License`` field held the full text of
+  the license file.
+- ``mfcc`` no longer raises ``TypeError: analysis() got an unexpected keyword
+  argument 'transform'``. It passed a leftover ``transform`` argument from the
+  removed ``pyroomacoustics.stft`` module to ``transform.stft.analysis``.
+- ``create_noisy_signal`` no longer raises ``ValueError: operands could not be
+  broadcast together`` when ``offset`` is given. The clean signal is now
+  delayed by ``offset`` before the noise is added, so the noisy signal, the
+  clean signal and the noise have the same length.
+- ``time_dB`` no longer raises ``TypeError: unsupported operand type(s) for +:
+  'range' and 'range'`` when it builds the y-axis tick labels.
 
 
 `0.10.1`_ - 2026-05-01
@@ -890,7 +989,9 @@ Changed
    ``pyroomacoustics.datasets.timit``
 
 
-.. _Unreleased: https://github.com/LCAV/pyroomacoustics/compare/v0.10.1...master
+.. _Unreleased: https://github.com/LCAV/pyroomacoustics/compare/v0.11.1...master
+.. _0.11.1: https://github.com/LCAV/pyroomacoustics/compare/v0.11.0...v0.11.1
+.. _0.11.0: https://github.com/LCAV/pyroomacoustics/compare/v0.10.1...v0.11.0
 .. _0.10.1: https://github.com/LCAV/pyroomacoustics/compare/v0.10.0...v0.10.1
 .. _0.10.0: https://github.com/LCAV/pyroomacoustics/compare/v0.9.0...v0.10.0
 .. _0.9.0: https://github.com/LCAV/pyroomacoustics/compare/v0.8.6...v0.9.0

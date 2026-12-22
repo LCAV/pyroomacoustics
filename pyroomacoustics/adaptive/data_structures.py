@@ -48,6 +48,9 @@ class Buffer:
         if n > self.len - self.head:
             n = self.len - self.head
 
+        if n <= 0:
+            return
+
         new_head = self.head + n
 
         # copy the remaining items to the right

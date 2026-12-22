@@ -1,4 +1,8 @@
+import io
+import subprocess
+
 import numpy as np
+import pytest
 from scipy.stats import norm as _norm
 
 import pyroomacoustics as pra
@@ -52,6 +56,55 @@ def test_median():
                     failures[r] = 1
 
             assert sum(failures) / R <= 1.2 * a  # allow some slack for realizations
+
+
+def test_itakura_saito():
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(1024)
+
+    assert np.isclose(pra.itakura_saito(x, x, sigma2_n=0.0), 0.0)
+
+    expected = 0.25 - np.log(0.25) - 1.0
+    assert np.isclose(pra.itakura_saito(x, 2.0 * x, sigma2_n=0.0), expected)
+
+    with pytest.raises(ValueError, match="same length"):
+        pra.itakura_saito(x, x[:512], sigma2_n=0.0)
+
+
+def test_pesq(tmp_path, monkeypatch):
+    ref = tmp_path / "ref.wav"
+    deg = tmp_path / "deg.wav"
+    ref.write_bytes(b"")
+    deg.write_bytes(b"")
+
+    def make_popen(line):
+        class FakeProcess:
+            def __init__(self, args, stdout=None, text=False, universal_newlines=False):
+                use_text = bool(text or universal_newlines)
+                self.stdout = (
+                    io.StringIO(line) if use_text else io.BytesIO(line.encode("utf-8"))
+                )
+
+            def poll(self):
+                return 0
+
+        return FakeProcess
+
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        make_popen("P.862 Prediction (Raw MOS, MOS-LQO):  = 3.456\t3.789\n"),
+    )
+    vals = pra.pesq(str(ref), str(deg), Fs=8000, wb=False)
+    assert np.allclose(vals, np.array([[3.456], [3.789]]))
+
+    monkeypatch.setattr(
+        subprocess,
+        "Popen",
+        make_popen("P.862.2 Prediction (MOS-LQO):  = 4.123\r\n"),
+    )
+    vals_wb = pra.pesq(str(ref), [str(deg)], Fs=16000, wb=True)
+    assert np.allclose(vals_wb, np.array([[0.0], [4.123]]))
 
 
 if __name__ == "__main__":

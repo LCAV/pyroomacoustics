@@ -33,6 +33,23 @@ class TestCreateNoisySignal(TestCase):
         res = white_noise(snr_test)
         self.assertTrue(res[0] < tol)
 
+    def test_offset(self):
+        snr, offset = 5, 0.5
+        noisy_signal, signal, noise, fs = create_noisy_signal(
+            signal_fp, snr=snr, offset=offset
+        )
+        offset_samp = int(offset * fs)
+        n_samples = len(wavfile.read(signal_fp)[1]) + offset_samp
+
+        # noise only during the offset, then the signal at the requested SNR
+        for x in [noisy_signal, signal, noise]:
+            self.assertEqual(x.shape, (n_samples,))
+        self.assertTrue(np.all(signal[:offset_samp] == 0))
+        _snr = 20 * np.log10(rms(signal[offset_samp:]) / rms(noise[offset_samp:]))
+        self.assertTrue(abs(snr - _snr) < tol)
+        mix = signal + noise
+        np.testing.assert_allclose(noisy_signal, mix - mix.mean(), atol=1e-6)
+
 
 if __name__ == "__main__":
     snr = 0

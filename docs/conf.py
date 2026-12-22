@@ -47,6 +47,7 @@ MOCK_MODULES = [
     "matplotlib.projections",
     "matplotlib.ticker",
     "scipy.special",
+    "scipy.fft",
     "scipy.optimize",
     "numpy.linalg",
     "mpl_toolkits",
@@ -127,14 +128,21 @@ autodoc_imported_members = False
 
 # General information about the project.
 project = "Pyroomacoustics"
-copyright = "2016, LCAV"
+copyright = (
+    "2014-2017, EPFL-LCAV; 2018-2026, Robin Scheibler and pyroomacoustics contributors"
+)
 
 # The version info for the project you're documenting, acts as replacement for
 # |version| and |release|, also used in various other places throughout the
 # built documents.
 #
 # The short X.Y version.
-from pyroomacoustics import __version__
+try:
+    from setuptools_scm import get_version
+
+    __version__ = get_version(root="..", relative_to=__file__)
+except Exception:
+    from pyroomacoustics import __version__
 
 version = __version__
 # The full version, including alpha/beta/rc tags.

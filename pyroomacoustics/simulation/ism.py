@@ -304,22 +304,31 @@ def compute_ism_rir(
         N = int(math.ceil(t_max * fs + fdl2 + 1)) + 1
 
         n_bands = oct_band_amplitude.shape[0]
-        rir = np.zeros(N, dtype=np.float32)  # ir for every band
-        for b in range(n_bands):  # Loop through every band
-            ir_loc = np.zeros(N, dtype=np.float32)  # ir for every band
+        time_f32 = time.astype(np.float32, copy=False)
+        lut_gran = constants.get("sinc_lut_granularity")
+        num_threads = constants.get("num_threads")
+        if n_bands == 1:
+            rir = np.zeros(N, dtype=np.float32)
             libroom.rir_builder(
-                ir_loc,
-                time.astype(np.float32),
-                oct_band_amplitude[b].astype(np.float32),
+                rir,
+                time_f32,
+                oct_band_amplitude[0].astype(np.float32, copy=False),
                 fs,
                 fdl,
-                constants.get("sinc_lut_granularity"),
-                constants.get("num_threads"),
+                lut_gran,
+                num_threads,
             )
-
-            if n_bands > 1:
-                rir += octave_bands.analysis(ir_loc, band=b)
-            else:
-                rir += ir_loc
+        else:
+            ir_bands = np.zeros((n_bands, N), dtype=np.float32)
+            libroom.rir_builder(
+                ir_bands,
+                time_f32,
+                np.ascontiguousarray(oct_band_amplitude, dtype=np.float32),
+                fs,
+                fdl,
+                lut_gran,
+                num_threads,
+            )
+            rir = octave_bands.combine_bands(ir_bands)
 
     return rir

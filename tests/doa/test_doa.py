@@ -90,6 +90,10 @@ class TestDOA(unittest.TestCase):
         self.assertTrue(pra.doa.circ_dist(azimuth, doa.azimuth_recon) < tol)
 
     def test_frida(self):
+        # FRIDA uses np.random for random initializations and rotations; seed
+        # locally so test order / pytest-xdist worker partitioning cannot make
+        # this test flaky.
+        np.random.seed(0)
         doa = pra.doa.algorithms["FRIDA"](R, fs, nfft, c=c)
         doa.locate_sources(X, freq_bins=freq_bins)
         print("distance:", pra.doa.circ_dist(azimuth, doa.azimuth_recon))

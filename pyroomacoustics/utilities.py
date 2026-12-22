@@ -89,7 +89,9 @@ def create_noisy_signal(signal_fp, snr, noise_fp=None, offset=None):
     numpy array
         Noisy signal with specified SNR, between [-1,1] and zero mean.
     numpy array
-        Clean signal, untouched from WAV file.
+        Clean signal from the WAV file, scaled like the noisy signal. With
+        ``offset``, it is preceded by ``offset`` seconds of zeros so that it
+        is aligned with the noisy signal.
     numpy array
         Added noise such that specified SNR is met.
     int
@@ -134,6 +136,11 @@ def create_noisy_signal(signal_fp, snr, noise_fp=None, offset=None):
     noise_fact = signal_level / noise_level * 10 ** (-snr / 20)
     noise_weighted = noise * noise_fact
 
+    # delay the signal by the offset, the noise covers the whole output
+    clean_signal = np.pad(
+        clean_signal, [(offset_samp, 0)] + [(0, 0)] * (clean_signal.ndim - 1)
+    )
+
     # add signal and noise
     noisy_signal = clean_signal + noise_weighted
 
@@ -149,9 +156,18 @@ def create_noisy_signal(signal_fp, snr, noise_fp=None, offset=None):
     return noisy_signal, clean_signal, noise_weighted, fs
 
 
+def _mean_square(data):
+    # Widen raw PCM integers before multiplication, not after they overflow.
+    arr = np.asarray(data)
+    dtype = np.float64 if np.issubdtype(arr.dtype, np.integer) else None
+    return np.mean(np.square(arr, dtype=dtype))
+
+
 def rms(data):
     """
     Compute root mean square of input.
+
+    Integer samples are widened to floating point before computing power.
 
     Parameters
     ----------
@@ -163,7 +179,7 @@ def rms(data):
     float
         Root mean square.
     """
-    return np.sqrt(np.mean(data * data))
+    return np.sqrt(_mean_square(data))
 
 
 def to_float32(data):
@@ -258,11 +274,11 @@ def normalize_pwr(sig1, sig2):
     """Normalize sig1 to have the same power as sig2."""
 
     # average power per sample
-    p1 = np.mean(sig1**2)
-    p2 = np.mean(sig2**2)
+    p1 = _mean_square(sig1)
+    p2 = _mean_square(sig2)
 
     # normalize
-    return sig1.copy() * np.sqrt(p2 / p1)
+    return np.array(sig1, copy=True) * np.sqrt(p2 / p1)
 
 
 def design_highpass_filter_sos(fs, fc, n=4, rp=5, rs=60, type="butter"):
@@ -376,7 +392,7 @@ def time_dB(signal, Fs, bits=16):
     yticks[:n] = lsb - 1 + np.arange(0, n * div, div)
     yticks[n:] = -lsb + 1 - np.arange((n - 1) * div, -1, -div)
     yticklabels = np.zeros(2 * n)
-    yticklabels = range(0, -n * div, -div) + range(-(n - 1) * div, 1, div)
+    yticklabels = list(range(0, -n * div, -div)) + list(range(-(n - 1) * div, 1, div))
     plt.setp(plt.gca(), "yticks", yticks)
     plt.setp(plt.gca(), "yticklabels", yticklabels)
 

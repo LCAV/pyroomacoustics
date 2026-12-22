@@ -5,6 +5,7 @@ Tests the mixing function of ``Room.simulate``
 import unittest
 
 import numpy as np
+from scipy.signal import fftconvolve
 
 import pyroomacoustics as pra
 
@@ -90,6 +91,53 @@ class TestRoomMix(unittest.TestCase):
                 ]
             )
         )
+
+
+def test_simulate_batched_fft_matches_fftconvolve_and_dtypes():
+    """Batched FFT convolution in Room.simulate matches per-pair fftconvolve across dtypes."""
+    rng = np.random.default_rng(42)
+    fs = 16000
+    sig1 = rng.standard_normal(4000).astype(np.float64)
+    sig2 = rng.standard_normal(3200).astype(np.float64)
+
+    sim_room = pra.ShoeBox(
+        [6.0, 5.0, 3.0],
+        fs=fs,
+        max_order=6,
+        materials=pra.Material("hard_surface"),
+        air_absorption=True,
+    )
+    sim_room.add_source([1.5, 2.0, 1.5], signal=sig1, delay=0.0)
+    sim_room.add_source([4.5, 3.0, 1.8], signal=sig2, delay=0.025)
+    sim_room.add_microphone_array(
+        np.array([[3.0, 3.2, 3.4], [2.5, 2.5, 2.5], [1.5, 1.5, 1.5]])
+    )
+    premix = sim_room.simulate(return_premix=True)
+
+    S, M, _ = premix.shape
+    ref = np.zeros_like(premix)
+    for m in range(M):
+        for s in range(S):
+            sig = sim_room.sources[s].signal
+            d = int(np.floor(sim_room.sources[s].delay * fs))
+            h = sim_room.rir[m][s]
+            ref[s, m, d : d + len(sig) + len(h) - 1] += fftconvolve(h, sig)
+
+    assert np.allclose(premix, ref, atol=1e-11, rtol=1e-11)
+
+    # Also verify float32, int16, and Python list signals with M=1
+    for sig_in in [
+        sig1.astype(np.float32),
+        (sig1 * 1000).astype(np.int16),
+        sig1[:500].tolist(),
+    ]:
+        r = pra.ShoeBox(
+            [4.0, 4.0, 3.0], fs=fs, max_order=2, materials=pra.Material(0.2)
+        )
+        r.add_source([1.0, 1.0, 1.5], signal=sig_in).add_microphone([2.5, 2.5, 1.5])
+        pm = r.simulate(return_premix=True)
+        expected = fftconvolve(r.rir[0][0], np.asarray(sig_in))
+        assert np.allclose(pm[0, 0, : len(expected)], expected, atol=1e-3, rtol=1e-4)
 
 
 if __name__ == "__main__":
