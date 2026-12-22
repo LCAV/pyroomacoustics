@@ -873,6 +873,9 @@ class Room(object):
     min_phase: bool, optional
         If set to True, generated RIRs will have a minimum phase response.
         Cannot be used with ray tracing model.
+    use_third_octave_filterbank: bool, optional
+        If set to True, a third octave instead of a full octave filterbank is used.
+        This allows finer control over the frequency behavior of the reverb tail.
     """
 
     def __init__(
@@ -3087,6 +3090,9 @@ class ShoeBox(Room):
     max_rand_disp: float, optional;
         If using randomized image source method, what is the maximum
         displacement of the image sources?
+    use_third_octave_filterbank: bool, optional
+        If set to True, a third octave instead of a full octave filterbank is used.
+        This allows finer control over the frequency behavior of the reverb tail.
     """
 
     def __init__(

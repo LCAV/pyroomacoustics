@@ -402,6 +402,9 @@ class OctaveBandsFactory(BaseOctaveFilterBank):
         If True, include all the lower frequencies in the first filter
     min_phase: bool
         If True, make the filters minimum phase
+    use_third_octave_filterbank: bool, optional
+        If set to True, a third octave instead of a full octave filterbank is used.
+        This allows finer control over the frequency behavior of the reverb tail.
     """
 
     def __init__(

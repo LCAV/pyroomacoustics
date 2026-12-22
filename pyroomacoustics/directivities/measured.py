@@ -147,6 +147,8 @@ class MeasuredDirectivity(Directivity):
         The impulse responses corresponding to the grid points
     fs: int
         The sampling frequency of the impulse responses
+    use_third_octave_bands: bool, optional
+        If set to True, a third octave instead of a full octave filterbank is used.
     """
 
     def __init__(
@@ -697,6 +699,8 @@ class MeasuredDirectivityFile:
             The id of the microphone
         orientation: Rotation3D
             The orientation of the directivity pattern
+        use_third_octave_bands: bool, optional
+            If set to True, a third octave instead of a full octave filterbank is used.
         """
         mid = self._get_measurement_index(measurement_id, self.mic_labels)
 
@@ -734,6 +738,8 @@ class MeasuredDirectivityFile:
             The id of the source
         orientation: Rotation3D
             The orientation of the directivity pattern
+        use_third_octave_bands: bool, optional
+            If set to True, a third octave instead of a full octave filterbank is used.
         """
         mid = self._get_measurement_index(measurement_id, self.source_labels)
 
