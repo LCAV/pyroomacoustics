@@ -11,7 +11,11 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
-Nothing yet.
+Fixed
+~~~~~
+
+- ``OctaveBandsFactory.energy`` summed over the bands instead of over the
+  samples, so it returned one value per sample instead of one per band.
 
 `0.11.1`_ - 2026-12-20
 ----------------------
