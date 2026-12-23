@@ -15,6 +15,13 @@ Fixed
 ~~~~~
 
 - Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
+  phase estimate contains zeros, for example for signals with digital silence.
+  It also no longer modifies the ``ini`` array of the caller.
+- ``levinson`` now solves ``Rx = b`` for complex ``r``, the first column of the
+  Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
+  Callers that passed the conjugate of the first column as a workaround need to
+  remove it. Results for real ``r`` are unchanged.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
