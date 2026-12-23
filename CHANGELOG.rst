@@ -22,6 +22,11 @@ Fixed
   samples, so it returned one value per sample instead of one per band
   (`#521 <https://github.com/LCAV/pyroomacoustics/pull/521>`__ by
   `@prabaljainn <https://github.com/prabaljainn>`__).
+- Calling an octave band filter bank (``OctaveBandsFactory``,
+  ``AntoniOctaveFilterBank``) with a single coefficient raised a ``TypeError``
+  for a scalar, and returned one value multiplied by the number of bands
+  instead of one value per band for an array of length one, e.g.,
+  ``room.set_air_absorption(np.array([0.5]))``.
 
 `0.11.1`_ - 2026-12-20
 ----------------------

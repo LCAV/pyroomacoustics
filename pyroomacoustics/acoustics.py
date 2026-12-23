@@ -332,12 +332,14 @@ class BaseOctaveFilterBank(metaclass=abc.ABCMeta):
             interpolator to use. Default is ‘linear’.
         """
 
-        if not isinstance(coeffs, (list, np.ndarray)):
+        if np.ndim(coeffs) == 0:
             # when the parameter is a scalar just do flat extrapolation
             ret = [coeffs] * self.n_bands
 
-        if len(coeffs) == 1:
-            ret = coeffs * int(self.n_bands)
+        elif len(coeffs) == 1:
+            # a single value is repeated for all the bands, this also works
+            # for arrays, for which * is not a repetition
+            ret = [coeffs[0]] * self.n_bands
 
         else:
             # by default infer the center freq to be the low ones
