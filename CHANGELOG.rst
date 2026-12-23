@@ -14,6 +14,9 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 Fixed
 ~~~~~
 
+- ``experimental.tdoa`` no longer returns a wrong delay when the delay exceeds
+  about ``n / (2 * interp)`` samples, where ``n`` is the zero-padded length, or
+  when the two signals have different lengths.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
