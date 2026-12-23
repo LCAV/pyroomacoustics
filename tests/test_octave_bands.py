@@ -159,3 +159,38 @@ def test_antoni_analysis_and_combine_bands_match_wavelet():
     G, *_ = fb._make_window_function(16384)
     with pytest.raises(ValueError):
         G[0, 0] = 0.0
+
+
+def test_octave_bands_factory_energy_is_per_band():
+    octave_bands = pra.OctaveBandsFactory(fs=16000, n_fft=512)
+    x = np.random.default_rng(0).standard_normal(1000)
+
+    energy = octave_bands.energy(x)
+
+    expected = [
+        np.sum(octave_bands.analysis(x, band=b) ** 2)
+        for b in range(octave_bands.n_bands)
+    ]
+    assert energy.shape == (octave_bands.n_bands,)
+    np.testing.assert_allclose(energy, expected)
+
+
+@pytest.mark.parametrize("octave_bands", octave_band_objects)
+@pytest.mark.parametrize(
+    "coeffs",
+    [0.5, np.float32(0.5), np.array(0.5), [0.5], (0.5,), np.array([0.5])],
+    ids=["float", "numpy_scalar", "0d_array", "list", "tuple", "1d_array"],
+)
+def test_octave_bands_flat_coefficient(octave_bands, coeffs):
+    """A single coefficient should be repeated for all the bands."""
+    ret = octave_bands(coeffs)
+
+    assert len(ret) == octave_bands.n_bands
+    assert np.array_equal(ret, np.full(octave_bands.n_bands, 0.5))
+
+
+@pytest.mark.parametrize("octave_bands", octave_band_objects)
+def test_octave_bands_default_coefficient(octave_bands):
+    ret = octave_bands()
+
+    assert np.array_equal(ret, np.zeros(octave_bands.n_bands))

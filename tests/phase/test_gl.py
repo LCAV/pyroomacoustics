@@ -7,6 +7,7 @@ MIT License
 """
 
 import unittest
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -63,6 +64,27 @@ class TestGL(unittest.TestCase):
         rec = pra.phase.griffin_lim(X_mag, hop, win_a, n_iter=n_iter, ini=X)
         error = compute_error(X_mag, rec)
         self.assertTrue(error < test_tol)
+
+    def test_griffin_lim_silence(self):
+        noise = np.random.default_rng(0).standard_normal(4000)
+        silence = np.zeros(1000)
+        # one-shot analysis, no samples carried over between calls
+        analyze = partial(pra.transform.stft.analysis, L=fft_size, hop=hop, win=win_a)
+
+        for signal in ([silence, noise], [noise, silence]):
+            X_sil = analyze(np.concatenate(signal))
+            mag = np.abs(X_sil)
+
+            for init in [None, X_sil]:
+                rec = pra.phase.griffin_lim(mag, hop, win_a, n_iter=20, ini=init)
+                self.assertTrue(np.all(np.isfinite(rec)))
+                error = np.linalg.norm(mag - np.abs(analyze(rec))) ** 2
+                self.assertLess(error / np.linalg.norm(mag) ** 2, 0.1)
+
+    def test_griffin_lim_ini_unchanged(self):
+        ini_array = 2.0 * X
+        pra.phase.griffin_lim(X_mag, hop, win_a, n_iter=1, ini=ini_array)
+        np.testing.assert_array_equal(ini_array, 2.0 * X)
 
 
 if __name__ == "__main__":
