@@ -17,10 +17,21 @@ Fixed
 - ``experimental.tdoa`` no longer returns a wrong delay when the delay exceeds
   about ``n / (2 * interp)`` samples, where ``n`` is the zero-padded length, or
   when the two signals have different lengths.
+- ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
+  phase estimate contains zeros, for example for signals with digital silence.
+  It also no longer modifies the ``ini`` array of the caller.
+- ``levinson`` now solves ``Rx = b`` for complex ``r``, the first column of the
+  Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
+  Callers that passed the conjugate of the first column as a workaround need to
+  remove it. Results for real ``r`` are unchanged.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
   `@Chorispora <https://github.com/Chorispora>`__).
+- ``OctaveBandsFactory.energy`` summed over the bands instead of over the
+  samples, so it returned one value per sample instead of one per band
+  (`#521 <https://github.com/LCAV/pyroomacoustics/pull/521>`__ by
+  `@prabaljainn <https://github.com/prabaljainn>`__).
 
 `0.11.1`_ - 2026-12-20
 ----------------------

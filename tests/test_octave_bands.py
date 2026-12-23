@@ -159,3 +159,17 @@ def test_antoni_analysis_and_combine_bands_match_wavelet():
     G, *_ = fb._make_window_function(16384)
     with pytest.raises(ValueError):
         G[0, 0] = 0.0
+
+
+def test_octave_bands_factory_energy_is_per_band():
+    octave_bands = pra.OctaveBandsFactory(fs=16000, n_fft=512)
+    x = np.random.default_rng(0).standard_normal(1000)
+
+    energy = octave_bands.energy(x)
+
+    expected = [
+        np.sum(octave_bands.analysis(x, band=b) ** 2)
+        for b in range(octave_bands.n_bands)
+    ]
+    assert energy.shape == (octave_bands.n_bands,)
+    np.testing.assert_allclose(energy, expected)
