@@ -18,6 +18,10 @@ Fixed
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
   `@Chorispora <https://github.com/Chorispora>`__).
+- ``OctaveBandsFactory.energy`` summed over the bands instead of over the
+  samples, so it returned one value per sample instead of one per band
+  (`#521 <https://github.com/LCAV/pyroomacoustics/pull/521>`__ by
+  `@prabaljainn <https://github.com/prabaljainn>`__).
 - ``denoise.SpectralSub`` returned NaN for bins with zero energy, so digital
   silence in the input turned into NaN samples in the output
   (`#520 <https://github.com/LCAV/pyroomacoustics/pull/520>`__ by
