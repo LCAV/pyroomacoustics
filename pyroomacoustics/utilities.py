@@ -741,13 +741,13 @@ def levinson(r, b):
     epsilon = r[0]
 
     for j in np.arange(1, p):
-        g = np.sum(np.conj(r[1 : j + 1]) * a[::-1])
+        g = np.sum(r[1 : j + 1] * a[::-1])
         gamma = -g / epsilon
         a = np.concatenate((a, np.zeros(1))) + gamma * np.concatenate(
             (np.zeros(1), np.conj(a[::-1]))
         )
         epsilon = epsilon * (1 - np.abs(gamma) ** 2)
-        delta = np.dot(np.conj(r[1 : j + 1]), np.flipud(x))
+        delta = np.dot(r[1 : j + 1], np.flipud(x))
         q = (b[j] - delta) / epsilon
         if len(b.shape) == 1:
             x = np.concatenate((x, np.zeros(1))) + q * np.conj(a[::-1])
