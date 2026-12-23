@@ -18,6 +18,10 @@ Fixed
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
   `@Chorispora <https://github.com/Chorispora>`__).
+- ``OctaveBandsFactory.energy`` summed over the bands instead of over the
+  samples, so it returned one value per sample instead of one per band
+  (`#521 <https://github.com/LCAV/pyroomacoustics/pull/521>`__ by
+  `@prabaljainn <https://github.com/prabaljainn>`__).
 
 `0.11.1`_ - 2026-12-20
 ----------------------
