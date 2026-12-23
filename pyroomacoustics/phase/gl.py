@@ -144,7 +144,7 @@ def griffin_lim(
         ini = np.ones(X.shape, dtype=np.complex128)
     else:
         # make sure the modulus is one
-        ini /= np.abs(ini)
+        ini = np.exp(1j * np.angle(ini))
 
     # take care of the STFT parameters
     if fft_size is None:
@@ -180,7 +180,8 @@ def griffin_lim(
         Y[:, :] = engine.analysis(y)
 
         # enforce magnitudes
-        Y *= X / np.abs(Y)
+        Y /= np.maximum(np.abs(Y), np.finfo(Y.dtype).tiny)
+        Y *= X
 
         # back to time domain
         y[:-the_shift,] = engine.synthesis(Y)[the_shift:,]
