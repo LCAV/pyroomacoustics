@@ -14,6 +14,9 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 Fixed
 ~~~~~
 
+- ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
+  phase estimate contains zeros, for example for signals with digital silence.
+  It also no longer modifies the ``ini`` array of the caller.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
