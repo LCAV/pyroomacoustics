@@ -14,8 +14,14 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 Fixed
 ~~~~~
 
+- Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
+  the power of raw PCM samples, such as arrays read from WAV files
+  (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
+  `@Chorispora <https://github.com/Chorispora>`__).
 - ``denoise.SpectralSub`` returned NaN for bins with zero energy, so digital
-  silence in the input turned into NaN samples in the output.
+  silence in the input turned into NaN samples in the output
+  (`#520 <https://github.com/LCAV/pyroomacoustics/pull/520>`__ by
+  `@prabaljainn <https://github.com/prabaljainn>`__).
 
 `0.11.1`_ - 2026-12-20
 ----------------------
