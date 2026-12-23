@@ -512,7 +512,7 @@ class OctaveBandsFactory(BaseOctaveFilterBank):
             The per-band energy of the input signal.
         """
         x_bands = self.analysis(x)
-        return np.sum(x_bands**2, axis=-1)
+        return np.sum(x_bands**2, axis=-2)
 
     def _make_filters(self):
         """
