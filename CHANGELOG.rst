@@ -14,6 +14,7 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 Fixed
 ~~~~~
 
+- Fix a shape error in single-tap ``BlockLMS`` updates.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
