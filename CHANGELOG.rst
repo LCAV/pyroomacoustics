@@ -14,6 +14,12 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 Fixed
 ~~~~~
 
+- ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
+  ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
+  longer raise ``NameError``. ``align`` now keeps the distances between the
+  points for axes 0 and 1, and accepts the axis as ``"x"``, ``"y"``, or ``"z"``.
+  ``normalize`` now puts the second reference point on the x-axis in 3D.
+  An integer ``X`` is now converted to float.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
