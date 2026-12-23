@@ -14,6 +14,9 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 Fixed
 ~~~~~
 
+- ``experimental.tdoa`` no longer returns a wrong delay when the delay exceeds
+  about ``n / (2 * interp)`` samples, where ``n`` is the zero-padded length, or
+  when the two signals have different lengths.
 - ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
   phase estimate contains zeros, for example for signals with digital silence.
   It also no longer modifies the ``ini`` array of the caller.
