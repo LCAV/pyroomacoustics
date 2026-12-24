@@ -786,6 +786,11 @@ def autocorr(x, p, biased=True, method="numpy"):
     numpy array
         Autocorrelation for `x` up to lag `p`.
     """
+    x = np.asarray(x)
+    if np.issubdtype(x.dtype, np.integer):
+        # products of integer samples, e.g. from a WAV file, would overflow
+        x = x.astype(np.float64)
+
     L = len(x)
     if method == "fft":
         X = np.fft.rfft(np.r_[x, np.zeros_like(x)])

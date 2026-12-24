@@ -2,6 +2,7 @@ import time
 from unittest import TestCase
 
 import numpy as np
+import pytest
 
 from pyroomacoustics import autocorr
 
@@ -47,6 +48,15 @@ class TestAutoCorr(TestCase):
         self.assertTrue(res[0] < tol)
         self.assertTrue(res[1] < tol)
         self.assertTrue(res[2] < tol)
+
+
+@pytest.mark.parametrize("method", ["time", "fft", "numpy", "pra"])
+def test_integer_samples_do_not_overflow(method):
+    samples = np.array([20000, -20000, 20000, -20000], dtype=np.int16)
+
+    r = autocorr(samples, 2, method=method)
+
+    np.testing.assert_allclose(r, [4e8, -3e8, 2e8], rtol=1e-12)
 
 
 def timing_and_error(p):
