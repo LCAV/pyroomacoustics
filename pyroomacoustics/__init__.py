@@ -56,9 +56,6 @@ Available submodules
 :py:obj:`pyroomacoustics.metrics`
     Performance metrics like mean-squared error, median, Itakura-Saito, etc.
 
-:py:obj:`pyroomacoustics.multirate`
-    Rate conversion routines.
-
 :py:obj:`pyroomacoustics.parameters`
     Global parameters, i.e. for physics constants.
 
@@ -133,7 +130,6 @@ from .acoustics import *
 from .beamforming import *
 from .directivities import *
 from .metrics import *
-from .multirate import *
 from .parameters import *
 from .random import get_rng, seed
 from .recognition import *

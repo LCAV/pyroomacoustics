@@ -221,6 +221,10 @@ Removed
   floor polygon via ``Room.from_corners(...).extrude(height)`` (and the new
   ``RoomGeometry.from_floorplan(...)``) continues to work, as do 2D microphone
   array geometry helpers for DOA and beamforming.
+- Removed the legacy ``pyroomacoustics.multirate`` module (``frac_delay``,
+  ``low_pass``, and ``multirate.resample``). Use
+  ``pyroomacoustics.utilities.resample`` (backed by ``soxr``, ``samplerate``,
+  or ``scipy.signal.resample_poly``) for audio resampling instead.
 
 
 `0.11.0`_ - 2026-12-12

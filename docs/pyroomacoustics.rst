@@ -27,7 +27,6 @@ Submodules
    pyroomacoustics.build_rir
    pyroomacoustics.directivities
    pyroomacoustics.metrics
-   pyroomacoustics.multirate
    pyroomacoustics.parameters
    pyroomacoustics.recognition
    pyroomacoustics.room
