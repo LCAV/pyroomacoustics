@@ -40,7 +40,8 @@ class PointCloud:
         elif X is not None:
             self.m = X.shape[1]
             self.dim = X.shape[0]
-            self.X = X
+            floating = np.issubdtype(X.dtype, np.floating)
+            self.X = X if floating else X.astype(float)
 
             if labels is None:
                 self.labels = [str(i) for i in range(self.m)]
@@ -60,17 +61,14 @@ class PointCloud:
             self.labels = [str(i) for i in range(self.m)]
 
     def __getitem__(self, ref):
-        if isinstance(ref, (str, unicode)):
+        if isinstance(ref, str):
             if self.labels is None:
                 raise ValueError("Labels not set for this marker set")
             index = self.labels.index(ref)
         elif isinstance(ref, int) or isinstance(ref, slice):
             index = ref
         elif isinstance(ref, list):
-            index = [
-                self.labels.index(s) if isinstance(s, (str, unicode)) else s
-                for s in ref
-            ]
+            index = [self.labels.index(s) if isinstance(s, str) else s for s in ref]
         else:
             index = int(ref)
 
@@ -87,7 +85,7 @@ class PointCloud:
     def key2ind(self, ref):
         """Get the index location from a label"""
 
-        if isinstance(ref, (str, unicode)):
+        if isinstance(ref, str):
             if self.labels is None:
                 raise ValueError("Labels must be defined to be used to access markers")
             else:
@@ -108,7 +106,8 @@ class PointCloud:
         method: str, optional
             The method to use
             * 'mds' for multidimensional scaling (default)
-            * 'tri' for trilateration
+            * 'tri' for trilateration (2D only, all points must lie on the same
+              side of the line through the first two points)
         """
 
         if D.shape[0] != D.shape[1]:
@@ -174,7 +173,7 @@ class PointCloud:
         self.X = np.zeros((self.dim, self.m))
 
         self.X[:, 1] = np.array([0, dist[0, 1]])
-        for i in range(2, m):
+        for i in range(2, self.m):
             self.X[:, i] = self.trilateration_single_point(
                 self.X[1, 1], dist[0, i], dist[1, i]
             )
@@ -240,6 +239,13 @@ class PointCloud:
                 Y[1, :] *= -1
 
         elif self.dim == 3:
+            # Rotate around y to bring the second point onto the x-axis
+            phi = np.arctan2(Y[2, refs[1]], Y[0, refs[1]])
+            c = np.cos(phi)
+            s = np.sin(phi)
+            H = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+            Y = np.dot(H, Y)
+
             # In 3D we also want to make sur z-axis points up
             theta = np.arctan2(Y[2, refs[2]], Y[1, refs[2]])
             c = np.cos(theta)
@@ -267,19 +273,17 @@ class PointCloud:
         ----------
         marker : int or str
             the index or label of the marker onto which to align the set
-        axis : int
+        axis : int or str
             the axis around which the rotation happens
         """
 
         index = self.key2ind(marker)
-        axis = (
-            ["x", "y", "z"].index(axis) if isinstance(marker, (str, unicode)) else axis
-        )
+        axis = ["x", "y", "z"].index(axis) if isinstance(axis, str) else axis
 
         # swap the axis around which to rotate to last position
         Y = self.X
         if self.dim == 3:
-            Y[axis, :], Y[2, :] = Y[2, :], Y[axis, :]
+            Y[[axis, 2], :] = Y[[2, axis], :]
 
         # Rotate around z to align x-axis to second point
         theta = np.arctan2(Y[1, index], Y[0, index])
@@ -289,7 +293,7 @@ class PointCloud:
         Y[:2, :] = np.dot(H, Y[:2, :])
 
         if self.dim == 3:
-            Y[axis, :], Y[2, :] = Y[2, :], Y[axis, :]
+            Y[[axis, 2], :] = Y[[2, axis], :]
 
     def flatten(self, ind):
         """

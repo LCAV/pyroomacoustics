@@ -21,6 +21,12 @@ Fixed
 ~~~~~
 
 - Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
+  ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
+  longer raise ``NameError``. ``align`` now keeps the distances between the
+  points for axes 0 and 1, and accepts the axis as ``"x"``, ``"y"``, or ``"z"``.
+  ``normalize`` now puts the second reference point on the x-axis in 3D.
+  An integer ``X`` is now converted to float.
 - ``experimental.tdoa`` no longer returns a wrong delay when the delay exceeds
   about ``n / (2 * interp)`` samples, where ``n`` is the zero-padded length, or
   when the two signals have different lengths.
