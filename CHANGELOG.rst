@@ -20,6 +20,9 @@ Changed
 Fixed
 ~~~~~
 
+- ``bss.common.sparir``, used by ``sparseauxiva``, now soft-thresholds each tap
+  of the filter. It previously used the maximum over all taps, so the estimate
+  was not sparse.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
 - ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
   ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
