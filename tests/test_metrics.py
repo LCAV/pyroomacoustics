@@ -107,5 +107,76 @@ def test_pesq(tmp_path, monkeypatch):
     assert np.allclose(vals_wb, np.array([[0.0], [4.123]]))
 
 
+@pytest.mark.parametrize(
+    ("t_min", "t_max", "bandwidth"),
+    [(0, 0.5, 400), (0.016, 0.24, 719), (0.032, 0.28, 48000)],
+)
+def test_sweeping_echo_measure_matches_dense_frequency_mask(t_min, t_max, bandwidth):
+    from scipy.signal.windows import hann
+
+    fs = 16000
+    rng = np.random.default_rng(20261220)
+    rir = rng.standard_normal(6000) * np.linspace(1, 0, 6000)
+    spectrum = pra.transform.stft.analysis(
+        rir, 512, 256, win=hann(512), zp_back=4096 - 512
+    )
+    n_frames, n_bins = spectrum.shape
+    n_bins //= 2
+    spectrum = spectrum[:, :n_bins]
+    t = np.arange(n_frames) * 256 / fs
+    f = np.linspace(0, fs / 2, n_bins)
+    t_mesh, f_mesh = np.meshgrid(t, f)
+    low = int(np.floor(n_bins / fs * 50))
+    high = int(np.ceil(n_bins / fs * (0.9 * fs / 2)))
+    phi = np.empty(spectrum.shape)
+    for k in range(n_frames):
+        norm_factor = np.sum(np.power(np.abs(spectrum[k, low:high]), 2))
+        phi[k] = np.abs(spectrum[k]) / np.sqrt(norm_factor)
+
+    amplitudes = []
+    for slope in np.linspace(5000, 150000, 500):
+        centers = t_mesh * slope
+        mask = (
+            (t_mesh > t_min)
+            & (t_mesh < t_max)
+            & (f_mesh > centers - bandwidth / 2)
+            & (f_mesh < centers + bandwidth / 2)
+        )
+        amplitudes.append(np.mean(phi[mask.T]))
+    magnitudes = np.abs(amplitudes)
+    expected = np.exp(np.mean(np.log(magnitudes))) / np.mean(magnitudes)
+    actual = pra.metrics.sweeping_echo_measure(rir, fs, t_min, t_max, bandwidth)
+    np.testing.assert_equal(actual, expected)
+
+
+def test_sweeping_echo_measure_empty_time_window_has_same_nan_behavior():
+    t = np.arange(4096)
+    rir = np.cos(t * 0.39)
+    with np.errstate(invalid="ignore"):
+        with pytest.warns(RuntimeWarning, match="Mean of empty slice"):
+            result = pra.metrics.sweeping_echo_measure(rir, 16000, t_min=1, t_max=1)
+    assert np.isnan(result)
+
+
+@pytest.mark.parametrize("parameter", ["fb", "t_max"])
+def test_sweeping_echo_measure_keeps_broadcastable_bounds(parameter):
+    from scipy.signal.windows import hann
+
+    fs = 16000
+    rng = np.random.default_rng(20261220)
+    rir = rng.standard_normal(6000) * np.linspace(1, 0, 6000)
+    n_frames = pra.transform.stft.analysis(
+        rir, 512, 256, win=hann(512), zp_back=4096 - 512
+    ).shape[0]
+    scalar_bounds = {"t_max": 0.14, "fb": 400.0}
+    broadcastable_bounds = scalar_bounds.copy()
+    shape = n_frames if parameter == "fb" else (1, n_frames)
+    broadcastable_bounds[parameter] = np.full(shape, scalar_bounds[parameter])
+
+    expected = pra.metrics.sweeping_echo_measure(rir, fs, **scalar_bounds)
+    actual = pra.metrics.sweeping_echo_measure(rir, fs, **broadcastable_bounds)
+    np.testing.assert_equal(actual, expected)
+
+
 if __name__ == "__main__":
     test_median()

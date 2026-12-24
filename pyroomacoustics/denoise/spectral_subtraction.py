@@ -154,8 +154,12 @@ class SpectralSub(object):
         # compute gain filter
         gain_filter = [
             max(
-                (max(self.p_sn[k] - self.beta * self.p_n[k], 0) / self.p_sn[k])
-                ** self.alpha,
+                (
+                    (max(self.p_sn[k] - self.beta * self.p_n[k], 0) / self.p_sn[k])
+                    ** self.alpha
+                    if self.p_sn[k] > 0
+                    else 0
+                ),
                 self.gmin,
             )
             for k in range(self.n_bins)
