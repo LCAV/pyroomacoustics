@@ -283,19 +283,17 @@ def sweeping_echo_measure(rir, fs, t_min=0, t_max=0.5, fb=400):
     # calculate stft
     S = stft.analysis(rir, fft_size, fft_hop, win=analysis_window, zp_back=fft_zp)
 
+    # the STFT of a real signal only contains the frequencies from 0 to fs / 2
     nFrames, nFreqs = np.shape(S)
-    nFreqs = int(nFreqs / 2)
-
-    # ignore negative frequencies
-    S = S[:, :nFreqs]
 
     timeSlice = np.arange(0, nFrames) * fft_hop / fs
     assert nFrames == len(timeSlice)
     freqSlice = np.linspace(0, fs / 2, nFreqs)
     assert nFreqs == len(freqSlice)
 
-    bmin = int(np.floor(nFreqs / fs * fmin))
-    bmax = int(np.ceil(nFreqs / fs * fmax))
+    nfft = fft_size + fft_zp
+    bmin = int(np.floor(nfft / fs * fmin))
+    bmax = int(np.ceil(nfft / fs * fmax))
 
     Phi = np.zeros(np.shape(S))
 

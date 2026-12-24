@@ -50,6 +50,10 @@ Fixed
   for a scalar, and returned one value multiplied by the number of bands
   instead of one value per band for an array of length one, e.g.,
   ``room.set_air_absorption(np.array([0.5]))``.
+- ``metrics.sweeping_echo_measure`` only looked at the frequencies below
+  ``fs / 4`` and treated them as if they covered the range up to ``fs / 2``, so
+  every slope was off by a factor of two and sweeps in the upper half of the
+  spectrum were missed. The returned values change.
 - ``denoise.SpectralSub`` returned NaN for bins with zero energy, so digital
   silence in the input turned into NaN samples in the output
   (`#520 <https://github.com/LCAV/pyroomacoustics/pull/520>`__ by
