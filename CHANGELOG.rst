@@ -32,6 +32,9 @@ Fixed
   when the two signals have different lengths.
 - ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
   phase estimate contains zeros, for example for signals with digital silence.
+- Fix ``real_sph_harm`` and ``RealSphericalHarmonicsDirectivity`` with
+  ``condon_shortley_phase=True``: the harmonics with ``m != 0`` were too small by
+  a factor of ``sqrt(2)``, and those with negative even ``m`` had the wrong sign.
   It also no longer modifies the ``ini`` array of the caller.
 - ``levinson`` now solves ``Rx = b`` for complex ``r``, the first column of the
   Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
