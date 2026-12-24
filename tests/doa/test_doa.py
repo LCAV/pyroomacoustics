@@ -83,6 +83,34 @@ class TestDOA(unittest.TestCase):
         print("distance:", pra.doa.circ_dist(azimuth, doa.azimuth_recon))
         self.assertTrue(pra.doa.circ_dist(azimuth, doa.azimuth_recon) < tol)
 
+    def test_tops_freq_bins(self):
+        """
+        Tests that TOPS does not depend on where the frequency bins start or on
+        their spacing
+        """
+        for bins in [np.arange(20, 60), np.arange(32, 48), np.arange(8, 60, 4)]:
+            doa = pra.doa.algorithms["TOPS"](R, fs, nfft, c=c)
+            doa.locate_sources(X, freq_bins=bins)
+            self.assertTrue(pra.doa.circ_dist(azimuth, doa.azimuth_recon) < tol)
+
+    def test_tops_two_sources(self):
+        rng = np.random.default_rng(0)
+        azimuths = np.radians([40.0, 150.0])
+
+        # narrowband model of the STFT, sources and noise have shape
+        # (channels, frequencies, frames)
+        freq = np.arange(nfft // 2 + 1) / nfft * fs
+        tau = np.array([np.cos(azimuths), np.sin(azimuths)]).T @ R / c
+        steering = np.exp(2j * np.pi * freq[None, None, :] * tau[:, :, None])
+        S = rng.normal(size=(2, len(freq), 200, 2)) @ [1, 1j]
+        noise = rng.normal(size=(R.shape[1], len(freq), 200, 2)) @ [1, 1j]
+        X_two = np.einsum("smf,sft->mft", steering, S) + 0.1 * noise
+
+        doa = pra.doa.algorithms["TOPS"](R, fs, nfft, c=c, num_src=2)
+        doa.locate_sources(X_two, num_src=2)
+        error, _ = pra.doa.polar_distance(azimuths, doa.azimuth_recon)
+        self.assertTrue(error < np.radians(1.5))
+
     def test_waves(self):
         doa = pra.doa.algorithms["WAVES"](R, fs, nfft, c=c)
         doa.locate_sources(X, freq_bins=freq_bins)
