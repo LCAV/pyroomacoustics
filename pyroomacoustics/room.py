@@ -2313,7 +2313,14 @@ class Room(object):
                 source_directions = default_source_directions
                 source_energies = default_source_energies
             else:
-                source_directions, source_energies = src.directivity.sample_rays(n_rays)
+                try:
+                    source_directions, source_energies = src.directivity.sample_rays(
+                        n_rays, octave_bands=self.octave_bands
+                    )
+                except TypeError:
+                    source_directions, source_energies = src.directivity.sample_rays(
+                        n_rays
+                    )
                 source_energies = np.broadcast_to(source_energies, (n_rays, n_bands))
 
             num_threads = constants.get("num_threads")

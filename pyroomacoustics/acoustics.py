@@ -620,6 +620,7 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         self.n_fft = n_fft
         self.overlap_ratio = band_overlap_ratio
         self.slope = slope
+        self.third = bool(third)
 
         # Compute the number of octaves.
         n_octaves = math.floor(np.log2(fs / base_frequency))
@@ -744,7 +745,10 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
         else:
             raise ValueError(f"band should be an int or list of int (got {band}).")
 
-        n_fft = 2 ** math.ceil(math.log2(oversampling * x.shape[-1]))
+        n_fft = max(
+            int(self.n_fft),
+            2 ** math.ceil(math.log2(max(2, oversampling * x.shape[-1]))),
+        )
         X = np.fft.rfft(x, axis=-1, n=n_fft) / np.sqrt(n_fft)
 
         G, n_freq, k1, km, k2 = self._make_window_function(n_fft)
@@ -900,7 +904,10 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             workers = 1
 
         n_samples = x.shape[-1]
-        n_fft = 2 ** math.ceil(math.log2(max(2, oversampling * n_samples)))
+        n_fft = max(
+            int(self.n_fft),
+            2 ** math.ceil(math.log2(max(2, oversampling * n_samples))),
+        )
         fft_dtype = np.float32 if x.dtype == np.float32 else np.float64
         X = sp_fft.rfft(x, axis=-1, n=n_fft, workers=workers)
         G_sq = self._get_window_sq(n_fft, dtype=fft_dtype)
@@ -942,7 +949,10 @@ class AntoniOctaveFilterBank(BaseOctaveFilterBank):
             workers = 1
 
         n_samples = x_bands.shape[-1]
-        n_fft = 2 ** math.ceil(math.log2(max(2, oversampling * n_samples)))
+        n_fft = max(
+            int(self.n_fft),
+            2 ** math.ceil(math.log2(max(2, oversampling * n_samples))),
+        )
         fft_dtype = np.float32 if x_bands.dtype == np.float32 else np.float64
         X = sp_fft.rfft(x_bands, axis=-1, n=n_fft, workers=workers)
         G_sq = self._get_window_sq(n_fft, dtype=fft_dtype)

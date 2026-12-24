@@ -141,11 +141,22 @@ class _RotatedDirectivity(Directivity):
         cart = spher2cart(az, col)
         return self.get_response_cartesian(np.atleast_2d(cart.T), magnitude=magnitude)
 
-    def sample_rays(self, n_rays, rng=None):
-        try:
-            dirs, energies = self._base.sample_rays(n_rays, rng=rng)
-        except TypeError:
-            dirs, energies = self._base.sample_rays(n_rays)
+    def sample_rays(self, n_rays, rng=None, octave_bands=None):
+        if octave_bands is not None:
+            try:
+                dirs, energies = self._base.sample_rays(
+                    n_rays, rng=rng, octave_bands=octave_bands
+                )
+            except TypeError:
+                try:
+                    dirs, energies = self._base.sample_rays(n_rays, rng=rng)
+                except TypeError:
+                    dirs, energies = self._base.sample_rays(n_rays)
+        else:
+            try:
+                dirs, energies = self._base.sample_rays(n_rays, rng=rng)
+            except TypeError:
+                dirs, energies = self._base.sample_rays(n_rays)
         world_dirs = np.asarray(dirs, dtype=np.float64) @ self._rot_matrix.T
         return world_dirs, energies
 

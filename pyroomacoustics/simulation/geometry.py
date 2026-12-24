@@ -32,7 +32,7 @@ import scipy.spatial as spatial
 from scipy.optimize import brentq
 
 from .. import libroom
-from ..acoustics import AntoniOctaveFilterBank, rt60_eyring, rt60_sabine
+from ..acoustics import rt60_eyring, rt60_sabine
 from ..parameters import Material, eps
 from .config import RIRConfig
 from .medium import Medium
@@ -765,12 +765,7 @@ class RoomGeometry:
 
         use_multi_band = self.is_multi_band or med.has_air_absorption
         if use_multi_band:
-            octave_bands = AntoniOctaveFilterBank(
-                fs=fs,
-                n_fft=cfg.octave_bands_n_fft,
-                base_frequency=cfg.octave_bands_base_freq,
-                slope=0,
-            )
+            octave_bands = cfg.build_octave_bands(fs)
             bandwidths = np.asarray(octave_bands.get_bw(), dtype=np.float64)
             air_abs = med.get_air_absorption_coeffs(octave_bands)
             cache = {}
@@ -1173,12 +1168,7 @@ class AnechoicGeometry(RoomGeometry):
             med = Medium() if medium is None else medium
             if med.has_air_absorption:
                 cfg = RIRConfig() if rir_config is None else rir_config
-                octave_bands = AntoniOctaveFilterBank(
-                    fs=fs,
-                    n_fft=cfg.octave_bands_n_fft,
-                    base_frequency=cfg.octave_bands_base_freq,
-                    slope=0,
-                )
+                octave_bands = cfg.build_octave_bands(fs)
                 return np.zeros(octave_bands.n_bands, dtype=np.float64)
             return np.zeros(1, dtype=np.float64)
         return 0.0
