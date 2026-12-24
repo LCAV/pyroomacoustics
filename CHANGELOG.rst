@@ -20,6 +20,8 @@ Changed
 Fixed
 ~~~~~
 
+- ``doa.circ_dist`` now scales the distance by the radius ``r``. It previously
+  ignored ``r``.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
 - ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
   ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
