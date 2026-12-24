@@ -37,6 +37,9 @@ Fixed
   Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
   Callers that passed the conjugate of the first column as a workaround need to
   remove it. Results for real ``r`` are unchanged.
+- ``metrics.mse`` and ``metrics.snr`` no longer overflow for integer samples,
+  such as 16-bit arrays read from WAV files. They returned wrong and sometimes
+  negative values.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
