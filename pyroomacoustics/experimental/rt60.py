@@ -113,6 +113,9 @@ def measure_rt60(
     """
 
     h = np.array(h)
+    if np.issubdtype(h.dtype, np.integer):
+        # the power of integer samples, e.g. from a WAV file, would overflow
+        h = h.astype(np.float64)
     fs = float(fs)
 
     # The power of the impulse response in dB

@@ -20,6 +20,8 @@ Changed
 Fixed
 ~~~~~
 
+- ``experimental.measure_rt60`` no longer overflows for integer impulse
+  responses, such as arrays read from WAV files.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
 - ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
   ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
