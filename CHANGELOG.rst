@@ -20,6 +20,7 @@ Changed
 Fixed
 ~~~~~
 
+- Fix a shape error in single-tap ``BlockLMS`` updates.
 - ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
   ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
   longer raise ``NameError``. ``align`` now keeps the distances between the
