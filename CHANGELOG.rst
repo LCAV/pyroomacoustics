@@ -37,6 +37,9 @@ Fixed
   Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
   Callers that passed the conjugate of the first column as a workaround need to
   remove it. Results for real ``r`` are unchanged.
+- ``acoustics.magnitude_response_to_minimum_phase`` counted the Nyquist frequency
+  twice when ``n_fft`` is even, so the filters were not exactly minimum phase.
+  This function creates the filters requested with ``min_phase=True``.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by

@@ -154,10 +154,7 @@ def magnitude_response_to_minimum_phase(magnitude_response, n_fft, axis=-1, eps=
     magnitude_response = np.moveaxis(magnitude_response, axis, -1)
 
     n_freq = n_fft // 2 + 1
-    if n_fft % 2 == 0:
-        padding = n_fft - 2 * (magnitude_response.shape[-1] - 1)
-    else:
-        padding = n_fft - 2 * (magnitude_response.shape[-1] - 1) - 1
+    padding = n_freq - magnitude_response.shape[-1]
 
     if padding < 0:
         raise ValueError(
@@ -167,9 +164,12 @@ def magnitude_response_to_minimum_phase(magnitude_response, n_fft, axis=-1, eps=
     zero_pad = np.zeros(
         magnitude_response.shape[:-1] + (padding,), dtype=magnitude_response.dtype
     )
-    freq_resp = np.concatenate(
-        (magnitude_response, zero_pad, magnitude_response[..., :0:-1]), axis=-1
-    )
+    freq_resp = np.concatenate((magnitude_response, zero_pad), axis=-1)
+
+    # Add the negative frequencies. The DC, and the Nyquist frequency when n_fft
+    # is even, appear only once in the full spectrum.
+    negative_freq = freq_resp[..., n_fft - n_freq : 0 : -1]
+    freq_resp = np.concatenate((freq_resp, negative_freq), axis=-1)
 
     freq_resp = np.maximum(freq_resp, eps)
     m_p = np.imag(-hilbert(np.log(freq_resp), axis=-1))
