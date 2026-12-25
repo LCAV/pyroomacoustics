@@ -167,9 +167,6 @@ class CardioidFamily(Directivity):
 
     def _get_response_from_cartesian_vector(self, vectors, magnitude):
         """vectors.shape == (3, n_points)."""
-        return self._gain * (
-            self._p + (1 - self._p) * np.matmul(self._orientation.unit_vector, vectors)
-        )
         cos_angle = np.matmul(self._orientation.unit_vector, vectors)
         resp = self._gain * (self._p + (1 - self._p) * cos_angle)
         if magnitude:
@@ -184,8 +181,8 @@ class CardioidFamily(Directivity):
         ----------
         cartesian: np.ndarray, (n_points, 3)
             The direction of the desired responses
-        magnitude: bool
-            Ignored
+        magnitude : bool, optional
+            Whether to return magnitude of response.
 
         Returns
         -------
