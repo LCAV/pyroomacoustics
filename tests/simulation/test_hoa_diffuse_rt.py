@@ -160,6 +160,12 @@ def test_compute_magls_decoder_analytical_exactness():
         RealSphericalHarmonicsDirectivity(
             2, 3, orientation=Rotation3D.from_matrix(r_dir), condon_shortley_phase=True
         ),
+        RealSphericalHarmonicsDirectivity(
+            -2, 3, orientation=Rotation3D.from_matrix(r_dir), condon_shortley_phase=True
+        ),
+        RealSphericalHarmonicsDirectivity(
+            -1, 2, orientation=Rotation3D.from_matrix(r_dir), condon_shortley_phase=True
+        ),
     ]
     for d in cases:
         dec = compute_magls_decoder(d, order=3)
