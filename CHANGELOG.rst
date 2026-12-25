@@ -20,6 +20,12 @@ Changed
 Fixed
 ~~~~~
 
+- Fix ``windows.blackman``, ``blackman_harris``, ``flattop``, ``bart`` and
+  ``bart_hann`` returning values that differ from their documented formulas
+  (and from ``scipy.signal.windows``): ``blackman`` and ``bart_hann`` normalized
+  the sample index twice, ``bart`` used the normalized index as a sample index,
+  and ``blackman_harris`` and ``flattop`` added the :math:`a_3` term instead of
+  subtracting it.
 - ``autocorr`` and ``lpc`` no longer overflow for integer signals, such as arrays
   read from WAV files.
 - ``experimental.measure_rt60`` no longer overflows for integer impulse
