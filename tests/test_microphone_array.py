@@ -107,3 +107,24 @@ def test_microphone_array_append_with_existing_signals():
     new_mic_array = pra.MicrophoneArray(np.ones((3, 1)), fs=_FS)
     mic_array.append(new_mic_array)
     assert mic_array.nmic == 3
+
+
+@pytest.mark.parametrize("phi0", (0, 30, 90.0, -45, 390))
+@pytest.mark.parametrize("center", ([3.0, 2.0], [3.0, 2.0, 1.5]))
+def test_circular_microphone_array_xyplane_phi0_degrees(phi0, center):
+    n_mics, radius = 6, 0.1
+    directivity = pra.Cardioid(orientation=pra.DirectionVector(azimuth=0))
+    mic_array = pra.circular_microphone_array_xyplane(
+        center, n_mics, phi0, radius, _FS, directivity=directivity
+    )
+
+    azimuth = np.radians(phi0 + 360 * np.arange(n_mics) / n_mics)
+    outward = np.array([np.cos(azimuth), np.sin(azimuth), np.zeros(n_mics)])
+
+    offsets = mic_array.R - np.array(center)[:, None]
+    np.testing.assert_allclose(offsets, radius * outward[: len(center)], atol=1e-12)
+
+    # the main lobe of every microphone faces away from the center
+    for mic_dir, direction in zip(mic_array.directivity, outward.T):
+        resp = mic_dir.get_response_cartesian(direction[None])
+        np.testing.assert_allclose(resp, 1.0, atol=1e-6)

@@ -126,8 +126,8 @@ def circular_2D_array(center, M, phi0, radius):
     M: int
         The number of points
     phi0: float
-        The counterclockwise rotation of the first element in the array (from
-        the x-axis)
+        The counterclockwise rotation (in radians) of the first element in the array
+        (from the x-axis)
     radius: float
         The radius of the array
 
@@ -293,7 +293,8 @@ def circular_microphone_array_xyplane(
     MicrophoneArray object
     """
 
-    R = circular_2D_array(center=center[:2], M=M, phi0=phi0, radius=radius)
+    # circular_2D_array expects radians
+    R = circular_2D_array(center=center[:2], M=M, phi0=np.radians(phi0), radius=radius)
     if len(center) == 3:
         colatitude = 90
         R = np.concatenate((R, np.ones((1, M)) * center[2]))
