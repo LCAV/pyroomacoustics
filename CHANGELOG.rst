@@ -35,6 +35,9 @@ Fixed
 - Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
   directivities, so that ``plot_response`` drew negative lobes on the wrong side.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``bss.auxiva(init_eig=True)`` now initializes the demixing matrix with the
+  principal eigenvectors as rows. It previously assigned them as columns, which
+  raised ``ValueError`` when ``n_src`` was smaller than the number of channels.
 - ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
   ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
   longer raise ``NameError``. ``align`` now keeps the distances between the
