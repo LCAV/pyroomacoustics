@@ -54,6 +54,8 @@ Fixed
   Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
   Callers that passed the conjugate of the first column as a workaround need to
   remove it. Results for real ``r`` are unchanged.
+- ``doa.detect_peaks`` no longer raises ``AttributeError`` for data with NaN
+  values with NumPy 2.4 or newer, where ``numpy.in1d`` was removed.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by

@@ -126,7 +126,7 @@ def detect_peaks(
     if ind.size and indnan.size:
         # NaN's and values close to NaN's cannot be peaks
         ind = ind[
-            np.in1d(
+            np.isin(
                 ind, np.unique(np.hstack((indnan, indnan - 1, indnan + 1))), invert=True
             )
         ]
