@@ -120,14 +120,12 @@ def test_sweeping_echo_measure_matches_dense_frequency_mask(t_min, t_max, bandwi
     spectrum = pra.transform.stft.analysis(
         rir, 512, 256, win=hann(512), zp_back=4096 - 512
     )
-    n_frames, n_bins = spectrum.shape
-    n_bins //= 2
-    spectrum = spectrum[:, :n_bins]
+    n_frames = spectrum.shape[0]
     t = np.arange(n_frames) * 256 / fs
-    f = np.linspace(0, fs / 2, n_bins)
+    f = np.fft.rfftfreq(4096, d=1 / fs)
     t_mesh, f_mesh = np.meshgrid(t, f)
-    low = int(np.floor(n_bins / fs * 50))
-    high = int(np.ceil(n_bins / fs * (0.9 * fs / 2)))
+    low = int(np.floor(4096 / fs * 50))
+    high = int(np.ceil(4096 / fs * (0.9 * fs / 2)))
     phi = np.empty(spectrum.shape)
     for k in range(n_frames):
         norm_factor = np.sum(np.power(np.abs(spectrum[k, low:high]), 2))
@@ -147,6 +145,23 @@ def test_sweeping_echo_measure_matches_dense_frequency_mask(t_min, t_max, bandwi
     expected = np.exp(np.mean(np.log(magnitudes))) / np.mean(magnitudes)
     actual = pra.metrics.sweeping_echo_measure(rir, fs, t_min, t_max, bandwidth)
     np.testing.assert_equal(actual, expected)
+
+
+def test_sweeping_echo_measure_uses_all_frequencies():
+    """A sweep is detected in the upper half of the spectrum too."""
+    fs = 16000
+    slope = 80000  # Hz / s
+    t = np.arange(fs // 2) / fs
+    rng = np.random.default_rng(0)
+    noise = 0.1 * rng.standard_normal(t.shape[0])
+    sweep = np.sin(np.pi * slope * t**2)
+    freq = slope * t  # instantaneous frequency of the sweep
+    sweep[(freq < fs / 4) | (freq > fs / 2)] = 0.0
+
+    ssf_noise = pra.metrics.sweeping_echo_measure(noise, fs)
+    ssf_sweep = pra.metrics.sweeping_echo_measure(noise + sweep, fs)
+    assert ssf_noise > 0.99
+    assert ssf_sweep < 0.95
 
 
 def test_sweeping_echo_measure_empty_time_window_has_same_nan_behavior():
