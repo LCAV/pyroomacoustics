@@ -50,7 +50,12 @@ from .analytic import (
 )
 from .base import Directivity
 from .direction import DirectionVector, Rotation3D
-from .harmonics import RealSphericalHarmonicsDirectivity
+from .harmonics import (
+    AmbisonicsDecoder,
+    RealSphericalHarmonicsDirectivity,
+    compute_magls_decoder,
+    real_sh_rotation_matrix,
+)
 from .histogram import SphericalHistogram
 from .integration import robust_spherical_voronoi_areas, spherical_integral
 from .measured import (
@@ -60,6 +65,7 @@ from .measured import (
 )
 
 __all__ = [
+    "AmbisonicsDecoder",
     "Cardioid",
     "CardioidEnergyDistribution",
     "CardioidFamily",
@@ -77,6 +83,8 @@ __all__ = [
     "SubCardioid",
     "cardioid_energy",
     "cardioid_func",
+    "compute_magls_decoder",
+    "real_sh_rotation_matrix",
     "robust_spherical_voronoi_areas",
     "spherical_integral",
 ]

@@ -51,9 +51,11 @@ from ._dynamic_ism import (
     _validate_moving_sources,
 )
 from ._dynamic_rt import (
+    _DynamicHOARTData,
     _DynamicRTData,
     _eval_pos_clamped,
     _eval_rot_clamped,
+    _render_hoa_rt_for_mic_tx,
     _render_rt_anchors,
     select_rt_anchor_times,
 )
@@ -294,6 +296,7 @@ class DynamicResult:
         has_moving_mics: bool,
         num_threads: int,
         rt_data: Optional[_DynamicRTData] = None,
+        hoa_rt_data: Optional[_DynamicHOARTData] = None,
     ):
         self._fs: Union[int, float] = fs
         self._duration: float = float(duration)
@@ -327,6 +330,7 @@ class DynamicResult:
         self._has_moving_mics: bool = bool(has_moving_mics)
         self._num_threads: int = max(1, int(num_threads))
         self._rt_data: Optional[_DynamicRTData] = rt_data
+        self._hoa_rt_data: Optional[_DynamicHOARTData] = hoa_rt_data
 
     @property
     def fs(self) -> Union[int, float]:
@@ -386,6 +390,8 @@ class DynamicResult:
     @property
     def rt_anchor_times(self) -> Optional[np.ndarray]:
         """Read-only 1D array of coarse RT anchor timestamps in seconds, or ``None`` if RT is disabled."""
+        if self._hoa_rt_data is not None:
+            return self._hoa_rt_data.anchor_times
         return None if self._rt_data is None else self._rt_data.anchor_times
 
     def mic_channel_slice(self, mic_idx: int) -> slice:
@@ -429,6 +435,24 @@ class DynamicResult:
             max_rt_len = max(r.shape[2] for r in self._rt_data.anchor_rirs)
             if max_rt_len > 0:
                 n_rt = int(max_active_samples + max_rt_len - 1)
+        elif self._hoa_rt_data is not None and self._hoa_rt_data.anchor_hoa_rirs:
+            max_rt_len = max(
+                (
+                    r.shape[2]
+                    for mic_anchors in self._hoa_rt_data.anchor_hoa_rirs
+                    for r in mic_anchors
+                ),
+                default=0,
+            )
+            max_dec_tail = max(
+                (
+                    max(0, d.filter_length - 1 - d.modeling_delay)
+                    for d in self._hoa_rt_data.decoders
+                ),
+                default=0,
+            )
+            if max_rt_len > 0:
+                n_rt = int(max_active_samples + max_rt_len - 1 + max_dec_tail)
         return max(n_ism, n_rt)
 
     def convolve(
@@ -553,9 +577,10 @@ class DynamicResult:
             if self._rt_data is not None:
                 _render_rt_anchors(sig, rx, tx, self._rt_data, float(self._fs), out_buf)
 
-            filtered = _apply_zero_phase_hpf(out_buf, self._hpf_sos)
-            if filtered is not out_buf:
-                premix[tx, rx] = filtered
+            if self._hoa_rt_data is None:
+                filtered = _apply_zero_phase_hpf(out_buf, self._hpf_sos)
+                if filtered is not out_buf:
+                    premix[tx, rx] = filtered
 
         if pair_workers > 1:
             with concurrent.futures.ThreadPoolExecutor(
@@ -565,6 +590,53 @@ class DynamicResult:
         else:
             for p_idx in range(n_pairs):
                 _render_pair(p_idx)
+
+        if self._hoa_rt_data is not None:
+            hoa_data = self._hoa_rt_data
+            n_mic_objs = len(hoa_data.mic_rx_slices)
+            hoa_jobs = [
+                (m_idx, tx)
+                for m_idx in range(n_mic_objs)
+                for tx in range(n_tx)
+                if padded_sigs[tx] is not None and padded_sigs[tx].size > 0
+            ]
+
+            def _run_hoa_job(job: Tuple[int, int]):
+                m_idx, tx = job
+                sig = padded_sigs[tx]
+                assert sig is not None
+                _render_hoa_rt_for_mic_tx(
+                    sig,
+                    m_idx,
+                    tx,
+                    hoa_data,
+                    float(self._fs),
+                    self._hop_samples,
+                    premix[tx],
+                )
+
+            hoa_workers = (
+                min(n_threads, len(hoa_jobs))
+                if (n_threads > 1 and len(hoa_jobs) > 1)
+                else 1
+            )
+            if hoa_workers > 1:
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=hoa_workers
+                ) as pool:
+                    list(pool.map(_run_hoa_job, hoa_jobs))
+            else:
+                for job in hoa_jobs:
+                    _run_hoa_job(job)
+
+            if self._hpf_sos is not None:
+                for rx, tx in pairs:
+                    sig = padded_sigs[tx]
+                    if sig is None or sig.size == 0:
+                        continue
+                    filtered = _apply_zero_phase_hpf(premix[tx, rx], self._hpf_sos)
+                    if filtered is not premix[tx, rx]:
+                        premix[tx, rx] = filtered
 
         return premix
 
@@ -674,6 +746,7 @@ def build_dynamic_ism_scene(
     dynamic_config: DynamicConfig,
     num_threads: int,
     rt_anchor_synth_fn=None,
+    hoa_rt_synth_fn=None,
 ) -> DynamicResult:
     """
     Precompute dynamic ISM path tracks (including spherical min-phase + ITD
@@ -866,7 +939,21 @@ def build_dynamic_ism_scene(
         ]
 
     rt_data: Optional[_DynamicRTData] = None
-    if rt_anchor_synth_fn is not None:
+    hoa_rt_data: Optional[_DynamicHOARTData] = None
+    if dynamic_config.rt_hoa_order is not None and hoa_rt_synth_fn is not None:
+        anchor_times = select_rt_anchor_times(
+            sources,
+            mics,
+            grid.t_check,
+            duration,
+            dynamic_config.rt_max_dist,
+            dynamic_config.rt_max_angle,
+            ignore_mic_rotation=True,
+        )
+        hoa_rt_data = hoa_rt_synth_fn(
+            anchor_times, mic_rot_by_obj, dynamic_config.rt_hoa_order
+        )
+    elif rt_anchor_synth_fn is not None:
         anchor_times = select_rt_anchor_times(
             sources,
             mics,
@@ -909,11 +996,13 @@ def build_dynamic_ism_scene(
         has_moving_mics=has_moving_mics,
         num_threads=num_threads,
         rt_data=rt_data,
+        hoa_rt_data=hoa_rt_data,
     )
 
 
 __all__ = [
     "DynamicResult",
+    "_DynamicHOARTData",
     "_DynamicIRTrack",
     "_DynamicISMPair",
     "_DynamicRTData",

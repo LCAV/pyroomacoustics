@@ -35,13 +35,21 @@ import numpy as np
 
 from .. import libroom
 from ..acoustics import AntoniOctaveFilterBank
-from ..directivities import MeasuredDirectivity
+from ..directivities import (
+    AmbisonicsDecoder,
+    MeasuredDirectivity,
+    RealSphericalHarmonicsDirectivity,
+    compute_magls_decoder,
+    real_sh_rotation_matrix,
+)
+from ..directivities.harmonics import get_mn_in_acn_order
 from ..doa import fibonacci_spherical_sampling
 from ..parameters import get_num_threads
 from ..utilities import design_highpass_filter_sos
 from .config import DynamicConfig, ISMConfig, RayTracingConfig, RIRConfig, SeedLike
 from .dynamic import (
     DynamicResult,
+    _DynamicHOARTData,
     _eval_pos_clamped,
     _eval_rot_clamped,
     build_dynamic_ism_scene,
@@ -561,6 +569,8 @@ class Simulator:
         umic_locs_f32: np.ndarray,
         rx_dirs: List[Optional[object]],
         rx_to_umic: List[int],
+        *,
+        min_n_dirs: Optional[int] = None,
     ) -> Tuple[List[libroom.MicSpec3D], List[_RTMicGroup]]:
         """
         Group co-located receiver channels into C++ ``MicSpec3D`` specs sharing
@@ -576,6 +586,17 @@ class Simulator:
         rt_groups: List[_RTMicGroup] = []
         local_dir_grids: Dict[Tuple, libroom.DirectionGrid] = {}
         max_rt_dirs = self._rt.receiver_n_directions
+
+        default_dv = self._rt_default_mic_dirs
+        default_grid = self._rt_default_dir_grid
+        if min_n_dirs is not None and default_dv.shape[0] < int(min_n_dirs):
+            default_dv = np.ascontiguousarray(
+                fibonacci_spherical_sampling(n_points=int(min_n_dirs)).T,
+                dtype=np.float64,
+            )
+            default_grid = libroom.DirectionGrid(
+                np.ascontiguousarray(default_dv, dtype=np.float32)
+            )
 
         for u_m in range(n_umics):
             pos_f32 = umic_locs_f32[u_m]
@@ -605,8 +626,8 @@ class Simulator:
                     )
                     dv = None  # native measured group maps 1:1 to d._irs
                 else:
-                    dv = self._rt_default_mic_dirs
-                    c_grid = self._rt_default_dir_grid
+                    dv = default_dv
+                    c_grid = default_grid
                     inv_rot = None
                     g_key = ("default",)
 
@@ -674,6 +695,54 @@ class Simulator:
         order = sorted(range(len(rt_groups)), key=lambda i: rt_groups[i].rx_indices[0])
         return [mic_specs[i] for i in order], [rt_groups[i] for i in order]
 
+    def _trace_single_rt_source(
+        self,
+        src_pos: np.ndarray,
+        s_dir: Optional[object],
+        mic_specs: List[libroom.MicSpec3D],
+        cpp_seed: int,
+        tx_label: int,
+    ):
+        """Execute one C++ ``ray_tracing`` pass for a single source across ``mic_specs``."""
+        src_pos_f32 = src_pos.astype(np.float32)
+        if s_dir is None:
+            return self._cpp_geometry.ray_tracing(
+                src_pos_f32,
+                mic_specs,
+                self._rt_n_rays,
+                self._rt_params,
+                self._num_threads,
+                cpp_seed,
+            )
+        src_dirs, src_energies = _sample_source_rays(
+            s_dir, self._rt_n_rays, self._octave_bands
+        )
+        src_dirs_f32 = np.ascontiguousarray(src_dirs, dtype=np.float32)
+        src_energies_arr = np.asarray(src_energies, dtype=np.float32)
+        if src_energies_arr.ndim == 1:
+            src_energies_arr = src_energies_arr[:, None]
+        if src_energies_arr.shape[1] not in (1, self._n_bands):
+            raise ValueError(
+                f"Source channel {tx_label} directivity returned "
+                f"{src_energies_arr.shape[1]} frequency bands, "
+                f"which is incompatible with the room's "
+                f"{self._n_bands} band(s). Use multi-band wall "
+                "materials or matching octave-band settings."
+            )
+        src_energies_f32 = np.ascontiguousarray(
+            np.broadcast_to(src_energies_arr, (self._rt_n_rays, self._n_bands)),
+            dtype=np.float32,
+        )
+        return self._cpp_geometry.ray_tracing(
+            src_pos_f32,
+            mic_specs,
+            src_dirs_f32,
+            src_energies_f32,
+            self._rt_params,
+            self._num_threads,
+            cpp_seed,
+        )
+
     def _trace_rt_sources(
         self,
         tx_positions: List[np.ndarray],
@@ -713,47 +782,9 @@ class Simulator:
                 cpp_seed = int(
                     rng.integers(0, np.iinfo(np.uint64).max, dtype=np.uint64)
                 )
-                src_pos_f32 = tx_positions[tx].astype(np.float32)
-                if s_dir is None:
-                    rt_res = self._cpp_geometry.ray_tracing(
-                        src_pos_f32,
-                        mic_specs,
-                        self._rt_n_rays,
-                        self._rt_params,
-                        self._num_threads,
-                        cpp_seed,
-                    )
-                else:
-                    src_dirs, src_energies = _sample_source_rays(
-                        s_dir, self._rt_n_rays, self._octave_bands
-                    )
-                    src_dirs_f32 = np.ascontiguousarray(src_dirs, dtype=np.float32)
-                    src_energies_arr = np.asarray(src_energies, dtype=np.float32)
-                    if src_energies_arr.ndim == 1:
-                        src_energies_arr = src_energies_arr[:, None]
-                    if src_energies_arr.shape[1] not in (1, self._n_bands):
-                        raise ValueError(
-                            f"Source channel {tx} directivity returned "
-                            f"{src_energies_arr.shape[1]} frequency bands, "
-                            f"which is incompatible with the room's "
-                            f"{self._n_bands} band(s). Use multi-band wall "
-                            "materials or matching octave-band settings."
-                        )
-                    src_energies_f32 = np.ascontiguousarray(
-                        np.broadcast_to(
-                            src_energies_arr, (self._rt_n_rays, self._n_bands)
-                        ),
-                        dtype=np.float32,
-                    )
-                    rt_res = self._cpp_geometry.ray_tracing(
-                        src_pos_f32,
-                        mic_specs,
-                        src_dirs_f32,
-                        src_energies_f32,
-                        self._rt_params,
-                        self._num_threads,
-                        cpp_seed,
-                    )
+                rt_res = self._trace_single_rt_source(
+                    tx_positions[tx], s_dir, mic_specs, cpp_seed, tx
+                )
 
                 rt_src_idx = len(cached_src_rt)
                 cached_src_rt.append((u_s, s_dir))
@@ -914,6 +945,145 @@ class Simulator:
             stage3_pool=stage3_pool,
         )
 
+    def _run_rt_anchors_batched(
+        self,
+        anchor_specs: List[
+            Tuple[_FlattenedChannels, _FlattenedChannels, np.ndarray, np.ndarray]
+        ],
+        anchor_seeds: np.ndarray,
+        rng: np.random.Generator,
+        *,
+        fdl: int = 0,
+        min_n_dirs: Optional[int] = None,
+    ) -> List[List[List[np.ndarray]]]:
+        """
+        Execute RT ray tracing and synthesis across multiple unique anchor
+        snapshots, deduplicating static ``(source_pos, source_dir)`` pairs into
+        a single C++ ``ray_tracing`` pass across all receiver anchor probes.
+        """
+        n_unique = len(anchor_specs)
+        if n_unique == 0:
+            return []
+
+        per_anchor_mic_specs: List[List[libroom.MicSpec3D]] = []
+        per_anchor_rt_groups: List[List[_RTMicGroup]] = []
+        for _, rx_flat, umic_locs_f32, _ in anchor_specs:
+            ms, rgs = self._build_rt_mic_groups(
+                umic_locs_f32,
+                rx_flat.dirs,
+                rx_flat.ch_to_unique,
+                min_n_dirs=min_n_dirs,
+            )
+            per_anchor_mic_specs.append(ms)
+            per_anchor_rt_groups.append(rgs)
+
+        # Deduplicate unique (src_pos, src_dir) across ALL anchors so static
+        # sources are ray-traced ONCE across all receiver anchor probes.
+        global_sources: List[Tuple[bytes, np.ndarray, Optional[object], int]] = []
+        gs_to_anchors: List[List[Tuple[int, int]]] = []
+        anchor_tx_to_rs: List[List[int]] = []
+        anchor_rs_positions: List[List[np.ndarray]] = []
+        anchor_histograms: List[List[List[MarginalRTHistogram]]] = []
+
+        for u_idx, (tx_flat, _, _, _) in enumerate(anchor_specs):
+            local_gs_to_rs: Dict[int, int] = {}
+            tx_to_rs_u: List[int] = []
+            rs_pos_u: List[np.ndarray] = []
+
+            for tx, (src_pos, s_dir) in enumerate(zip(tx_flat.positions, tx_flat.dirs)):
+                p_bytes = (np.asarray(src_pos, dtype=np.float64) + 0.0).tobytes()
+                gs_idx = None
+                for g_i, (prev_pb, _, prev_dir, _) in enumerate(global_sources):
+                    if prev_pb != p_bytes:
+                        continue
+                    same_dir = prev_dir is s_dir
+                    if not same_dir and prev_dir is not None and s_dir is not None:
+                        try:
+                            same_dir = bool(prev_dir == s_dir)
+                        except Exception:
+                            same_dir = False
+                    if same_dir:
+                        gs_idx = g_i
+                        break
+
+                if gs_idx is None:
+                    gs_idx = len(global_sources)
+                    global_sources.append((p_bytes, src_pos, s_dir, tx))
+                    gs_to_anchors.append([])
+
+                local_rs = local_gs_to_rs.get(gs_idx)
+                if local_rs is None:
+                    local_rs = len(rs_pos_u)
+                    local_gs_to_rs[gs_idx] = local_rs
+                    rs_pos_u.append(src_pos)
+                    gs_to_anchors[gs_idx].append((u_idx, local_rs))
+
+                tx_to_rs_u.append(local_rs)
+
+            anchor_tx_to_rs.append(tx_to_rs_u)
+            anchor_rs_positions.append(rs_pos_u)
+            anchor_histograms.append([[] for _ in range(len(rs_pos_u))])
+
+        # Trace each unique global source once across all receiver anchor probes.
+        for gs_idx, (_, src_pos, s_dir, tx_label) in enumerate(global_sources):
+            cpp_seed = int(rng.integers(0, np.iinfo(np.uint64).max, dtype=np.uint64))
+            batched_specs: List[libroom.MicSpec3D] = []
+            slices: List[Tuple[int, int, int, int]] = []
+            for u_idx, local_rs in gs_to_anchors[gs_idx]:
+                off = len(batched_specs)
+                ms_u = per_anchor_mic_specs[u_idx]
+                batched_specs.extend(ms_u)
+                slices.append((u_idx, local_rs, off, len(ms_u)))
+
+            rt_res = self._trace_single_rt_source(
+                src_pos, s_dir, batched_specs, cpp_seed, tx_label
+            )
+
+            for u_idx, local_rs, off, count in slices:
+                umics_inside_u = anchor_specs[u_idx][3]
+                rt_groups_u = per_anchor_rt_groups[u_idx]
+                ms_u = per_anchor_mic_specs[u_idx]
+                anchor_histograms[u_idx][local_rs] = [
+                    (
+                        MarginalRTHistogram(
+                            band_hist=rt_res.band_histograms[off + g_idx],
+                            dir_hist=rt_res.dir_histograms[off + g_idx],
+                        )
+                        if umics_inside_u[grp.u_m]
+                        else MarginalRTHistogram(
+                            band_hist=np.zeros((self._n_bands, 0), dtype=np.float32),
+                            dir_hist=np.zeros(
+                                (ms_u[g_idx].n_dirs, 0), dtype=np.float32
+                            ),
+                        )
+                    )
+                    for g_idx, grp in enumerate(rt_groups_u)
+                ]
+
+        # Synthesize per-anchor RT RIRs sharing a single worker pool.
+        results: List[List[List[np.ndarray]]] = []
+        pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        try:
+            for u_idx, (_, rx_flat, _, _) in enumerate(anchor_specs):
+                synth_rng = np.random.default_rng(int(anchor_seeds[u_idx]))
+                rt_by_rx_tx, pool = self._synthesize_rt_groups(
+                    rt_groups=per_anchor_rt_groups[u_idx],
+                    rt_group_histograms=anchor_histograms[u_idx],
+                    rt_src_positions=anchor_rs_positions[u_idx],
+                    tx_to_rt_src=anchor_tx_to_rs[u_idx],
+                    unique_mic_positions=rx_flat.unique_positions,
+                    n_rx=len(rx_flat.dirs),
+                    rng=synth_rng,
+                    fdl=fdl,
+                    stage3_pool=pool,
+                )
+                results.append(rt_by_rx_tx)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
+
+        return results
+
     def _compute_rt_anchor_rirs(
         self,
         src_tuple: Tuple[Source, ...],
@@ -925,71 +1095,227 @@ class Simulator:
         """
         Synthesize zero-latency (``fdl=0``) RT RIR tensors ``(n_rx, n_tx, L_a)``
         at each coarse anchor timestamp ``t_a`` for dynamic equal-power crossfading.
+        Static sources are ray-traced in a single C++ pass across all anchors.
         """
         rng = _resolve_rng(seed)
         n_anchors = int(anchor_times.shape[0])
-        anchor_seeds = rng.integers(
-            0, np.iinfo(np.uint64).max, size=n_anchors, dtype=np.uint64
-        )
-        anchor_rirs: List[np.ndarray] = []
+        anchor_specs: List[
+            Tuple[_FlattenedChannels, _FlattenedChannels, np.ndarray, np.ndarray]
+        ] = []
+        anchor_to_unique: List[int] = []
         prev_pose_key: Optional[Tuple[bytes, ...]] = None
-        pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
-        try:
-            for a_idx in range(n_anchors):
-                t_a = np.array([float(anchor_times[a_idx])], dtype=np.float64)
-                anchor_rng = np.random.default_rng(int(anchor_seeds[a_idx]))
-                rot_dir_cache: Dict[Tuple[int, bytes], object] = {}
 
-                tx_flat = _flatten_transducer_channels(
-                    src_tuple,
-                    t_eval=t_a,
-                    duration=duration,
-                    rot_dir_cache=rot_dir_cache,
+        for a_idx in range(n_anchors):
+            t_a = np.array([float(anchor_times[a_idx])], dtype=np.float64)
+            rot_dir_cache: Dict[Tuple[int, bytes], object] = {}
+
+            tx_flat = _flatten_transducer_channels(
+                src_tuple,
+                t_eval=t_a,
+                duration=duration,
+                rot_dir_cache=rot_dir_cache,
+            )
+            rx_flat = _flatten_transducer_channels(
+                mic_tuple,
+                t_eval=t_a,
+                duration=duration,
+                rot_dir_cache=rot_dir_cache,
+            )
+
+            pose_key = tx_flat.pose_parts + rx_flat.pose_parts
+            if prev_pose_key is not None and pose_key == prev_pose_key:
+                anchor_to_unique.append(len(anchor_specs) - 1)
+                continue
+            prev_pose_key = pose_key
+
+            umic_locs_f32 = np.ascontiguousarray(
+                np.vstack(rx_flat.unique_positions), dtype=np.float32
+            )
+            umics_inside = self._mics_inside(umic_locs_f32)
+            anchor_to_unique.append(len(anchor_specs))
+            anchor_specs.append((tx_flat, rx_flat, umic_locs_f32, umics_inside))
+
+        unique_seeds = rng.integers(
+            0, np.iinfo(np.uint64).max, size=len(anchor_specs), dtype=np.uint64
+        )
+        unique_rt_list = self._run_rt_anchors_batched(
+            anchor_specs, unique_seeds, rng, fdl=0
+        )
+
+        unique_packed: List[np.ndarray] = []
+        for rt_by_rx_tx in unique_rt_list:
+            packed, _ = _pack_rirs(rt_by_rx_tx)
+            packed = np.ascontiguousarray(packed, dtype=np.float64)
+            packed.setflags(write=False)
+            unique_packed.append(packed)
+
+        return tuple(unique_packed[u] for u in anchor_to_unique)
+
+    def _compute_hoa_rt_data(
+        self,
+        src_tuple: Tuple[Source, ...],
+        mic_tuple: Tuple[Microphone, ...],
+        anchor_times: np.ndarray,
+        mic_rot_by_obj: List[np.ndarray],
+        duration: float,
+        hoa_order: int,
+        seed: SeedLike,
+    ) -> _DynamicHOARTData:
+        """
+        Synthesize world-frame HOA diffuse RT RIRs at spatial-only anchors,
+        precompute control-rate Wigner-D rotation matrices, and build MagLS /
+        analytical decoders for every receiver channel.
+        """
+        rng = _resolve_rng(seed)
+        k_hoa = (hoa_order + 1) ** 2
+        all_m, all_n = get_mn_in_acn_order(hoa_order)
+        canonical_sh_dirs = [
+            RealSphericalHarmonicsDirectivity(int(m), int(n))
+            for m, n in zip(all_m, all_n)
+        ]
+
+        # Per-mic-object metadata: omni-only mics use 1 omni probe (zero HOA overhead);
+        # directional mics use K_hoa canonical world-frame SH probes.
+        mic_is_dir: List[bool] = []
+        mic_rx_slices: List[Tuple[int, int]] = []
+        probe_slices: List[Tuple[int, int]] = []
+        wigner_d_tracks: List[Optional[np.ndarray]] = []
+        decoders: List[AmbisonicsDecoder] = []
+        decoder_cache: Dict[Tuple[int, int], AmbisonicsDecoder] = {}
+
+        rx_cursor = 0
+        probe_cursor = 0
+        c = self._medium.speed_of_sound
+        fs_f = float(self._fs)
+
+        for m_idx, mic in enumerate(mic_tuple):
+            n_ch = mic.n_channels
+            mic_rx_slices.append((rx_cursor, rx_cursor + n_ch))
+            rx_cursor += n_ch
+
+            is_dir_m = any(_is_directional_directivity(d) for d in mic.directivities)
+            mic_is_dir.append(is_dir_m)
+
+            if not is_dir_m:
+                probe_slices.append((probe_cursor, probe_cursor + 1))
+                probe_cursor += 1
+                wigner_d_tracks.append(None)
+                for d in mic.directivities:
+                    gain = 1.0 if d is None else float(d._gain)
+                    w = np.array([[gain]], dtype=np.float64)
+                    w.setflags(write=False)
+                    decoders.append(
+                        AmbisonicsDecoder(filters=w, order=0, modeling_delay=0)
+                    )
+            else:
+                probe_slices.append((probe_cursor, probe_cursor + k_hoa))
+                probe_cursor += k_hoa
+
+                inv_rots = np.swapaxes(mic_rot_by_obj[m_idx], -1, -2)
+                if np.allclose(inv_rots, inv_rots[0:1], atol=1e-12):
+                    if np.allclose(inv_rots[0], np.eye(3), atol=1e-12):
+                        d_track = None
+                    else:
+                        d_track = np.ascontiguousarray(
+                            real_sh_rotation_matrix(hoa_order, inv_rots[0]),
+                            dtype=np.float64,
+                        )
+                        d_track.setflags(write=False)
+                else:
+                    d_track = np.ascontiguousarray(
+                        real_sh_rotation_matrix(hoa_order, inv_rots),
+                        dtype=np.float64,
+                    )
+                    d_track.setflags(write=False)
+                wigner_d_tracks.append(d_track)
+
+                for d in mic.directivities:
+                    cache_key = (id(d), hoa_order)
+                    dec = decoder_cache.get(cache_key)
+                    if dec is None:
+                        dec = compute_magls_decoder(d, order=hoa_order, fs=fs_f, c=c)
+                        decoder_cache[cache_key] = dec
+                    decoders.append(dec)
+
+        # Build spatial-only anchor snapshots (ignoring mic rotations).
+        n_anchors = int(anchor_times.shape[0])
+        anchor_specs: List[
+            Tuple[_FlattenedChannels, _FlattenedChannels, np.ndarray, np.ndarray]
+        ] = []
+        anchor_to_unique: List[int] = []
+        prev_pose_key: Optional[Tuple[bytes, ...]] = None
+
+        for a_idx in range(n_anchors):
+            t_a = np.array([float(anchor_times[a_idx])], dtype=np.float64)
+            rot_dir_cache: Dict[Tuple[int, bytes], object] = {}
+
+            tx_flat = _flatten_transducer_channels(
+                src_tuple,
+                t_eval=t_a,
+                duration=duration,
+                rot_dir_cache=rot_dir_cache,
+            )
+
+            # Build world-frame probe Microphone list at spatial positions only.
+            probe_mics: List[Microphone] = []
+            rx_spatial_parts: List[bytes] = []
+            for m_idx, mic in enumerate(mic_tuple):
+                pos = _eval_pos_clamped(mic, t_a, max_time=duration)[0]
+                rx_spatial_parts.append(
+                    (np.asarray(pos, dtype=np.float64) + 0.0).tobytes()
                 )
-                rx_flat = _flatten_transducer_channels(
-                    mic_tuple,
-                    t_eval=t_a,
-                    duration=duration,
-                    rot_dir_cache=rot_dir_cache,
-                )
+                probe_dirs = canonical_sh_dirs if mic_is_dir[m_idx] else [None]
+                probe_mics.append(Microphone(pos, directivity=probe_dirs))
 
-                # Reuse the previous anchor's RIR tensor when all transducer
-                # poses are identical across a stationary hold (no extra ray
-                # tracing, and `_render_rt_anchors` holds weight=1.0 cleanly).
-                pose_key = tx_flat.pose_parts + rx_flat.pose_parts
-                if prev_pose_key is not None and pose_key == prev_pose_key:
-                    anchor_rirs.append(anchor_rirs[-1])
-                    continue
-                prev_pose_key = pose_key
+            rx_flat = _flatten_transducer_channels(probe_mics)
 
-                umic_locs_f32 = np.ascontiguousarray(
-                    np.vstack(rx_flat.unique_positions), dtype=np.float32
-                )
-                umics_inside = self._mics_inside(umic_locs_f32)
+            pose_key = tx_flat.pose_parts + tuple(rx_spatial_parts)
+            if prev_pose_key is not None and pose_key == prev_pose_key:
+                anchor_to_unique.append(len(anchor_specs) - 1)
+                continue
+            prev_pose_key = pose_key
 
-                rt_by_rx_tx, pool = self._run_rt_stage(
-                    tx_positions=tx_flat.positions,
-                    tx_dirs=tx_flat.dirs,
-                    tx_to_usrc=tx_flat.ch_to_unique,
-                    unique_mic_positions=rx_flat.unique_positions,
-                    umic_locs_f32=umic_locs_f32,
-                    umics_inside=umics_inside,
-                    rx_dirs=rx_flat.dirs,
-                    rx_to_umic=rx_flat.ch_to_unique,
-                    rng=anchor_rng,
-                    fdl=0,
-                    stage3_pool=pool,
-                )
+            umic_locs_f32 = np.ascontiguousarray(
+                np.vstack(rx_flat.unique_positions), dtype=np.float32
+            )
+            umics_inside = self._mics_inside(umic_locs_f32)
+            anchor_to_unique.append(len(anchor_specs))
+            anchor_specs.append((tx_flat, rx_flat, umic_locs_f32, umics_inside))
 
-                packed, _ = _pack_rirs(rt_by_rx_tx)
-                packed = np.ascontiguousarray(packed, dtype=np.float64)
-                packed.setflags(write=False)
-                anchor_rirs.append(packed)
-        finally:
-            if pool is not None:
-                pool.shutdown(wait=True)
+        unique_seeds = rng.integers(
+            0, np.iinfo(np.uint64).max, size=len(anchor_specs), dtype=np.uint64
+        )
+        min_dirs = 4 * k_hoa if any(mic_is_dir) else None
+        unique_rt_list = self._run_rt_anchors_batched(
+            anchor_specs, unique_seeds, rng, fdl=0, min_n_dirs=min_dirs
+        )
 
-        return tuple(anchor_rirs)
+        # Split each unique anchor's packed probe RIRs into per-mic-object arrays.
+        n_mics_obj = len(mic_tuple)
+        unique_per_mic: List[List[np.ndarray]] = [[] for _ in range(n_mics_obj)]
+        for rt_by_rx_tx in unique_rt_list:
+            packed, _ = _pack_rirs(rt_by_rx_tx)
+            for m_idx in range(n_mics_obj):
+                p_lo, p_hi = probe_slices[m_idx]
+                arr = np.ascontiguousarray(packed[p_lo:p_hi], dtype=np.float64)
+                arr.setflags(write=False)
+                unique_per_mic[m_idx].append(arr)
+
+        anchor_hoa_rirs = tuple(
+            tuple(unique_per_mic[m_idx][u] for u in anchor_to_unique)
+            for m_idx in range(n_mics_obj)
+        )
+        max_mod_delay = max((d.modeling_delay for d in decoders), default=0)
+
+        return _DynamicHOARTData(
+            hoa_order=hoa_order,
+            anchor_times=anchor_times,
+            anchor_hoa_rirs=anchor_hoa_rirs,
+            mic_rx_slices=tuple(mic_rx_slices),
+            wigner_d_tracks=tuple(wigner_d_tracks),
+            decoders=tuple(decoders),
+            max_modeling_delay=max_mod_delay,
+        )
 
     def _should_parallelize_pairs(
         self,
@@ -1397,6 +1723,7 @@ class Simulator:
             )
 
         rt_anchor_synth_fn = None
+        hoa_rt_synth_fn = None
         if self._rt is not None and not self._geometry.is_anechoic:
 
             def _synth_rt_anchors(anchor_times: np.ndarray) -> Tuple[np.ndarray, ...]:
@@ -1404,7 +1731,23 @@ class Simulator:
                     src_tuple, mic_tuple, anchor_times, dur, seed
                 )
 
+            def _synth_hoa_rt(
+                anchor_times: np.ndarray,
+                mic_rot_by_obj: List[np.ndarray],
+                hoa_order: int,
+            ) -> _DynamicHOARTData:
+                return self._compute_hoa_rt_data(
+                    src_tuple,
+                    mic_tuple,
+                    anchor_times,
+                    mic_rot_by_obj,
+                    dur,
+                    hoa_order,
+                    seed,
+                )
+
             rt_anchor_synth_fn = _synth_rt_anchors
+            hoa_rt_synth_fn = _synth_hoa_rt
 
         return build_dynamic_ism_scene(
             geometry=self._geometry,
@@ -1424,6 +1767,7 @@ class Simulator:
             dynamic_config=dyn_cfg,
             num_threads=self._num_threads,
             rt_anchor_synth_fn=rt_anchor_synth_fn,
+            hoa_rt_synth_fn=hoa_rt_synth_fn,
         )
 
 

@@ -385,7 +385,7 @@ class RIRConfig:
 
 @dataclass(frozen=True)
 class DynamicConfig:
-    """
+    r"""
     Configuration for dynamic (moving source / moving receiver) simulation.
 
     Parameters
@@ -417,6 +417,19 @@ class DynamicConfig:
     retarded_time_iters : int, optional
         Number of fixed-point iterations used to solve the retarded emission
         time ``t_e = t - d(t_e) / c`` for moving sources (default: ``3``).
+    rt_hoa_order : int or None, optional
+        Optional Ambisonics spherical harmonic order :math:`N \ge 1` (for
+        example ``1`` for First-Order Ambisonics / FOA with 4 channels, or
+        ``3`` for 3rd-order HOA with 16 channels) for dynamic diffuse ray
+        tracing. When ``None`` (default), coarse spatial/angular RT anchors are
+        synthesized directly per receiver channel and equal-power crossfaded.
+        When an integer ``>= 1`` is given, diffuse RT is synthesized in the
+        world frame as an order-``N`` Ambisonics field at spatial-only anchors
+        (receiver rotations do not spawn extra RT anchors), rotated continuously
+        at ``update_rate`` into each receiver's local frame via exact Wigner-D
+        matrices, and decoded via Magnitude Least-Squares (MagLS) FIR filters
+        for measured directivities (e.g., SOFA HRTFs) or exact analytical SH
+        weights for omni, cardioid-family, and spherical-harmonic receivers.
     """
 
     update_rate: float = 200.0
@@ -426,6 +439,7 @@ class DynamicConfig:
     rt_max_dist: float = 0.5
     rt_max_angle: float = 20.0
     retarded_time_iters: int = 3
+    rt_hoa_order: Optional[int] = None
 
     def __post_init__(self):
         if isinstance(self.update_rate, (bool, np.bool_)):
@@ -501,6 +515,21 @@ class DynamicConfig:
                 "DynamicConfig.retarded_time_iters must be >= 0 "
                 f"(got {self.retarded_time_iters})."
             )
+        if self.rt_hoa_order is not None:
+            if isinstance(self.rt_hoa_order, (bool, np.bool_)) or not isinstance(
+                self.rt_hoa_order, (int, np.integer)
+            ):
+                raise TypeError(
+                    "DynamicConfig.rt_hoa_order must be an integer >= 1 or None "
+                    f"(got {self.rt_hoa_order!r})."
+                )
+            rho = int(self.rt_hoa_order)
+            if rho < 1:
+                raise ValueError(
+                    "DynamicConfig.rt_hoa_order must be >= 1 or None "
+                    f"(got {self.rt_hoa_order})."
+                )
+            object.__setattr__(self, "rt_hoa_order", rho)
 
         object.__setattr__(self, "update_rate", ur)
         object.__setattr__(self, "vdl_taps", vt)
