@@ -599,19 +599,33 @@ class MeasuredDirectivity(Directivity):
         _, index = self._local_kdtree.query(local_dirs)
         return index
 
-    def _compute_band_energies(self):
-        # Use an energy preserving octave band to compute the per octave
+    def _compute_band_energies(self, octave_bands=None):
+        # Use an energy preserving octave band filterbank to compute the per
         # band energy of the impulse responses (computed lazily on demand,
-        # e.g. for source ray sampling, and cached per SOFA measurement).
-        base_freq = constants.get("octave_bands_base_freq")
-        n_fft = constants.get("octave_bands_n_fft")
-        cache_key = (base_freq, n_fft)
-
-        if (
-            self._band_energies is not None
-            and self._band_energies["cache_key"] == cache_key
-        ):
-            return self._band_energies
+        # e.g. for source ray sampling, and cached per SOFA measurement and
+        # filterbank configuration).
+        if octave_bands is None:
+            base_freq = constants.get("octave_bands_base_freq")
+            n_fft = constants.get("octave_bands_n_fft")
+            cache_key = ("default", float(base_freq), int(n_fft))
+        else:
+            if not math.isclose(
+                float(octave_bands.fs), float(self.fs), rel_tol=1e-9, abs_tol=1e-9
+            ):
+                raise ValueError(
+                    f"MeasuredDirectivity sampling rate ({self.fs} Hz) does not "
+                    f"match octave_bands sampling rate ({octave_bands.fs} Hz)."
+                )
+            cache_key = (
+                type(octave_bands).__name__,
+                float(octave_bands.base_freq),
+                int(octave_bands.n_fft),
+                int(octave_bands.n_bands),
+                bool(getattr(octave_bands, "third", False)),
+                float(getattr(octave_bands, "overlap_ratio", 0.5)),
+                int(getattr(octave_bands, "slope", 0)),
+                tuple(float(c) for c in octave_bands.centers),
+            )
 
         with self._cache_lock:
             if (
@@ -624,14 +638,26 @@ class MeasuredDirectivity(Directivity):
                 self._band_energy_cache is not None
                 and cache_key in self._band_energy_cache
             ):
-                self._band_energies = self._band_energy_cache[cache_key]
-                return self._band_energies
+                data = self._band_energy_cache[cache_key]
+                self._band_energies = data
+                return data
 
-            octave_bands = AntoniOctaveFilterBank(
-                base_frequency=base_freq,
-                fs=self.fs,
-                n_fft=n_fft,
-            )
+            if octave_bands is None:
+                fb = AntoniOctaveFilterBank(
+                    base_frequency=base_freq,
+                    fs=self.fs,
+                    n_fft=n_fft,
+                )
+            else:
+                fb = octave_bands
+
+            bw = np.asarray(fb.get_bw(), dtype=np.float64)
+            if np.any(bw <= 0.0):
+                raise ValueError(
+                    "Octave filterbank has one or more zero-bandwidth bands "
+                    f"(fs={fb.fs} Hz, n_fft={fb.n_fft}, n_bands={fb.n_bands}). "
+                    "Increase octave_bands_n_fft."
+                )
 
             # Energies per direction and octave band, shape == (n_grid, n_bands).
             # Normalized per bandwidth and area.
@@ -645,10 +671,8 @@ class MeasuredDirectivity(Directivity):
                 if self._areas_cache is not None:
                     self._areas_cache["areas"] = areas
 
-            norm = octave_bands.get_bw() / np.sum(octave_bands.get_bw())
-            energies = np.asarray(
-                octave_bands.energy(self._irs) / norm, dtype=np.float64
-            )
+            norm = bw / np.sum(bw)
+            energies = np.asarray(fb.energy(self._irs) / norm, dtype=np.float64)
 
             # The total energy per direction over all bands.
             energy_per_direction = energies.sum(axis=-1)
@@ -709,21 +733,28 @@ class MeasuredDirectivity(Directivity):
     def energies_coeff_random(self):
         return self._compute_band_energies()["energies_coeff_random"]
 
+    def _get_energy_distribution(self, octave_bands=None):
+        data = self._compute_band_energies(octave_bands=octave_bands)
+        cache_key = data["cache_key"]
+        with self._cache_lock:
+            cache = self._energy_distribution_cache
+            if not isinstance(cache, dict):
+                cache = {}
+                self._energy_distribution_cache = cache
+            dist = cache.get(cache_key)
+            if dist is None:
+                dist = MeasuredDirectivityEnergyDistribution(
+                    self._local_kdtree,
+                    data["energy_per_direction"],
+                    areas=data["areas"],
+                    orientation=self._orientation,
+                )
+                cache[cache_key] = dist
+            return dist
+
     @property
     def energy_distribution(self):
-        data = self._compute_band_energies()
-        cache_key = data["cache_key"]
-        cached = self._energy_distribution_cache
-        if cached is None or cached[0] != cache_key:
-            dist = MeasuredDirectivityEnergyDistribution(
-                self._local_kdtree,
-                data["energy_per_direction"],
-                areas=data["areas"],
-                orientation=self._orientation,
-            )
-            self._energy_distribution_cache = (cache_key, dist)
-            return dist
-        return cached[1]
+        return self._get_energy_distribution()
 
     def set_orientation(self, orientation):
         """
@@ -866,13 +897,32 @@ class MeasuredDirectivity(Directivity):
 
         return self.get_response_cartesian(cart.T)
 
-    def sample_rays(self, n_rays, rng=None):
+    def sample_rays(self, n_rays, rng=None, octave_bands=None):
+        """
+        Sample ray directions and per-band energies for ray tracing.
+
+        Parameters
+        ----------
+        n_rays : int
+            Number of rays to sample.
+        rng : numpy.random.Generator or None, optional
+            Random generator for stochastic sampling. When ``None`` (default),
+            deterministic Fibonacci spherical sampling is used.
+        octave_bands : BaseOctaveFilterBank or None, optional
+            Octave or fractional-octave filterbank used to compute per-band
+            energies. When provided (e.g., by
+            :py:class:`~pyroomacoustics.simulation.simulator.Simulator`),
+            global ``pyroomacoustics.constants`` are not read and band energies
+            match the simulator's filterbank (including 1/3-octave bands).
+        """
+        data = self._compute_band_energies(octave_bands=octave_bands)
         if rng is None:
             rays = fibonacci_spherical_sampling(n_points=n_rays).T
-            energies_coeff = self.energies_coeff_deterministic
+            energies_coeff = data["energies_coeff_deterministic"]
         else:
-            rays = self.energy_distribution.sample(size=n_rays, rng=rng)
-            energies_coeff = self.energies_coeff_random / (4.0 * np.pi)
+            dist = self._get_energy_distribution(octave_bands=octave_bands)
+            rays = dist.sample(size=n_rays, rng=rng)
+            energies_coeff = data["energies_coeff_random"] / (4.0 * np.pi)
 
         index = self._query_world_directions(rays)
         energies = energies_coeff[index, :]

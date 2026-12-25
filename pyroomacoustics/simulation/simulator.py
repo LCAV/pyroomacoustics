@@ -24,6 +24,7 @@
 """Stateless, thread-safe ``Simulator`` and functional ``compute_rir`` shortcut."""
 
 import concurrent.futures
+import inspect
 import math
 import warnings
 from dataclasses import dataclass
@@ -178,6 +179,21 @@ def _pack_rirs(
     return out, lengths
 
 
+def _sample_source_rays(directivity, n_rays: int, octave_bands):
+    """Call ``directivity.sample_rays``, passing ``octave_bands`` when supported."""
+    try:
+        params = inspect.signature(directivity.sample_rays).parameters
+        accepts_oct = "octave_bands" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts_oct = False
+
+    if octave_bands is not None and accepts_oct:
+        return directivity.sample_rays(n_rays, octave_bands=octave_bands)
+    return directivity.sample_rays(n_rays)
+
+
 class Simulator:
     """
     Compiled, stateless, thread-safe 3D room acoustics simulator.
@@ -284,12 +300,7 @@ class Simulator:
             self._num_threads = nt
 
         # Compile octave filterbank, air absorption, and HPF once.
-        self._octave_bands = AntoniOctaveFilterBank(
-            fs=self._fs,
-            n_fft=self._rir.octave_bands_n_fft,
-            base_frequency=self._rir.octave_bands_base_freq,
-            slope=0,
-        )
+        self._octave_bands = self._rir.build_octave_bands(self._fs)
         self._air_abs_coeffs: Optional[np.ndarray] = (
             self._medium.get_air_absorption_coeffs(self._octave_bands)
         )
@@ -713,7 +724,9 @@ class Simulator:
                         cpp_seed,
                     )
                 else:
-                    src_dirs, src_energies = s_dir.sample_rays(self._rt_n_rays)
+                    src_dirs, src_energies = _sample_source_rays(
+                        s_dir, self._rt_n_rays, self._octave_bands
+                    )
                     src_dirs_f32 = np.ascontiguousarray(src_dirs, dtype=np.float32)
                     src_energies_arr = np.asarray(src_energies, dtype=np.float32)
                     if src_energies_arr.ndim == 1:

@@ -188,6 +188,16 @@ Added
   ``docs/pyroomacoustics.simulation.dynamic.rst``,
   ``examples/dynamic_moving_source.py``, and
   ``examples/directivities/dynamic_binaural_moving_head.py``) (PR 3C).
+- Added 1/3-octave filterbank support via
+  ``RIRConfig(octave_bands_per_octave=3)`` (alongside the default full-octave
+  ``1``) with automatic power-of-two ``octave_bands_n_fft`` sizing and
+  validation via ``RIRConfig.build_octave_bands(fs)``, propagated the
+  simulator's ``octave_bands`` filterbank directly into
+  ``MeasuredDirectivity.sample_rays(octave_bands=...)`` (removing global
+  ``constants`` lookups and supporting band-agnostic reuse across simulators),
+  and enforced ``self.n_fft`` as a minimum FFT size in
+  ``AntoniOctaveFilterBank`` for short impulse responses. Originally proposed
+  by @throni3git in PR #523.
 
 Fixed
 ~~~~~

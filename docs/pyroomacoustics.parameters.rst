@@ -137,13 +137,18 @@ Key mechanics and tuning tips:
   ``hpf_fc=10.0`` Hz removes this DC drift without affecting audible
   frequencies. Set ``hpf_enable=False`` if you need the raw unfiltered RIR.
 * **Multi-band octave filters** (``min_phase``, ``octave_bands_base_freq``,
-  ``octave_bands_n_fft``):
+  ``octave_bands_per_octave``, ``octave_bands_n_fft``):
   When walls have frequency-dependent absorption or air absorption is enabled,
   reflections are filtered across octave bands starting at
-  ``octave_bands_base_freq`` (default ``125.0`` Hz) up to Nyquist using an FFT
-  filterbank of size ``octave_bands_n_fft`` (default ``512``). Set
-  ``min_phase=True`` to use minimum-phase octave filters instead of
-  linear-phase filters when minimal pre-ringing is desired.
+  ``octave_bands_base_freq`` (default ``125.0`` Hz) up to Nyquist. Set
+  ``octave_bands_per_octave=1`` (default) for full-octave bands or
+  ``octave_bands_per_octave=3`` for 1/3-octave bands. When
+  ``octave_bands_n_fft=None`` (default), the filterbank FFT size is chosen
+  automatically (``512`` for standard full-octave bands, or the smallest
+  power-of-two size that resolves the narrowest band with at least two FFT
+  bins for 1/3-octave or low base frequencies). Set ``min_phase=True`` to use
+  minimum-phase octave filters instead of linear-phase filters when minimal
+  pre-ringing is desired.
 
 .. autoclass:: pyroomacoustics.simulation.config.RIRConfig
    :members:

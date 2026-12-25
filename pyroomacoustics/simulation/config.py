@@ -196,8 +196,17 @@ class RIRConfig:
         Default: ``{"n": 2, "rp": 5.0, "rs": 60.0, "type": "butter"}``.
     octave_bands_base_freq : float, optional
         Center frequency (Hz) of the lowest octave band. Default: ``125.0``.
-    octave_bands_n_fft : int, optional
-        FFT size used to build the octave-band filterbank. Default: ``512``.
+    octave_bands_n_fft : int or None, optional
+        FFT size used to build the octave-band filterbank. When ``None``
+        (default), ``512`` is used for standard full-octave bands (scaling up
+        automatically if needed for very low ``octave_bands_base_freq`` or high
+        ``fs``), and for 1/3-octave bands (``octave_bands_per_octave=3``) the
+        smallest power of two ``>= 512`` providing at least two FFT bins across
+        the narrowest band is chosen automatically (e.g., ``1024`` at 16 kHz
+        and ``4096`` at 44.1/48 kHz for a 125 Hz base frequency).
+    octave_bands_per_octave : int, optional
+        Number of frequency bands per octave: ``1`` for standard full-octave
+        bands (default) or ``3`` for 1/3-octave bands.
     """
 
     min_phase: bool = False
@@ -207,7 +216,8 @@ class RIRConfig:
     hpf_fc: float = 10.0
     hpf_kwargs: Mapping[str, Any] = field(default_factory=lambda: _DEFAULT_HPF_KWARGS)
     octave_bands_base_freq: float = 125.0
-    octave_bands_n_fft: int = 512
+    octave_bands_n_fft: Optional[int] = None
+    octave_bands_per_octave: int = 1
 
     def __post_init__(self):
         fdl = int(self.frac_delay_length)
@@ -232,10 +242,35 @@ class RIRConfig:
                 "RIRConfig.octave_bands_base_freq must be finite and > 0 "
                 f"(got {self.octave_bands_base_freq})."
             )
-        if int(self.octave_bands_n_fft) < 2:
+        n_fft_val: Optional[int]
+        if self.octave_bands_n_fft is None:
+            n_fft_val = None
+        else:
+            if isinstance(self.octave_bands_n_fft, (bool, np.bool_)) or not isinstance(
+                self.octave_bands_n_fft, (int, np.integer)
+            ):
+                raise TypeError(
+                    "RIRConfig.octave_bands_n_fft must be an integer >= 2 or None "
+                    f"(got {self.octave_bands_n_fft!r})."
+                )
+            n_fft_val = int(self.octave_bands_n_fft)
+            if n_fft_val < 2:
+                raise ValueError(
+                    "RIRConfig.octave_bands_n_fft must be >= 2 "
+                    f"(got {self.octave_bands_n_fft})."
+                )
+        if isinstance(self.octave_bands_per_octave, (bool, np.bool_)) or not isinstance(
+            self.octave_bands_per_octave, (int, np.integer)
+        ):
+            raise TypeError(
+                "RIRConfig.octave_bands_per_octave must be 1 or 3 "
+                f"(got {self.octave_bands_per_octave!r})."
+            )
+        bpo = int(self.octave_bands_per_octave)
+        if bpo not in (1, 3):
             raise ValueError(
-                "RIRConfig.octave_bands_n_fft must be >= 2 "
-                f"(got {self.octave_bands_n_fft})."
+                "RIRConfig.octave_bands_per_octave must be 1 (full octave) or "
+                f"3 (1/3-octave) (got {self.octave_bands_per_octave})."
             )
         object.__setattr__(self, "min_phase", bool(self.min_phase))
         object.__setattr__(self, "frac_delay_length", fdl)
@@ -244,7 +279,93 @@ class RIRConfig:
         object.__setattr__(self, "hpf_fc", hpf_fc)
         object.__setattr__(self, "hpf_kwargs", MappingProxyType(dict(self.hpf_kwargs)))
         object.__setattr__(self, "octave_bands_base_freq", base_f)
-        object.__setattr__(self, "octave_bands_n_fft", int(self.octave_bands_n_fft))
+        object.__setattr__(self, "octave_bands_n_fft", n_fft_val)
+        object.__setattr__(self, "octave_bands_per_octave", bpo)
+
+    def resolve_octave_bands_n_fft(self, fs: Union[int, float]) -> int:
+        """
+        Return the concrete FFT size for the octave-band filterbank at sampling
+        rate ``fs``.
+        """
+        fs_val = float(fs)
+        if not math.isfinite(fs_val) or fs_val <= 0.0:
+            raise ValueError(f"`fs` must be finite and > 0 (got {fs}).")
+        if self.octave_bands_n_fft is not None:
+            return self.octave_bands_n_fft
+
+        n_fft = 512
+        div = self.octave_bands_per_octave
+        if div == 3:
+            # Ensure at least ~2 FFT bins across the narrowest 1/3-octave band.
+            f1 = self.octave_bands_base_freq * (2.0 ** (1.0 / 3.0))
+            min_bw = f1 * (2.0 ** (1.0 / 6.0) - 2.0 ** (-1.0 / 6.0))
+            target = int(math.ceil(2.0 * fs_val / min_bw))
+            while n_fft < target:
+                n_fft *= 2
+        return n_fft
+
+    def build_octave_bands(self, fs: Union[int, float]):
+        """
+        Construct the :py:class:`~pyroomacoustics.acoustics.AntoniOctaveFilterBank`
+        matching this configuration at sampling rate ``fs``.
+
+        Raises ``ValueError`` if an explicitly provided ``octave_bands_n_fft``
+        is too small to resolve every band with at least one non-empty FFT bin.
+        """
+        from ..acoustics import AntoniOctaveFilterBank
+
+        fs_val = float(fs)
+        if not math.isfinite(fs_val) or fs_val <= 0.0:
+            raise ValueError(f"`fs` must be finite and > 0 (got {fs}).")
+        if math.floor(math.log2(fs_val / self.octave_bands_base_freq)) < 1:
+            raise ValueError(
+                f"Sampling rate fs={fs} Hz is too low for "
+                f"octave_bands_base_freq={self.octave_bands_base_freq} Hz "
+                "(must satisfy fs >= 2 * octave_bands_base_freq)."
+            )
+
+        third = self.octave_bands_per_octave == 3
+        n_fft = self.resolve_octave_bands_n_fft(fs_val)
+
+        def _is_valid(bank) -> bool:
+            bw = bank.get_bw()
+            band_energy = np.sum(bank.filters**2, axis=0)
+            return bool(np.all(bw > 0.0) and np.all(band_energy > 0.0))
+
+        fb = AntoniOctaveFilterBank(
+            fs=fs_val,
+            n_fft=n_fft,
+            base_frequency=self.octave_bands_base_freq,
+            slope=0,
+            third=third,
+        )
+        if _is_valid(fb):
+            return fb
+
+        # Auto-size up to the smallest valid power-of-2 when n_fft was not explicit;
+        # otherwise report the exact minimum required FFT length.
+        min_n_fft = max(2, 1 << int(math.ceil(math.log2(max(n_fft, 2)))))
+        while True:
+            fb_try = AntoniOctaveFilterBank(
+                fs=fs_val,
+                n_fft=min_n_fft,
+                base_frequency=self.octave_bands_base_freq,
+                slope=0,
+                third=third,
+            )
+            if _is_valid(fb_try):
+                if self.octave_bands_n_fft is None:
+                    return fb_try
+                raise ValueError(
+                    f"RIRConfig.octave_bands_n_fft={n_fft} is too small for "
+                    f"fs={fs} Hz with octave_bands_base_freq="
+                    f"{self.octave_bands_base_freq} Hz and "
+                    f"octave_bands_per_octave={self.octave_bands_per_octave} "
+                    "(one or more low-frequency bands have zero FFT bins). "
+                    f"Use octave_bands_n_fft=None (auto) or at least "
+                    f"octave_bands_n_fft={min_n_fft}."
+                )
+            min_n_fft *= 2
 
     def __hash__(self) -> int:
         return hash(
@@ -257,6 +378,7 @@ class RIRConfig:
                 tuple(sorted(self.hpf_kwargs.items())),
                 self.octave_bands_base_freq,
                 self.octave_bands_n_fft,
+                self.octave_bands_per_octave,
             )
         )
 
