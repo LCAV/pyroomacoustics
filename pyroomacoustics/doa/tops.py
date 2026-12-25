@@ -90,8 +90,6 @@ class TOPS(MUSIC):
             np.sum(np.sum(abs(X[:, self.freq_bins, :]), axis=0), axis=1)
         )
         f0 = self.freq_bins[max_bin]
-        freq = list(self.freq_bins)
-        freq.remove(f0)
 
         # compute empirical cross correlation matrices
         C_hat = self._compute_correlation_matrices(X)
@@ -105,17 +103,9 @@ class TOPS(MUSIC):
                 C_hat[k, :, :]
             )
 
-        # create transformation matrix
-        f = (
-            1.0
-            / self.nfft
-            / self.c
-            * 1j
-            * 2
-            * np.pi
-            * self.fs
-            * (np.linspace(0, self.nfft // 2, self.nfft // 2 + 1) - f0)
-        )
+        # create the transformation matrices from the reference frequency to
+        # each of the frequency bands
+        f = 1.0 / self.nfft / self.c * 1j * 2 * np.pi * self.fs * (self.freq_bins - f0)
 
         Phi = np.zeros((len(f), self.M, self.grid.n_points), dtype="complex64")
 
@@ -125,6 +115,9 @@ class TOPS(MUSIC):
             for m in range(self.M):
                 Phi[:, m, n] = np.exp(f * proj[m])
 
+        # the reference frequency is not part of the rank test
+        other_bins = [k for k in range(self.num_freq) if k != max_bin]
+
         # determine direction using rank test
         for n in range(self.grid.n_points):
             # form D matrix
@@ -132,11 +125,11 @@ class TOPS(MUSIC):
                 (self.num_src, (self.M - self.num_src) * (self.num_freq - 1)),
                 dtype="complex64",
             )
-            for k in range(self.num_freq - 1):
+            for i, k in enumerate(other_bins):
                 Uk = np.conjugate(np.dot(np.diag(Phi[k, :, n]), F[max_bin, :, :])).T
                 # F[max_bin,:,:])).T
                 idx = range(
-                    k * (self.M - self.num_src), (k + 1) * (self.M - self.num_src)
+                    i * (self.M - self.num_src), (i + 1) * (self.M - self.num_src)
                 )
                 D[:, idx] = np.dot(Uk, W[k, :, :])
             s = svdvals(D)

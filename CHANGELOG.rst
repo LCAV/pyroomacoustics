@@ -76,6 +76,10 @@ Fixed
   silence in the input turned into NaN samples in the output
   (`#520 <https://github.com/LCAV/pyroomacoustics/pull/520>`__ by
   `@prabaljainn <https://github.com/prabaljainn>`__).
+- ``doa.TOPS`` combined the phase shift of one frequency with the noise subspace
+  of another one, unless ``freq_bins`` was a contiguous range starting at 0. The
+  estimated directions could be off by more than 100 degrees, for example with
+  ``freq_bins`` between 2 and 3 kHz.
 
 `0.11.1`_ - 2026-12-20
 ----------------------
