@@ -20,6 +20,8 @@ Changed
 Fixed
 ~~~~~
 
+- ``doa.circ_dist`` now scales the distance by the radius ``r``. It previously
+  ignored ``r``.
 - Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
   directivities, so that ``plot_response`` drew negative lobes on the wrong side.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
