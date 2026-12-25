@@ -353,11 +353,13 @@ class Room
     struct RayScratch {
       Eigen::ArrayXf ray_energy;
       Eigen::ArrayXf transmitted;
+      Eigen::ArrayXf specular_part;
       Eigen::ArrayXf energy;
       Eigen::ArrayXf scat_trans;
       explicit RayScratch(size_t n_bands)
           : ray_energy(n_bands),
             transmitted(n_bands),
+            specular_part(n_bands),
             energy(n_bands),
             scat_trans(n_bands) {}
     };

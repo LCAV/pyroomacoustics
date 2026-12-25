@@ -155,16 +155,16 @@ def tdoa(x1, x2, interp=1, fs=1, phat=True):
 
     cc = fft.irfft(X1 * np.conj(X2), n=interp * n)
 
-    # maximum possible delay given distance between microphones
-    t_max = n // 2 + 1
+    # the lags go from -(len(x2) - 1) to len(x1) - 1, as in sync.correlate
+    t_max = interp * (x2.shape[0] - 1)
 
     # reorder the cross-correlation coefficients
-    cc = np.concatenate((cc[-t_max:], cc[:t_max]))
+    cc = np.concatenate((cc[len(cc) - t_max :], cc[: interp * x1.shape[0]]))
 
     # pick max cross correlation index as delay
     tau = np.argmax(np.abs(cc))
     pwr = np.abs(cc[tau])
-    tau -= t_max  # because zero time is at the center of the array
+    tau -= t_max  # because zero time is at index t_max
 
     return tau / (fs * interp)
 

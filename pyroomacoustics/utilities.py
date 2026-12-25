@@ -156,9 +156,18 @@ def create_noisy_signal(signal_fp, snr, noise_fp=None, offset=None):
     return noisy_signal, clean_signal, noise_weighted, fs
 
 
+def _mean_square(data):
+    # Widen raw PCM integers before multiplication, not after they overflow.
+    arr = np.asarray(data)
+    dtype = np.float64 if np.issubdtype(arr.dtype, np.integer) else None
+    return np.mean(np.square(arr, dtype=dtype))
+
+
 def rms(data):
     """
     Compute root mean square of input.
+
+    Integer samples are widened to floating point before computing power.
 
     Parameters
     ----------
@@ -170,7 +179,7 @@ def rms(data):
     float
         Root mean square.
     """
-    return np.sqrt(np.mean(data * data))
+    return np.sqrt(_mean_square(data))
 
 
 def to_float32(data):
@@ -265,11 +274,11 @@ def normalize_pwr(sig1, sig2):
     """Normalize sig1 to have the same power as sig2."""
 
     # average power per sample
-    p1 = np.mean(sig1**2)
-    p2 = np.mean(sig2**2)
+    p1 = _mean_square(sig1)
+    p2 = _mean_square(sig2)
 
     # normalize
-    return sig1.copy() * np.sqrt(p2 / p1)
+    return np.array(sig1, copy=True) * np.sqrt(p2 / p1)
 
 
 def design_highpass_filter_sos(fs, fc, n=4, rp=5, rs=60, type="butter"):
@@ -732,13 +741,13 @@ def levinson(r, b):
     epsilon = r[0]
 
     for j in np.arange(1, p):
-        g = np.sum(np.conj(r[1 : j + 1]) * a[::-1])
+        g = np.sum(r[1 : j + 1] * a[::-1])
         gamma = -g / epsilon
         a = np.concatenate((a, np.zeros(1))) + gamma * np.concatenate(
             (np.zeros(1), np.conj(a[::-1]))
         )
         epsilon = epsilon * (1 - np.abs(gamma) ** 2)
-        delta = np.dot(np.conj(r[1 : j + 1]), np.flipud(x))
+        delta = np.dot(r[1 : j + 1], np.flipud(x))
         q = (b[j] - delta) / epsilon
         if len(b.shape) == 1:
             x = np.concatenate((x, np.zeros(1))) + q * np.conj(a[::-1])
@@ -777,6 +786,11 @@ def autocorr(x, p, biased=True, method="numpy"):
     numpy array
         Autocorrelation for `x` up to lag `p`.
     """
+    x = np.asarray(x)
+    if np.issubdtype(x.dtype, np.integer):
+        # products of integer samples, e.g. from a WAV file, would overflow
+        x = x.astype(np.float64)
+
     L = len(x)
     if method == "fft":
         X = np.fft.rfft(np.r_[x, np.zeros_like(x)])

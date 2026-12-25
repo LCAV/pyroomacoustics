@@ -97,12 +97,6 @@ The fourth and last argument is the maximum number of reflections allowed in the
     Note that Sabine's formula is only an approximation and that the actually
     simulated RT60 may vary by quite a bit.
 
-.. warning::
-
-    Until recently, rooms would take an ``absorption`` parameter that was
-    actually **not** the energy absorption we use now.  The ``absorption``
-    parameter is now deprecated and will be removed in the future.
-
 
 
 Randomized Image Method
@@ -834,7 +828,6 @@ class Room(object):
     :attribute sources: (SoundSource array) list of sound sources
     :attribute mics: (MicrophoneArray) array of microphones
     :attribute corners: (numpy.ndarray 2xN or 3xN, N=number of walls) array containing a point belonging to each wall, used for calculations
-    :attribute absorption: (numpy.ndarray size N, N=number of walls)  array containing the absorption factor for each wall, used for calculations
     :attribute dim: (int) dimension of the room (2 or 3 meaning 2D or 3D)
     :attribute wallsId: (int dictionary) stores the mapping "wall name -> wall id (in the array walls)"
 

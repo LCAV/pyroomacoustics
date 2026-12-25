@@ -11,14 +11,11 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
-Deprecated
-~~~~~~~~~~
+Changed
+~~~~~~~
 
-- 2D room simulation is now deprecated and emits a ``DeprecationWarning``
-  (when creating 2D ``ShoeBox`` / ``AnechoicRoom`` instances or running 2D
-  simulations on ``Room`` / ``Room.from_corners``). 3D extrusion via
-  ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
-  room simulation will be removed in a future release.
+- Speed up ``sweeping_echo_measure`` for scalar bounds at positive sample rates
+  without changing behavior for array-valued bounds.
 
 Fixed
 ~~~~~
@@ -29,6 +26,86 @@ Fixed
   the sample index twice, ``bart`` used the normalized index as a sample index,
   and ``blackman_harris`` and ``flattop`` added the :math:`a_3` term instead of
   subtracting it.
+- ``autocorr`` and ``lpc`` no longer overflow for integer signals, such as arrays
+  read from WAV files.
+- ``experimental.measure_rt60`` no longer overflows for integer impulse
+  responses, such as arrays read from WAV files.
+- ``doa.circ_dist`` now scales the distance by the radius ``r``. It previously
+  ignored ``r``.
+- Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
+  directivities, so that ``plot_response`` drew negative lobes on the wrong side.
+- Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
+  ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
+  longer raise ``NameError``. ``align`` now keeps the distances between the
+  points for axes 0 and 1, and accepts the axis as ``"x"``, ``"y"``, or ``"z"``.
+  ``normalize`` now puts the second reference point on the x-axis in 3D.
+  An integer ``X`` is now converted to float.
+- ``experimental.tdoa`` no longer returns a wrong delay when the delay exceeds
+  about ``n / (2 * interp)`` samples, where ``n`` is the zero-padded length, or
+  when the two signals have different lengths.
+- ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
+  phase estimate contains zeros, for example for signals with digital silence.
+  It also no longer modifies the ``ini`` array of the caller.
+- Fix ``real_sph_harm`` and ``RealSphericalHarmonicsDirectivity`` with
+  ``condon_shortley_phase=True``: the harmonics with ``m != 0`` were too small by
+  a factor of ``sqrt(2)``, and those with negative even ``m`` had the wrong sign.
+- ``levinson`` now solves ``Rx = b`` for complex ``r``, the first column of the
+  Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
+  Callers that passed the conjugate of the first column as a workaround need to
+  remove it. Results for real ``r`` are unchanged.
+- Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
+  the power of raw PCM samples, such as arrays read from WAV files
+  (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
+  `@Chorispora <https://github.com/Chorispora>`__).
+- ``OctaveBandsFactory.energy`` summed over the bands instead of over the
+  samples, so it returned one value per sample instead of one per band
+  (`#521 <https://github.com/LCAV/pyroomacoustics/pull/521>`__ by
+  `@prabaljainn <https://github.com/prabaljainn>`__).
+- Calling an octave band filter bank (``OctaveBandsFactory``,
+  ``AntoniOctaveFilterBank``) with a single coefficient raised a ``TypeError``
+  for a scalar, and returned one value multiplied by the number of bands
+  instead of one value per band for an array of length one, e.g.,
+  ``room.set_air_absorption(np.array([0.5]))``.
+- ``denoise.SpectralSub`` returned NaN for bins with zero energy, so digital
+  silence in the input turned into NaN samples in the output
+  (`#520 <https://github.com/LCAV/pyroomacoustics/pull/520>`__ by
+  `@prabaljainn <https://github.com/prabaljainn>`__).
+
+`0.11.1`_ - 2026-12-20
+----------------------
+
+Fixed
+~~~~~
+
+- Updated MIT KEMAR SOFA database URLs in ``pyroomacoustics/data/sofa_files.json``
+  from ``http://`` to ``https://`` because ``sofacoustics.org`` now rejects plain
+  HTTP requests with HTTP 403 Forbidden.
+- Fixed three ray-tracing energy bugs reported by Hubert Potomski (`@hubert12399
+  <https://github.com/hubert12399>`__) in `#507
+  <https://github.com/LCAV/pyroomacoustics/issues/507>`__:
+
+  - Prevented double-counting of scattered energy on receiver sphere hits
+    immediately following a scattering bounce by weighting sphere detections
+    with a per-ray ``specular_part`` factor (``0`` on the diffuse branch,
+    ``(1 - s_band) / (1 - average_scatter)`` on the specular branch).
+  - Removed the absolute ``energy_thres`` cutoff in ``scat_ray_impl`` that
+    prematurely terminated diffuse rain after a few bounces (especially at high
+    ray counts); diffuse rain now runs until the ray itself stops at the
+    relative threshold.
+  - Normalized ``directional_sequence`` using exact per-sample arrival counts
+    (``np.bincount``) instead of ``binary_sequence``, removing the
+    ``lambda / (1 - exp(-lambda))`` RT tail energy boost (+1.29 dB at 16 kHz,
+    +0.44 dB at 48 kHz).
+
+Deprecated
+~~~~~~~~~~
+
+- 2D room simulation is now deprecated and emits a ``DeprecationWarning``
+  (when creating 2D ``ShoeBox`` / ``AnechoicRoom`` instances or running 2D
+  simulations on ``Room`` / ``Room.from_corners``). 3D extrusion via
+  ``Room.from_corners(...).extrude(height)`` is unaffected. Support for 2D
+  room simulation will be removed in a future release.
 
 
 `0.11.0`_ - 2026-12-12
@@ -965,7 +1042,8 @@ Changed
    ``pyroomacoustics.datasets.timit``
 
 
-.. _Unreleased: https://github.com/LCAV/pyroomacoustics/compare/v0.11.0...master
+.. _Unreleased: https://github.com/LCAV/pyroomacoustics/compare/v0.11.1...master
+.. _0.11.1: https://github.com/LCAV/pyroomacoustics/compare/v0.11.0...v0.11.1
 .. _0.11.0: https://github.com/LCAV/pyroomacoustics/compare/v0.10.1...v0.11.0
 .. _0.10.1: https://github.com/LCAV/pyroomacoustics/compare/v0.10.0...v0.10.1
 .. _0.10.0: https://github.com/LCAV/pyroomacoustics/compare/v0.9.0...v0.10.0
