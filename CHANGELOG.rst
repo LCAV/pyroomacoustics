@@ -11,9 +11,49 @@ adheres to `Semantic Versioning <http://semver.org/spec/v2.0.0.html>`_.
 `Unreleased`_
 -------------
 
+Changed
+~~~~~~~
+
+- Speed up ``sweeping_echo_measure`` for scalar bounds at positive sample rates
+  without changing behavior for array-valued bounds.
+
 Fixed
 ~~~~~
 
+- Fix ``windows.blackman``, ``blackman_harris``, ``flattop``, ``bart`` and
+  ``bart_hann`` returning values that differ from their documented formulas
+  (and from ``scipy.signal.windows``): ``blackman`` and ``bart_hann`` normalized
+  the sample index twice, ``bart`` used the normalized index as a sample index,
+  and ``blackman_harris`` and ``flattop`` added the :math:`a_3` term instead of
+  subtracting it.
+- ``autocorr`` and ``lpc`` no longer overflow for integer signals, such as arrays
+  read from WAV files.
+- ``experimental.measure_rt60`` no longer overflows for integer impulse
+  responses, such as arrays read from WAV files.
+- ``doa.circ_dist`` now scales the distance by the radius ``r``. It previously
+  ignored ``r``.
+- Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
+  directivities, so that ``plot_response`` drew negative lobes on the wrong side.
+- Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
+  ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
+  longer raise ``NameError``. ``align`` now keeps the distances between the
+  points for axes 0 and 1, and accepts the axis as ``"x"``, ``"y"``, or ``"z"``.
+  ``normalize`` now puts the second reference point on the x-axis in 3D.
+  An integer ``X`` is now converted to float.
+- ``experimental.tdoa`` no longer returns a wrong delay when the delay exceeds
+  about ``n / (2 * interp)`` samples, where ``n`` is the zero-padded length, or
+  when the two signals have different lengths.
+- ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
+  phase estimate contains zeros, for example for signals with digital silence.
+  It also no longer modifies the ``ini`` array of the caller.
+- Fix ``real_sph_harm`` and ``RealSphericalHarmonicsDirectivity`` with
+  ``condon_shortley_phase=True``: the harmonics with ``m != 0`` were too small by
+  a factor of ``sqrt(2)``, and those with negative even ``m`` had the wrong sign.
+- ``levinson`` now solves ``Rx = b`` for complex ``r``, the first column of the
+  Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
+  Callers that passed the conjugate of the first column as a workaround need to
+  remove it. Results for real ``r`` are unchanged.
 - Prevent integer overflow in ``rms`` and ``normalize_pwr`` when computing
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
@@ -23,6 +63,19 @@ Fixed
   silence) reduced the number of sources searched for in all the following
   calls, and after a block with no peak at all every local maximum was returned.
   The number of sources found is ``len(doa.azimuth_recon)``.
+- ``OctaveBandsFactory.energy`` summed over the bands instead of over the
+  samples, so it returned one value per sample instead of one per band
+  (`#521 <https://github.com/LCAV/pyroomacoustics/pull/521>`__ by
+  `@prabaljainn <https://github.com/prabaljainn>`__).
+- Calling an octave band filter bank (``OctaveBandsFactory``,
+  ``AntoniOctaveFilterBank``) with a single coefficient raised a ``TypeError``
+  for a scalar, and returned one value multiplied by the number of bands
+  instead of one value per band for an array of length one, e.g.,
+  ``room.set_air_absorption(np.array([0.5]))``.
+- ``denoise.SpectralSub`` returned NaN for bins with zero energy, so digital
+  silence in the input turned into NaN samples in the output
+  (`#520 <https://github.com/LCAV/pyroomacoustics/pull/520>`__ by
+  `@prabaljainn <https://github.com/prabaljainn>`__).
 
 `0.11.1`_ - 2026-12-20
 ----------------------

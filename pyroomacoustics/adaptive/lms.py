@@ -121,5 +121,6 @@ class BlockLMS(NLMS):
 
             self.w += self.mu * np.dot(X.T, e)
 
-            # Remember a few values
-            self.x[-self.length + 1 :] = self.x[0 : self.length - 1]
+            # Carry the preceding samples into the next block. A one-tap
+            # filter has no history, so both slices are empty.
+            self.x[self.L :] = self.x[: self.length - 1]

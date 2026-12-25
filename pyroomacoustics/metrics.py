@@ -294,9 +294,6 @@ def sweeping_echo_measure(rir, fs, t_min=0, t_max=0.5, fb=400):
     freqSlice = np.linspace(0, fs / 2, nFreqs)
     assert nFreqs == len(freqSlice)
 
-    # get time-frequency grid
-    t_mesh, f_mesh = np.meshgrid(timeSlice, freqSlice)
-
     bmin = int(np.floor(nFreqs / fs * fmin))
     bmax = int(np.ceil(nFreqs / fs * fmax))
 
@@ -312,20 +309,42 @@ def sweeping_echo_measure(rir, fs, t_min=0, t_max=0.5, fb=400):
     coeffs = np.linspace(5000, 150000, nCoeffs)
     ss = np.zeros(nCoeffs)
 
-    # loop through different slope values
-    for k in range(nCoeffs):
-        # get masks
-        a = coeffs[k]
+    scalar_types = (int, float, np.integer, np.floating)
+    scalar_bounds = all(
+        isinstance(value, scalar_types) for value in (fs, t_min, t_max, fb)
+    )
+    if scalar_bounds and fs > 0:
+        # Restrict the search to times that can match any slope.
+        valid_times = (timeSlice > t_min) & (timeSlice < t_max)
+        times = timeSlice[valid_times]
+        phi_window = Phi[valid_times, :]
+        for k, a in enumerate(coeffs):
+            centers = times * a
+            # Preserve the strict upper and lower frequency bounds.
+            left = np.searchsorted(freqSlice, centers - fb / 2, side="right")
+            right = np.searchsorted(freqSlice, centers + fb / 2, side="left")
+            # Preserve the frame/ascending-frequency order used by the mask.
+            windows = [
+                row[lo:hi] for row, lo, hi in zip(phi_window, left, right) if hi > lo
+            ]
+            ss[k] = np.mean(np.concatenate(windows) if windows else np.empty(0))
+    else:
+        # Keep the original broadcasting behavior for array-valued bounds.
+        t_mesh, f_mesh = np.meshgrid(timeSlice, freqSlice)
+        # loop through different slope values
+        for k in range(nCoeffs):
+            # get masks
+            a = coeffs[k]
 
-        maskTime = np.logical_and(t_mesh > t_min, t_mesh < t_max)
+            maskTime = np.logical_and(t_mesh > t_min, t_mesh < t_max)
 
-        maskFreq = np.logical_and(
-            f_mesh > t_mesh * a - fb / 2, f_mesh < t_mesh * a + fb / 2
-        )
+            maskFreq = np.logical_and(
+                f_mesh > t_mesh * a - fb / 2, f_mesh < t_mesh * a + fb / 2
+            )
 
-        boolMask = np.logical_and(maskTime, maskFreq)
+            boolMask = np.logical_and(maskTime, maskFreq)
 
-        ss[k] = np.mean(Phi[boolMask.T])
+            ss[k] = np.mean(Phi[boolMask.T])
 
     # calculate spectral flatness
     ssf = np.exp(np.mean(np.log(np.abs(ss)))) / np.mean(np.abs(ss))

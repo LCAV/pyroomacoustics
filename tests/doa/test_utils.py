@@ -28,3 +28,8 @@ def test_cart_spher_convertion(repetitions=10, vectorized=True):
 if __name__ == "__main__":
     test_cart_spher_convertion(vectorized=True)
     test_cart_spher_convertion(vectorized=False)
+
+
+def test_circ_dist_radius():
+    # a quarter of the circumference of a circle of radius 2
+    assert np.isclose(pra.doa.circ_dist(0.0, np.pi / 2, r=2.0), np.pi)

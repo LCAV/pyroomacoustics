@@ -123,3 +123,19 @@ def test_harmonics_rotated_x():
     rir_reference = _simulate_rir(dir_unrotated, max_order=max_order)
 
     np.testing.assert_allclose(rir_rotated, rir_reference, atol=1e-9, rtol=0)
+
+
+def test_condon_shortley_phase():
+    """
+    The Condon-Shortley phase only multiplies each harmonic by (-1) ** m. It
+    must not change the normalization.
+    """
+    colatitude, azimuth = 0.7, 0.4
+    mm, nn = get_mn_in_acn_order(3)
+
+    without_phase = real_sph_harm(
+        nn, mm, colatitude, azimuth, condon_shortley_phase=False
+    )
+    with_phase = real_sph_harm(nn, mm, colatitude, azimuth, condon_shortley_phase=True)
+
+    np.testing.assert_allclose(with_phase, without_phase * (-1.0) ** np.abs(mm))
