@@ -63,7 +63,7 @@ def bart(N, flag="asymmetric", length="full"):
 
     .. math::
 
-        w[n] = 2 / (M-1) ((M-1)/2 - |n - (M-1)/2|) , n=0,\ldots,N-1
+        w[n] = 1 - |2n/M - 1|, n=0,\ldots,N-1
 
 
     Parameters
@@ -101,7 +101,7 @@ def bart(N, flag="asymmetric", length="full"):
     else:
         t = t / float(N)
 
-    w = 2 / (N - 1) * ((N - 1) / 2 - np.abs(t - (N - 1) / 2))
+    w = 1.0 - np.abs(2.0 * t - 1.0)
 
     # make the window respect MDCT condition
     if flag == "mdct":
@@ -159,7 +159,7 @@ def bart_hann(N, flag="asymmetric", length="full"):
     else:
         t = t / float(N)
 
-    w = 0.62 - 0.48 * np.abs(t / N - 0.5) + 0.38 * np.cos(2 * pi * (t / N - 0.5))
+    w = 0.62 - 0.48 * np.abs(t - 0.5) + 0.38 * np.cos(2 * pi * (t - 0.5))
 
     # make the window respect MDCT condition
     if flag == "mdct":
@@ -179,7 +179,7 @@ def blackman(N, flag="asymmetric", length="full"):
 
     .. math::
 
-        w[n] = 0.42 - 0.5\cos(2\pi n/(M-1)) + 0.08\cos(4\pi n/(M-1)),
+        w[n] = 0.42 - 0.5\cos(2\pi n/M) + 0.08\cos(4\pi n/M),
         n = 0, \ldots, M-1
 
 
@@ -218,7 +218,7 @@ def blackman(N, flag="asymmetric", length="full"):
     else:
         t = t / float(N)
 
-    w = 0.42 - 0.5 * np.cos(2 * pi * t / (N - 1)) + 0.08 * np.cos(4 * pi * t / (N - 1))
+    w = 0.42 - 0.5 * np.cos(2 * pi * t) + 0.08 * np.cos(4 * pi * t)
 
     # make the window respect MDCT condition
     if flag == "mdct":
@@ -239,7 +239,7 @@ def blackman_harris(N, flag="asymmetric", length="full"):
     .. math::
 
         w[n] = a_0 - a_1 \cos(2\pi n/M)
-        + a_2 \cos(4\pi n/M) + a_3 \cos(6\pi n/M), n=0,\ldots,N-1
+        + a_2 \cos(4\pi n/M) - a_3 \cos(6\pi n/M), n=0,\ldots,N-1
 
     Parameters
     ----------
@@ -281,7 +281,7 @@ def blackman_harris(N, flag="asymmetric", length="full"):
         a[0]
         - a[1] * np.cos(2 * pi * t)
         + a[2] * np.cos(4 * pi * t)
-        + a[3] * np.cos(6 * pi * t)
+        - a[3] * np.cos(6 * pi * t)
     )
 
     return w
@@ -410,7 +410,7 @@ def flattop(N, flag="asymmetric", length="full"):
     .. math::
 
         w[n] = a_0 - a_1 \cos(2\pi n/M) + a_2 \cos(4\pi n/M)
-        + a_3 \cos(6\pi n/M) + a_4 \cos(8\pi n/M), n=0,\ldots,N-1
+        - a_3 \cos(6\pi n/M) + a_4 \cos(8\pi n/M), n=0,\ldots,N-1
 
     where
 
@@ -461,7 +461,7 @@ def flattop(N, flag="asymmetric", length="full"):
         a[0]
         - a[1] * np.cos(2 * pi * t)
         + a[2] * np.cos(4 * pi * t)
-        + a[3] * np.cos(6 * pi * t)
+        - a[3] * np.cos(6 * pi * t)
         + a[4] * np.cos(8 * pi * t)
     )
 

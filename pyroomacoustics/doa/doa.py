@@ -355,9 +355,9 @@ class DOA(object):
         from .frida import FRIDA
 
         if not isinstance(self, FRIDA):
+            # there may be fewer peaks than ``num_src``, which must stay untouched
+            # because it is the number of sources to look for in the next call
             self.src_idx = self.grid.find_peaks(k=self.num_src)
-
-            self.num_src = len(self.src_idx)
 
             if self.dim == 2:
                 self.azimuth_recon = self.grid.azimuth[self.src_idx]
@@ -438,7 +438,7 @@ class DOA(object):
 
             # match detected with truth
             recon_err, sort_idx = polar_distance(azimuth_recon, azimuth_ref)
-            if self.num_src > 1:
+            if azimuth_recon.size > 1:
                 azimuth_recon = azimuth_recon[sort_idx[:, 0]]
                 alpha_recon = alpha_recon[sort_idx[:, 0]]
                 azimuth_ref = azimuth_ref[sort_idx[:, 1]]

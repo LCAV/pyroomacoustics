@@ -23,6 +23,12 @@ Fixed
 - ``bss.common.sparir``, used by ``sparseauxiva``, now soft-thresholds each tap
   of the filter. It previously used the maximum over all taps, so the estimate
   was not sparse.
+- Fix ``windows.blackman``, ``blackman_harris``, ``flattop``, ``bart`` and
+  ``bart_hann`` returning values that differ from their documented formulas
+  (and from ``scipy.signal.windows``): ``blackman`` and ``bart_hann`` normalized
+  the sample index twice, ``bart`` used the normalized index as a sample index,
+  and ``blackman_harris`` and ``flattop`` added the :math:`a_3` term instead of
+  subtracting it.
 - ``autocorr`` and ``lpc`` no longer overflow for integer signals, such as arrays
   read from WAV files.
 - ``experimental.measure_rt60`` no longer overflows for integer impulse
@@ -55,6 +61,11 @@ Fixed
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
   `@Chorispora <https://github.com/Chorispora>`__).
+- ``DOA.locate_sources`` no longer overwrites ``num_src`` with the number of
+  peaks it found. Previously, a block with fewer peaks than sources (e.g.,
+  silence) reduced the number of sources searched for in all the following
+  calls, and after a block with no peak at all every local maximum was returned.
+  The number of sources found is ``len(doa.azimuth_recon)``.
 - ``OctaveBandsFactory.energy`` summed over the bands instead of over the
   samples, so it returned one value per sample instead of one per band
   (`#521 <https://github.com/LCAV/pyroomacoustics/pull/521>`__ by
@@ -68,6 +79,10 @@ Fixed
   silence in the input turned into NaN samples in the output
   (`#520 <https://github.com/LCAV/pyroomacoustics/pull/520>`__ by
   `@prabaljainn <https://github.com/prabaljainn>`__).
+- ``doa.TOPS`` combined the phase shift of one frequency with the noise subspace
+  of another one, unless ``freq_bins`` was a contiguous range starting at 0. The
+  estimated directions could be off by more than 100 degrees, for example with
+  ``freq_bins`` between 2 and 3 kHz.
 
 `0.11.1`_ - 2026-12-20
 ----------------------
