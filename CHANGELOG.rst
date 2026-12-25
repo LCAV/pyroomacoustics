@@ -23,6 +23,14 @@ Fixed
 - ``bss.common.sparir``, used by ``sparseauxiva``, now soft-thresholds each tap
   of the filter. It previously used the maximum over all taps, so the estimate
   was not sparse.
+- ``autocorr`` and ``lpc`` no longer overflow for integer signals, such as arrays
+  read from WAV files.
+- ``experimental.measure_rt60`` no longer overflows for integer impulse
+  responses, such as arrays read from WAV files.
+- ``doa.circ_dist`` now scales the distance by the radius ``r``. It previously
+  ignored ``r``.
+- Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
+  directivities, so that ``plot_response`` drew negative lobes on the wrong side.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
 - ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
   ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
@@ -36,6 +44,9 @@ Fixed
 - ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
   phase estimate contains zeros, for example for signals with digital silence.
   It also no longer modifies the ``ini`` array of the caller.
+- Fix ``real_sph_harm`` and ``RealSphericalHarmonicsDirectivity`` with
+  ``condon_shortley_phase=True``: the harmonics with ``m != 0`` were too small by
+  a factor of ``sqrt(2)``, and those with negative even ``m`` had the wrong sign.
 - ``levinson`` now solves ``Rx = b`` for complex ``r``, the first column of the
   Hermitian Toeplitz matrix ``R``. It previously solved the conjugate system.
   Callers that passed the conjugate of the first column as a workaround need to

@@ -71,3 +71,14 @@ def test_rt60_plot():
 if __name__ == "__main__":
     test_rt60()
     test_rt60_plot()
+
+
+def test_rt60_integer_samples():
+    fs = 16000
+    noise = np.random.default_rng(0).standard_normal(fs)
+    h = noise * np.exp(-np.arange(fs) / 1600)
+    h = np.round(30000 * h / np.max(np.abs(h))).astype(np.int16)
+
+    expected = pra.experimental.measure_rt60(h.astype(np.float64), fs=fs)
+
+    assert pra.experimental.measure_rt60(h, fs=fs) == expected
