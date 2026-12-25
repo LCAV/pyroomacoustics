@@ -141,10 +141,10 @@ def fastmnmf2(
         W_NFK *= np.sqrt(numerator / denominator)
 
         if not accelerate:
-            tmp1_NFT = np.einsum("nm, ftm -> nft", g_NM, Qx_power_FTM / (Y_FTM**2))
-            tmp2_NFT = np.einsum("nm, ftm -> nft", g_NM, 1 / Y_FTM)
             lambda_NFT = W_NFK @ H_NKT + eps
             Y_FTM = np.einsum("nft, nm -> ftm", lambda_NFT, g_NM) + eps
+            tmp1_NFT = np.einsum("nm, ftm -> nft", g_NM, Qx_power_FTM / (Y_FTM**2))
+            tmp2_NFT = np.einsum("nm, ftm -> nft", g_NM, 1 / Y_FTM)
 
         numerator = np.einsum("nfk, nft -> nkt", W_NFK, tmp1_NFT)
         denominator = np.einsum("nfk, nft -> nkt", W_NFK, tmp2_NFT)
