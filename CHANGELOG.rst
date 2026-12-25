@@ -198,6 +198,20 @@ Added
   and enforced ``self.n_fft`` as a minimum FFT size in
   ``AntoniOctaveFilterBank`` for short impulse responses. Originally proposed
   by @throni3git in PR #523.
+- Added optional FOA/HOA diffuse ray-tracing rendering for dynamic scenes via
+  ``DynamicConfig(rt_hoa_order=N)`` (with ``N >= 1``, e.g., ``1`` for FOA or
+  ``3`` for 3rd-order HOA), synthesizing world-frame Ambisonics RT tails at
+  spatial-only anchors, rotating continuously at ``update_rate`` into each
+  receiver's frame via exact real Wigner-D matrices, and decoding with
+  Magnitude Least-Squares (MagLS) FIR filters for ``MeasuredDirectivity``
+  (SOFA HRTFs) or exact analytical SH weights for omni, cardioid-family, and
+  ``RealSphericalHarmonicsDirectivity`` receivers. Exposed standalone
+  ``real_sh_rotation_matrix``, ``AmbisonicsDecoder``, and
+  ``compute_magls_decoder`` in ``pyroomacoustics.directivities.harmonics`` (and
+  ``pyroomacoustics.directivities``). Also added a static-source single-pass RT
+  optimization in ``Simulator.compute_dynamic`` that batches all unique
+  receiver anchor probes into one C++ ``ray_tracing`` pass per static source
+  (in both coarse-anchor and HOA modes).
 
 Fixed
 ~~~~~

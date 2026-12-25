@@ -177,6 +177,17 @@ Key mechanics and tuning tips:
   determine how frequently coarse ray-tracing anchors are placed along a
   moving trajectory. Diffuse late reverberation is crossfaded smoothly with
   equal power between consecutive anchors.
+* ``rt_hoa_order`` (default ``None``): Optional Ambisonics spherical harmonic
+  order (:math:`N \ge 1`, e.g. ``1`` for FOA or ``3`` for 3rd-order HOA) for
+  dynamic diffuse ray tracing. When set, late diffuse reverberation is
+  synthesized in the world frame at spatial-only anchors (receiver rotations do
+  not spawn extra RT anchors), rotated continuously at ``update_rate`` via
+  exact Wigner-D matrices
+  (:py:func:`~pyroomacoustics.directivities.harmonics.real_sh_rotation_matrix`),
+  and decoded via Magnitude Least-Squares (MagLS) FIR filters
+  (:py:func:`~pyroomacoustics.directivities.harmonics.compute_magls_decoder`)
+  for measured directivities or exact analytical weights for omni,
+  cardioid-family, and spherical-harmonic receivers.
 * ``retarded_time_iters`` (default ``3``): Number of fixed-point iterations
   used to solve the retarded emission time equation
   :math:`t_e = t - d(t_e) / c` so moving sources exhibit physically accurate
