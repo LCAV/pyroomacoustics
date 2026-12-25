@@ -161,6 +161,18 @@ def test_bss_sparse_auxiva_gauss(block):
     freq_bss(algo="sparseauxiva", L=block, model="gauss")
 
 
+def test_fastmnmf2_accelerate():
+    rng = np.random.default_rng(0)
+    X = rng.standard_normal((50, 17, 2)) + 1j * rng.standard_normal((50, 17, 2))
+
+    def separate(accelerate):
+        np.random.seed(0)
+        return pra.bss.fastmnmf2(X, n_src=2, n_iter=5, accelerate=accelerate)
+
+    # updating the basis and the activation in turn is a different algorithm
+    assert not np.allclose(separate(True), separate(False))
+
+
 @pytest.mark.parametrize("block", L)
 def test_bss_overiva(block):
     freq_bss(algo="overiva", L=block)
