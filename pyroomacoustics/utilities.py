@@ -399,12 +399,27 @@ def time_dB(signal, Fs, bits=16):
     plt.setp(plt.getp(plt.gca(), "ygridlines"), "ls", "--")
 
 
+def _spectroplot(F, n_samples, Fs, **kwargs):
+    """Plot the dB magnitude of an STFT with one frame per row"""
+    import matplotlib.pyplot as plt
+
+    plt.imshow(
+        dB(F.T + eps),
+        aspect="auto",
+        origin="lower",
+        extent=(0, n_samples / Fs, 0, Fs / 2),
+        **kwargs,
+    )
+    plt.xlabel("Time [s]")
+    plt.ylabel("Freq [Hz]")
+
+
 def spectrum(signal, Fs, N):
-    from .stft import spectroplot, stft
+    from .transform.stft import analysis
     from .windows import hann
 
-    F = stft(signal, N, N / 2, win=hann(N))
-    spectroplot(F.T, N, N / 2, Fs)
+    F = analysis(signal, N, N // 2, win=hann(N))
+    _spectroplot(F, len(signal), Fs)
 
 
 def dB(signal, power=False):
@@ -457,11 +472,11 @@ def compare_plot(
     if title2 is not None:
         plt.title(title2)
 
-    from .stft import spectroplot, stft
+    from .transform.stft import analysis
     from .windows import hann
 
-    F1 = stft.stft(signal1, fft_size, fft_size / 2, win=windows.hann(fft_size))
-    F2 = stft.stft(signal2, fft_size, fft_size / 2, win=windows.hann(fft_size))
+    F1 = analysis(signal1, fft_size, fft_size // 2, win=hann(fft_size))
+    F2 = analysis(signal2, fft_size, fft_size // 2, win=hann(fft_size))
 
     # try a fancy way to set the scale to avoid having the spectrum
     # dominated by a few outliers
@@ -474,10 +489,9 @@ def compare_plot(
     interpolation = "sinc"
 
     plt.subplot(2, 2, 3)
-    stft.spectroplot(
-        F1.T,
-        fft_size,
-        fft_size / 2,
+    _spectroplot(
+        F1,
+        len(signal1),
         Fs,
         vmin=vmin,
         vmax=vmax,
@@ -486,10 +500,9 @@ def compare_plot(
     )
 
     plt.subplot(2, 2, 4)
-    stft.spectroplot(
-        F2.T,
-        fft_size,
-        fft_size / 2,
+    _spectroplot(
+        F2,
+        len(signal2),
         Fs,
         vmin=vmin,
         vmax=vmax,
