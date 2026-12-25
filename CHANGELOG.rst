@@ -58,6 +58,11 @@ Fixed
   the power of raw PCM samples, such as arrays read from WAV files
   (`#508 <https://github.com/LCAV/pyroomacoustics/pull/508>`__ by
   `@Chorispora <https://github.com/Chorispora>`__).
+- ``DOA.locate_sources`` no longer overwrites ``num_src`` with the number of
+  peaks it found. Previously, a block with fewer peaks than sources (e.g.,
+  silence) reduced the number of sources searched for in all the following
+  calls, and after a block with no peak at all every local maximum was returned.
+  The number of sources found is ``len(doa.azimuth_recon)``.
 - ``OctaveBandsFactory.energy`` summed over the bands instead of over the
   samples, so it returned one value per sample instead of one per band
   (`#521 <https://github.com/LCAV/pyroomacoustics/pull/521>`__ by

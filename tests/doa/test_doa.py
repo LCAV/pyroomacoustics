@@ -100,6 +100,52 @@ class TestDOA(unittest.TestCase):
         self.assertTrue(pra.doa.circ_dist(azimuth, doa.azimuth_recon) < tol)
 
 
+def _two_sources_stft(azimuths, seed):
+    """STFT of two white noise far-field sources recorded by the array ``R``."""
+    rng = np.random.default_rng(seed)
+    signals = 0.0
+    for az in azimuths:
+        delays = -np.dot(R.T, [np.cos(az), np.sin(az)]) / c * fs
+        src = rng.standard_normal(40 * nfft)
+        filters = pra.fractional_delay_filter_bank(delays)
+        signals = signals + np.array(
+            [fftconvolve(src, f, mode="same") for f in filters]
+        )
+    signals += 0.01 * rng.standard_normal(signals.shape)
+    X = pra.transform.stft.analysis(signals.T, nfft, nfft // 2, win=np.hanning(nfft))
+    return np.swapaxes(X, 2, 0)
+
+
+class TestDOARepeatedCalls(unittest.TestCase):
+    """
+    A block where fewer than ``num_src`` peaks are found should not change the
+    number of sources that are searched for in the following blocks.
+    """
+
+    def _check(self, first_block, first_bins, n_first):
+        azimuths = np.radians([61.0, 190.0])
+        X2 = _two_sources_stft(azimuths, seed=0)
+
+        doa = pra.doa.algorithms["SRP"](R, fs, nfft, c=c, num_src=2)
+        doa.locate_sources(first_block, freq_bins=first_bins)
+        self.assertEqual(len(doa.azimuth_recon), n_first)
+        self.assertEqual(doa.num_src, 2)
+
+        doa.locate_sources(X2, freq_bins=freq_bins)
+        self.assertEqual(len(doa.azimuth_recon), 2)
+        error = pra.doa.circ_dist(np.sort(doa.azimuth_recon), azimuths)
+        self.assertTrue(np.all(error < np.radians(2.5)))
+
+    def test_after_silent_block(self):
+        silence = np.zeros((R.shape[1], nfft // 2 + 1, 10), dtype=complex)
+        self._check(silence, freq_bins, n_first=0)
+
+    def test_after_merged_sources(self):
+        # at low frequencies, SRP sees these two sources as a single peak
+        X_close = _two_sources_stft(np.radians([100.0, 130.0]), seed=1)
+        self._check(X_close, np.arange(3, 8), n_first=1)
+
+
 if __name__ == "__main__":
     """
     algo_names = sorted(pra.doa.algorithms.keys())
