@@ -117,16 +117,17 @@ def real_sph_harm(n, m, theta, phi, condon_shortley_phase=False):
     y_real[(m >= 0)] = np.real(ysh_complx[(m >= 0)])
     y_real[(m < 0)] = np.imag(ysh_complx[(m < 0)])
 
+    # Normalization of the m != 0 terms
+    mask = m != 0
+    y_real[mask] *= np.sqrt(2)
+    # In the formula, for m<0, |m| is used. We consider this by the use of the constraint.
+    y_real[np.logical_and(m < 0, (m % 2) == 0)] *= -1
+
     if not condon_shortley_phase:
         # Cancel Condon-Shortley Phase (term (-1) ** m) by multiplying with (-1) ** m
         # In Rafaely's book, this step is not done
-        mask = m != 0
         if np.any(mask):
-            y_real[mask] *= np.sqrt(2) * np.array([-1.0]) ** m[mask]
-        # In the formula, for m<0, |m| is used. We consider this by the use of the constraint.
-        y_real[np.logical_and(m < 0, (m % 2) == 0)] = -y_real[
-            np.logical_and(m < 0, (m % 2) == 0)
-        ]
+            y_real[mask] *= np.array([-1.0]) ** m[mask]
 
     return y_real
 
