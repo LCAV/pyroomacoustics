@@ -20,6 +20,8 @@ Changed
 Fixed
 ~~~~~
 
+- ``experimental.measure_rt60`` no longer overflows for integer impulse
+  responses, such as arrays read from WAV files.
 - ``doa.circ_dist`` now scales the distance by the radius ``r``. It previously
   ignored ``r``.
 - Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
