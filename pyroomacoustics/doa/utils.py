@@ -25,7 +25,7 @@ def circ_dist(azimuth1, azimuth2, r=1.0):
     r: optional
         radius of the circle (Default 1)
     """
-    return np.arccos(np.cos(azimuth1 - azimuth2))
+    return r * np.arccos(np.cos(azimuth1 - azimuth2))
 
 
 def great_circ_dist(r, colatitude1, azimuth1, colatitude2, azimuth2):
