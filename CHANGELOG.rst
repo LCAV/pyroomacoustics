@@ -20,6 +20,9 @@ Changed
 Fixed
 ~~~~~
 
+- ``bss.ilrma`` now normalizes each source (a row of the demixing matrix) and
+  its output. It previously scaled the columns, so the returned demixing matrix
+  did not reproduce the output.
 - Fix ``windows.blackman``, ``blackman_harris``, ``flattop``, ``bart`` and
   ``bart_hann`` returning values that differ from their documented formulas
   (and from ``scipy.signal.windows``): ``blackman`` and ``bart_hann`` normalized
