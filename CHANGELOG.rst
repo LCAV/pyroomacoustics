@@ -26,6 +26,8 @@ Fixed
   the sample index twice, ``bart`` used the normalized index as a sample index,
   and ``blackman_harris`` and ``flattop`` added the :math:`a_3` term instead of
   subtracting it.
+- ``Beamformer.rake_perceptual_filters`` no longer overwrites the ``R_n`` array
+  of the caller and now returns the SINR of the computed filters.
 - ``autocorr`` and ``lpc`` no longer overflow for integer signals, such as arrays
   read from WAV files.
 - ``experimental.measure_rt60`` no longer overflows for integer impulse

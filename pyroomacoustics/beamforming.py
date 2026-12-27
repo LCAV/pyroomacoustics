@@ -1320,10 +1320,10 @@ class Beamformer(MicrophoneArray):
         # We first assume the sample are uncorrelated
         K_nq = R_n
         if interferer is not None:
-            K_nq += np.dot(H[:, L:], H[:, L:].T)
+            K_nq = K_nq + np.dot(H[:, L:], H[:, L:].T)
 
         # causal response construction
-        C = la.cho_factor(K_nq, overwrite_a=True, check_finite=False)
+        C = la.cho_factor(K_nq, check_finite=False)
         B = la.cho_solve(C, A)
         D = np.dot(A.T, B)
         C = la.cho_factor(D, overwrite_a=True, check_finite=False)

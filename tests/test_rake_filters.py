@@ -77,6 +77,29 @@ def test_perceptual_filters():
     )
 
 
+@pytest.mark.parametrize("with_interferer", [False, True])
+def test_perceptual_filters_noise_covariance(with_interferer):
+    sources = [room.sources[0][:4]]
+    if with_interferer:
+        sources.append(room.sources[1][:4])
+    R_n = Rn.copy()
+    ratio = bf.rake_perceptual_filters(*sources, R_n=R_n, delay=0.004, d_relax=0.004)
+
+    # the returned value is the ratio of the desired to the noise output power
+    H = pra.soundsource.build_rir_matrix(
+        bf.R, sources, bf.Lg, bf.fs, epsilon=5e-3, unit_damping=True
+    )
+    L = H.shape[1] // len(sources)
+    K_nq = Rn + H[:, L:] @ H[:, L:].T
+    g = bf.filters.ravel()
+    np.testing.assert_allclose(
+        ratio.item(), np.sum((g @ H[:, :L]) ** 2) / (g @ K_nq @ g), rtol=1e-6
+    )
+
+    # R_n is unchanged
+    np.testing.assert_array_equal(R_n, Rn)
+
+
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
 
