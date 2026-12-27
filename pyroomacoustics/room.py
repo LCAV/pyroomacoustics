@@ -750,7 +750,7 @@ from .libroom import Wall, Wall2D
 from .parameters import Material, Physics, constants, eps, make_materials
 from .simulation import compute_ism_rir, compute_rt_rir
 from .soundsource import SoundSource
-from .utilities import design_highpass_filter_sos
+from .utilities import _mean_square, design_highpass_filter_sos
 
 
 def wall_factory(corners, absorption, scattering, name=""):
@@ -2713,10 +2713,11 @@ class Room(object):
             return float("inf")
 
         x = np.array(x)
-        sigma2_s = np.mean(self.sources[0].signal ** 2)
+        sigma2_s = _mean_square(self.sources[source].signal)
         d2 = np.sum((x - self.sources[source].position) ** 2)
 
-        return sigma2_s / self.sigma2_awgn / (16 * np.pi**2 * d2)
+        # the simulation attenuates the direct path by 1 / distance
+        return sigma2_s / self.sigma2_awgn / d2
 
     def get_wall_by_name(self, name):
         """

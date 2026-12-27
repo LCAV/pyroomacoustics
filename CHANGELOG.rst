@@ -45,6 +45,9 @@ Fixed
   points for axes 0 and 1, and accepts the axis as ``"x"``, ``"y"``, or ``"z"``.
   ``normalize`` now puts the second reference point on the x-axis in 3D.
   An integer ``X`` is now converted to float.
+- ``Room.direct_snr`` now returns the SNR of the simulated direct path. It was too
+  low by a factor of ``16 * pi**2``, used the signal of the first source for all
+  sources, and overflowed for integer signals.
 - ``experimental.tdoa`` no longer returns a wrong delay when the delay exceeds
   about ``n / (2 * interp)`` samples, where ``n`` is the zero-padded length, or
   when the two signals have different lengths.

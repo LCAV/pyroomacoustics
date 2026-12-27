@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 
+import pyroomacoustics as pra
 from pyroomacoustics.utilities import normalize_pwr, rms
 
 
@@ -41,6 +42,24 @@ def test_normalize_power_of_wav_samples(wav_signals):
     normalized = normalize_pwr(signal, reference)
     assert _float_power(normalized) == pytest.approx(_float_power(reference))
     np.testing.assert_allclose(normalized, signal.astype(np.float64) * gain, rtol=3e-7)
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.int16])
+def test_direct_snr_of_simulated_signals(dtype):
+    rng = np.random.default_rng(0)
+    mic = [2, 2, 1]
+    room = pra.AnechoicRoom(3, fs=16000, sigma2_awgn=4.0)
+    for position, scale in [([1, 1, 1], 300), ([3, 4, 1], 3000)]:
+        signal = scale * rng.standard_normal(4000)
+        room.add_source(position, signal=signal.astype(dtype))
+    room.add_microphone(mic)
+
+    # signal of each source at the microphone, without noise
+    premix = room.simulate(return_premix=True)[:, 0]
+    snr = np.sum(premix**2, axis=1) / 4000 / room.sigma2_awgn
+
+    for source in range(2):
+        assert room.direct_snr(mic, source) == pytest.approx(snr[source], rel=0.05)
 
 
 def test_python_sequence_and_unsigned_pcm():
