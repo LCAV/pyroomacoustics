@@ -4,6 +4,7 @@ Routines to perform grid search on the sphere
 
 from __future__ import absolute_import, division, print_function
 
+import warnings
 from abc import ABCMeta, abstractmethod
 
 import numpy as np

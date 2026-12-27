@@ -19,6 +19,7 @@ import os
 
 import numpy as np
 
+from pyroomacoustics.acoustics import mfcc
 from pyroomacoustics.transform import stft
 
 try:
@@ -164,7 +165,7 @@ class Word:
 
     def mfcc(self, frame_length=1024, hop=512):
         """compute the mel-frequency cepstrum coefficients of the word samples"""
-        self.features = mfcc(self.samples, L=frame_length, hop=hop)
+        self.features = mfcc(self.samples, L=frame_length, hop=hop, fs=self.fs)
 
 
 class Sentence:

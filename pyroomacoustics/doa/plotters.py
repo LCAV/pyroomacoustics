@@ -551,7 +551,7 @@ def sph_plot_diracs(
     )  # framealpha=0.3,
 
     if "title_str" in kwargs:
-        ax.set_title(title_str, fontsize=11)
+        ax.set_title(kwargs["title_str"], fontsize=11)
 
     ax.set_xlabel(r"azimuth", fontsize=11)
     ax.set_ylabel(r"latitude", fontsize=11)

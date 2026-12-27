@@ -20,6 +20,10 @@ Changed
 Fixed
 ~~~~~
 
+- ``compare_plot`` and ``spectrum`` no longer import the removed
+  ``pyroomacoustics.stft`` module, ``datasets.timit.Word.mfcc`` and
+  ``GridSphere.regrid`` without values no longer raise ``NameError``, and
+  ``doa.plotters.sph_plot_diracs`` accepts ``title_str``.
 - Fix ``windows.blackman``, ``blackman_harris``, ``flattop``, ``bart`` and
   ``bart_hann`` returning values that differ from their documented formulas
   (and from ``scipy.signal.windows``): ``blackman`` and ``bart_hann`` normalized
