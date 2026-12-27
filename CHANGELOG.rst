@@ -35,6 +35,10 @@ Fixed
 - Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
   directivities, so that ``plot_response`` drew negative lobes on the wrong side.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``circular_microphone_array_xyplane`` used ``phi0`` in radians to place the
+  microphones, but in degrees, as documented, to orient their directivities. The
+  positions now also use degrees, so that the directivities point outwards for any
+  ``phi0``. Callers that passed radians need to convert ``phi0`` to degrees.
 - ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
   ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
   longer raise ``NameError``. ``align`` now keeps the distances between the
