@@ -740,7 +740,6 @@ from . import libroom, random
 from .acoustics import AntoniOctaveFilterBank, rt60_eyring, rt60_sabine
 from .beamforming import MicrophoneArray
 from .directivities import (
-    CardioidFamily,
     MeasuredDirectivity,
     robust_spherical_voronoi_areas,
 )
@@ -2242,6 +2241,8 @@ class Room(object):
         delay: float, optional
             A time delay until the source signal starts
             in the simulation
+        directivity: Directivity object, optional
+            The :py:obj:`~pyroomacoustics.directivities.Directivity` of the source
 
         Returns
         -------
@@ -2253,29 +2254,11 @@ class Room(object):
             raise NotImplementedError("Directivity is only supported for 3D rooms.")
 
         if isinstance(position, SoundSource):
-            if directivity is not None:
-                if isinstance(directivity, CardioidFamily) or isinstance(
-                    directivity, MeasuredDirectivity
-                ):
-                    return self.add(SoundSource(position, directivity=directivity))
-            else:
-                return self.add(position)
-        else:
-            if directivity is not None:
-                if isinstance(directivity, CardioidFamily) or isinstance(
-                    directivity, MeasuredDirectivity
-                ):
-                    return self.add(
-                        SoundSource(
-                            position,
-                            signal=signal,
-                            delay=delay,
-                            directivity=directivity,
-                        )
-                    )
+            return self.add_soundsource(position, directivity=directivity)
 
-            else:
-                return self.add(SoundSource(position, signal=signal, delay=delay))
+        return self.add(
+            SoundSource(position, signal=signal, delay=delay, directivity=directivity)
+        )
 
     def add_soundsource(self, sndsrc, directivity=None):
         """
