@@ -178,3 +178,14 @@ def test_bss_fastmnmf2(block):
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_sparir_recovers_sparse_filter():
+    h = np.zeros(256)
+    h[[0, 7, 30]] = [1.0, 0.5, -0.3]
+    active_bins = np.random.default_rng(0).choice(129, 90, replace=False)
+
+    G = np.fft.fft(h)[:, None]
+    est = pra.bss.common.sparir(G, np.sort(active_bins), tol=1e-8, maxiter=2000)
+
+    np.testing.assert_allclose(est, h, atol=0.01)

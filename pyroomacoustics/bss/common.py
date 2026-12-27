@@ -167,8 +167,7 @@ def sparir(
         if np.sum(np.abs(T).flatten()) == 0:
             u = x
         else:
-            u = np.max(np.abs(x) - T, 0)
-            u = u / (u + T) * x
+            u = np.sign(x) * np.maximum(np.abs(x) - T, 0)
         return u
 
     aux = np.zeros((n_freq, 1), dtype=complex)

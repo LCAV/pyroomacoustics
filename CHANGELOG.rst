@@ -20,6 +20,9 @@ Changed
 Fixed
 ~~~~~
 
+- ``bss.common.sparir``, used by ``sparseauxiva``, now soft-thresholds each tap
+  of the filter. It previously used the maximum over all taps, so the estimate
+  was not sparse.
 - Fix ``windows.blackman``, ``blackman_harris``, ``flattop``, ``bart`` and
   ``bart_hann`` returning values that differ from their documented formulas
   (and from ``scipy.signal.windows``): ``blackman`` and ``bart_hann`` normalized
