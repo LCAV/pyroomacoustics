@@ -84,6 +84,8 @@ Fixed
   of another one, unless ``freq_bins`` was a contiguous range starting at 0. The
   estimated directions could be off by more than 100 degrees, for example with
   ``freq_bins`` between 2 and 3 kHz.
+- ``DOA.polar_plt_dirac`` raised a ``ValueError`` for a single source, because
+  the stem of the source was drawn from arrays of length one.
 
 `0.11.1`_ - 2026-12-20
 ----------------------

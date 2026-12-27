@@ -47,6 +47,28 @@ class TestDOA(unittest.TestCase):
         print("distance:", pra.doa.circ_dist(azimuth, doa.azimuth_recon))
         self.assertTrue(pra.doa.circ_dist(azimuth, doa.azimuth_recon) < tol)
 
+    def test_polar_plt_dirac_one_source(self):
+        try:
+            import matplotlib
+
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+        except ImportError:
+            self.skipTest("matplotlib is required")
+
+        doa = pra.doa.algorithms["MUSIC"](R, fs, nfft, c=c)
+        doa.locate_sources(X, freq_bins=freq_bins)
+        doa.polar_plt_dirac(azimuth_ref=np.array([azimuth]))
+
+        # one stem for the original and one for the reconstructed source
+        stems = [
+            line for line in plt.gcf().axes[0].lines if line.get_linewidth() == 1.5
+        ]
+        plt.close("all")
+        self.assertEqual(len(stems), 2)
+        self.assertTrue(np.allclose(stems[0].get_xdata(), azimuth))
+        self.assertTrue(np.allclose(stems[1].get_xdata(), doa.azimuth_recon[0]))
+
     def test_normmusic(self):
         doa = pra.doa.algorithms["NormMUSIC"](R, fs, nfft, c=c)
         doa.locate_sources(X, freq_bins=freq_bins)
