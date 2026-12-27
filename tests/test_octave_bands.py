@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 import pyroomacoustics as pra
+from pyroomacoustics.acoustics import magnitude_response_to_minimum_phase
 
 _FS = 16000
 _NFFT = 4096
@@ -194,3 +195,20 @@ def test_octave_bands_default_coefficient(octave_bands):
     ret = octave_bands()
 
     assert np.array_equal(ret, np.zeros(octave_bands.n_bands))
+
+
+@pytest.mark.parametrize("n_fft", [255, 256])
+@pytest.mark.parametrize("axis", [0, -1])
+def test_magnitude_response_to_minimum_phase(n_fft, axis):
+    """A filter that is already minimum phase is recovered from its magnitude."""
+    # all the zeros are inside the unit circle
+    filters = np.zeros((2, n_fft))
+    filters[0, :2] = [1.0, 0.8]
+    filters[1, :3] = [1.0, -0.9, 0.5]
+
+    magnitude = np.abs(np.fft.rfft(filters, axis=-1))
+    if axis == 0:
+        filters, magnitude = filters.T, magnitude.T
+
+    result = magnitude_response_to_minimum_phase(magnitude, n_fft, axis=axis)
+    np.testing.assert_allclose(result, filters, atol=1e-10)
