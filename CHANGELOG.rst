@@ -35,6 +35,10 @@ Fixed
 - Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
   directivities, so that ``plot_response`` drew negative lobes on the wrong side.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``Room.add_source`` silently dropped the source and returned ``None`` when the
+  directivity was not a ``CardioidFamily`` or ``MeasuredDirectivity``, for example
+  a ``RealSphericalHarmonicsDirectivity``. It also failed when given both a
+  ``SoundSource`` and a directivity.
 - ``circular_microphone_array_xyplane`` used ``phi0`` in radians to place the
   microphones, but in degrees, as documented, to orient their directivities. The
   positions now also use degrees, so that the directivities point outwards for any

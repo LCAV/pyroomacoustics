@@ -217,6 +217,36 @@ def test_add_source_mic_ndarray_2(with_dir):
     assert all(d is md for d, md in zip(room.mic_array.directivity, mdir))
 
 
+def test_add_source_harmonics_directivity():
+    # Y_1^1 is a figure-of-eight along the x-axis, scaled by sqrt(3 / (4 * pi)).
+    rirs = []
+    for directivity in (
+        pra.directivities.RealSphericalHarmonicsDirectivity(m=1, n=1),
+        pra.FigureEight(orientation=pra.DirectionVector(azimuth=0, colatitude=90)),
+    ):
+        room = pra.ShoeBox(room_size, fs=16000, max_order=2)
+        assert room.add_source(source_loc0, directivity=directivity) is room
+        assert room.sources[0].directivity is directivity
+        room.add_microphone(mic0).compute_rir()
+        rirs.append(room.rir[0][0])
+
+    # The lengths differ by a couple of samples of padding.
+    n = min(len(rir) for rir in rirs)
+    np.testing.assert_allclose(
+        rirs[0][:n], np.sqrt(3 / (4 * np.pi)) * rirs[1][:n], rtol=0, atol=1e-5
+    )
+
+
+def test_add_source_obj_with_dir():
+    source = pra.SoundSource(source_loc0, signal=sig, delay=0.5)
+    room = pra.ShoeBox(room_size).add_source(source, directivity=src_dir0)
+
+    assert room.sources == [source]
+    assert source.directivity is src_dir0
+    assert source.signal is sig
+    assert source.delay == 0.5
+
+
 if __name__ == "__main__":
     test_add_source_mic()
     test_add_source_mic_obj()
