@@ -30,6 +30,8 @@ Fixed
   read from WAV files.
 - ``experimental.measure_rt60`` no longer overflows for integer impulse
   responses, such as arrays read from WAV files.
+- ``bss.fastmnmf2`` now updates the NMF basis and activation in turn with
+  ``accelerate=False``. The option previously had no effect.
 - ``doa.circ_dist`` now scales the distance by the radius ``r``. It previously
   ignored ``r``.
 - Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
