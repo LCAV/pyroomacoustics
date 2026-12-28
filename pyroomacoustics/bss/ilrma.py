@@ -174,9 +174,11 @@ def ilrma(
         for s in range(n_src):
             lambda_aux[s] = 1 / np.sqrt(np.mean(P[s, :, :]))
 
-            W[:, :, s] *= lambda_aux[s]
+            W[:, s, :] *= lambda_aux[s]
+            Y[:, s, :] *= lambda_aux[s]
             P[s, :, :] *= lambda_aux[s] ** 2
             R[s, :, :] *= lambda_aux[s] ** 2
+            iR[s, :, :] /= lambda_aux[s] ** 2
             T[s, :, :] *= lambda_aux[s] ** 2
 
     Y = Y.transpose([2, 0, 1]).copy()

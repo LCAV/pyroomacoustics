@@ -176,5 +176,18 @@ def test_bss_fastmnmf2(block):
     freq_bss(algo="fastmnmf2", L=block)
 
 
+def test_ilrma_filters_reproduce_output():
+    rng = np.random.default_rng(0)
+    X = rng.standard_normal((100, 33, 2)) + 1j * rng.standard_normal((100, 33, 2))
+    X[:, :, 1] *= 10.0  # microphones with different gains
+
+    np.random.seed(0)
+    Y, W = pra.bss.ilrma(X, n_iter=5, proj_back=False, return_filters=True)
+
+    np.testing.assert_allclose(Y, np.einsum("fsm,tfm->tfs", W, X))
+    # every source is normalized to unit average power
+    np.testing.assert_allclose(np.mean(np.abs(Y) ** 2, axis=(0, 1)), 1.0)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
