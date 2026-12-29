@@ -58,6 +58,20 @@ def test_median():
             assert sum(failures) / R <= 1.2 * a  # allow some slack for realizations
 
 
+@pytest.mark.parametrize("dtype", [np.int16, np.uint8, np.int32])
+def test_mse_and_snr_integer_samples(dtype):
+    # values chosen so that the differences and squares overflow the dtype
+    high = np.iinfo(dtype).max - 5
+    low = max(np.iinfo(dtype).min, -high)
+    ref = np.array([high, low, high, low], dtype=dtype)
+    deg = np.array([low, high, high - 3, low + 3], dtype=dtype)
+
+    ref_f, deg_f = ref.astype(np.float64), deg.astype(np.float64)
+
+    assert np.isclose(pra.metrics.mse(ref, deg), pra.metrics.mse(ref_f, deg_f))
+    assert np.isclose(pra.metrics.snr(ref, deg), pra.metrics.snr(ref_f, deg_f))
+
+
 def test_itakura_saito():
     rng = np.random.default_rng(0)
     x = rng.standard_normal(1024)

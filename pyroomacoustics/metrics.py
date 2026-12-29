@@ -125,6 +125,14 @@ def median(x, alpha=None, axis=-1, keepdims=False):
         return m, ci
 
 
+def _widen_integers(x):
+    # Raw PCM integers overflow when they are subtracted or squared.
+    x = np.asarray(x)
+    if np.issubdtype(x.dtype, np.integer):
+        return x.astype(np.float64)
+    return x
+
+
 # Simple mean squared error function
 def mse(x1, x2):
     r"""
@@ -139,6 +147,7 @@ def mse(x1, x2):
     :arg x2: (ndarray)
     :returns: (float) The mean of the squared differences of x1 and x2.
     """
+    x1, x2 = _widen_integers(x1), _widen_integers(x2)
     return (np.abs(x1 - x2) ** 2).sum() / len(x1)
 
 
@@ -162,6 +171,7 @@ def itakura_saito(x1, x2, sigma2_n, stft_L=128, stft_hop=128):
 
 
 def snr(ref, deg):
+    ref, deg = _widen_integers(ref), _widen_integers(deg)
     return np.sum(ref**2) / np.sum((ref - deg) ** 2)
 
 
