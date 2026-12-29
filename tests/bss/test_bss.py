@@ -146,6 +146,30 @@ def test_bss_auxiva_gauss(block):
     freq_bss(algo="auxiva", L=block, model="gauss")
 
 
+@pytest.mark.parametrize("n_src", [1, 2, 3])
+def test_auxiva_init_eig(n_src):
+    rng = np.random.default_rng(0)
+    A = rng.standard_normal((33, 3, 3)) + 1j * rng.standard_normal((33, 3, 3))
+    S = rng.standard_normal((200, 33, 3)) + 1j * rng.standard_normal((200, 33, 3))
+    X = np.einsum("fcs,tfs->tfc", A, S)
+
+    _, W = pra.bss.auxiva(
+        X,
+        n_src=n_src,
+        n_iter=0,
+        init_eig=True,
+        proj_back=False,
+        return_filters=True,
+    )
+
+    # the initial outputs are the principal components of the input
+    Cx = np.einsum("tfc,tfd->fcd", X, np.conj(X)) / X.shape[0]
+    Cy = W @ Cx @ np.conj(W).swapaxes(1, 2)
+    largest = np.linalg.eigvalsh(Cx)[:, -n_src:]
+    expected = np.eye(n_src) * largest[:, None, :]
+    np.testing.assert_allclose(Cy, expected, atol=1e-8 * largest.max())
+
+
 @pytest.mark.parametrize("block", L)
 def test_bss_ilrma(block):
     freq_bss(algo="ilrma", L=block)

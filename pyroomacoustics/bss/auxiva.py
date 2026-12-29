@@ -165,7 +165,7 @@ def auxiva(
             v, w = np.linalg.eig(Cx)
             for f in range(n_freq):
                 ind = np.argsort(v[f])[-n_src:]
-                W[f, :, :] = np.conj(w[f][:, ind])
+                W[f, :, :] = np.conj(w[f][:, ind]).T
 
         else:
             # Or with identity
