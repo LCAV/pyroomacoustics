@@ -143,8 +143,9 @@ class SoundSource(object):
             if ref_point is None:
                 raise NameError("For strongest ordering, a reference point is needed.")
 
-            strength = np.linalg.norm(self.damping, 0) / (self.distance(ref_point))
-            self.I = strength.argsort()
+            # the damping has shape (n_bands, n_images)
+            strength = np.linalg.norm(self.damping, axis=0) / self.distance(ref_point)
+            self.I = np.argsort(-strength, kind="stable")
 
         elif ordering == "order":
             self.ordering = "order"
@@ -174,15 +175,17 @@ class SoundSource(object):
                     walls=self.walls[I],
                 )
             else:
+                # an integer index should also select a set of image sources
+                I = np.atleast_1d(self.I[index])
                 s = SoundSource(
                     self.position,
-                    images=self.images[:, self.I[index]],
-                    damping=self.damping[:, self.I[index]],
-                    orders=self.orders[self.I[index]],
+                    images=self.images[:, I],
+                    damping=self.damping[:, I],
+                    orders=self.orders[I],
                     signal=self.signal,
                     delay=self.delay,
-                    generators=self.generators[self.I[index]],
-                    walls=self.walls[self.I[index]],
+                    generators=self.generators[I],
+                    walls=self.walls[I],
                 )
         else:
             s = SoundSource(
