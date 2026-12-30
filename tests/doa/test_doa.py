@@ -144,6 +144,32 @@ def _two_sources_stft(azimuths, seed):
     return np.swapaxes(X, 2, 0)
 
 
+class TestDOADroppedBands(unittest.TestCase):
+    """
+    CSSM and WAVES leave out the bands where the initial spectrum has fewer than
+    ``num_src`` peaks. The other bands should keep their own covariance matrix.
+    """
+
+    def _check(self, algorithm):
+        azimuths = np.radians([61.0, 100.0])
+        X2 = _two_sources_stft(azimuths, seed=0)
+
+        doa = pra.doa.algorithms[algorithm](R, fs, nfft, c=c, num_src=2)
+        doa.locate_sources(X2, freq_bins=freq_bins)
+        # make sure that this test covers the case where bands are left out
+        self.assertLess(doa.num_freq, len(freq_bins))
+
+        self.assertEqual(len(doa.azimuth_recon), 2)
+        error = pra.doa.circ_dist(np.sort(doa.azimuth_recon), azimuths)
+        self.assertTrue(np.all(error < np.radians(1.5)))
+
+    def test_cssm(self):
+        self._check("CSSM")
+
+    def test_waves(self):
+        self._check("WAVES")
+
+
 class TestDOARepeatedCalls(unittest.TestCase):
     """
     A block where fewer than ``num_src`` peaks are found should not change the

@@ -35,6 +35,8 @@ Fixed
 - Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
   directivities, so that ``plot_response`` drew negative lobes on the wrong side.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``CSSM`` and ``WAVES`` paired frequency bands with the covariance matrices of
+  other bands whenever a band was left out for having too few peaks.
 - ``circular_microphone_array_xyplane`` used ``phi0`` in radians to place the
   microphones, but in degrees, as documented, to orient their directivities. The
   positions now also use degrees, so that the directivities point outwards for any
