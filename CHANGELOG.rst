@@ -35,6 +35,9 @@ Fixed
 - Fix ``magnitude=True`` being ignored by the responses of ``CardioidFamily``
   directivities, so that ``plot_response`` drew negative lobes on the wrong side.
 - Fix a shape error in single-tap ``BlockLMS`` updates.
+- ``SoundSource.set_ordering("strongest", ref_point)`` no longer raises
+  ``ValueError`` and puts the strongest image source first. An integer index now
+  works with the ``"nearest"`` and ``"strongest"`` orderings.
 - ``circular_microphone_array_xyplane`` used ``phi0`` in radians to place the
   microphones, but in degrees, as documented, to orient their directivities. The
   positions now also use degrees, so that the directivities point outwards for any
