@@ -230,48 +230,54 @@ class STFT(object):
             self.fft_in_buffer[:] = 0.0
             self.x_p[:] = 0.0
             self.y_p[:] = 0.0
-            self.X[:] = 0.0
             self.out[:] = 0.0
         else:
             self.fft_in_buffer[:, :] = 0.0
             self.x_p[:, :] = 0.0
             self.y_p[:, :] = 0.0
-            self.X[:, :] = 0.0
             self.out[:, :] = 0.0
 
-    def zero_pad_front(self, zf):
+        # without a fixed number of frames, X is only allocated by ``analysis``
+        if self.X is not None:
+            self.X[:] = 0.0
+
+    def _set_zero_padding(self, zf, zb):
         """
-        Set zero-padding at beginning of frame.
+        Replace the current zero-padding by ``zf`` zeros at the beginning and
+        ``zb`` zeros at the end of the frame.
         """
+
+        def pad_window(window):
+            if window is None:
+                return None
+            # remove the current padding so that it does not accumulate
+            window = window[self.zf : len(window) - self.zb]
+            return np.concatenate((np.zeros(zf), window, np.zeros(zb)))
+
+        self.analysis_window = pad_window(self.analysis_window)
+        self.synthesis_window = pad_window(self.synthesis_window)
+
         self.zf = zf
-        self.nfft = self.num_samples + self.zb + self.zf
-        self.nbin = self.nfft // 2 + 1
-        if self.analysis_window is not None:
-            self.analysis_window = np.concatenate((np.zeros(zf), self.analysis_window))
-        if self.synthesis_window is not None:
-            self.synthesis_window = np.concatenate(
-                (np.zeros(zf), self.synthesis_window)
-            )
-
-        # We need to reallocate buffers after changing zero padding
-        self._make_buffers()
-
-    def zero_pad_back(self, zb):
-        """
-        Set zero-padding at end of frame.
-        """
         self.zb = zb
         self.nfft = self.num_samples + self.zb + self.zf
         self.nbin = self.nfft // 2 + 1
-        if self.analysis_window is not None:
-            self.analysis_window = np.concatenate((self.analysis_window, np.zeros(zb)))
-        if self.synthesis_window is not None:
-            self.synthesis_window = np.concatenate(
-                (self.synthesis_window, np.zeros(zb))
-            )
 
         # We need to reallocate buffers after changing zero padding
         self._make_buffers()
+
+    def zero_pad_front(self, zf):
+        """
+        Set zero-padding at beginning of frame. Replaces the zero-padding set by
+        a previous call.
+        """
+        self._set_zero_padding(zf, self.zb)
+
+    def zero_pad_back(self, zb):
+        """
+        Set zero-padding at end of frame. Replaces the zero-padding set by a
+        previous call.
+        """
+        self._set_zero_padding(self.zf, zb)
 
     def set_filter(self, coeff, zb=None, zf=None, freq=False):
         """
@@ -589,7 +595,8 @@ class STFT(object):
             return
 
         if X is not None:
-            self._check_input_frequency_dimensions(X)
+            # the filter is applied in-place, do not overwrite the caller's array
+            self._check_input_frequency_dimensions(X.copy())
 
         # use appropriate function
         if self.num_frames == 1:
