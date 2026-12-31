@@ -39,6 +39,10 @@ Fixed
   microphones, but in degrees, as documented, to orient their directivities. The
   positions now also use degrees, so that the directivities point outwards for any
   ``phi0``. Callers that passed radians need to convert ``phi0`` to degrees.
+- ``Beamformer.process(FD=True)`` no longer raises an ``AttributeError``, and no
+  longer removes the last ``zpb`` samples of the output.
+- Adding two ``Beamformer`` objects no longer swaps the FFT length ``N`` and the
+  filter length ``Lg``.
 - ``experimental.PointCloud``: indexing, ``key2ind``, ``center``, ``normalize``,
   ``align``, ``flatten``, ``correct``, ``doa``, and ``fromEDM(method="tri")`` no
   longer raise ``NameError``. ``align`` now keeps the distances between the

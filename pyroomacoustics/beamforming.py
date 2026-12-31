@@ -630,7 +630,13 @@ class Beamformer(MicrophoneArray):
 
         newR = np.concatenate((self.R, y.R), axis=1)
         return Beamformer(
-            newR, self.fs, self.Lg, self.N, hop=self.hop, zpf=self.zpf, zpb=self.zpb
+            newR,
+            self.fs,
+            N=self.N,
+            Lg=self.Lg,
+            hop=self.hop,
+            zpf=self.zpf,
+            zpb=self.zpb,
         )
 
     def filters_from_weights(self, non_causal=0.0):
@@ -970,6 +976,22 @@ class Beamformer(MicrophoneArray):
         return UDR
 
     def process(self, FD=False):
+        """
+        Apply the beamformer to the recorded signals.
+
+        Parameters
+        ----------
+        FD: bool, optional
+            If ``True``, the weights are applied in the frequency domain with the
+            STFT, and the output is delayed by ``L - hop`` samples, where ``L`` is
+            the length of the frames without the zero padding. If ``False``
+            (default), the signals are convolved with the time-domain filters.
+
+        Returns
+        -------
+        ndarray
+            The output signal of the beamformer
+        """
         if self.signals is None or len(self.signals) == 0:
             raise NameError("No signal to beamform.")
 
@@ -986,7 +1008,7 @@ class Beamformer(MicrophoneArray):
             analysis_win = windows.hann(self.L)
 
             # perform STFT
-            sig_stft = transform.analysis(
+            sig_stft = transform.stft.analysis(
                 self.signals.T,
                 L=self.L,
                 hop=self.hop,
@@ -999,15 +1021,13 @@ class Beamformer(MicrophoneArray):
             sig_stft_bf = np.sum(sig_stft * self.weights.conj().T, axis=2)
 
             # back to time domain
-            output = transform.synthesis(
+            output = transform.stft.synthesis(
                 sig_stft_bf, L=self.L, hop=self.hop, zp_back=self.zpb, zp_front=self.zpf
             )
 
-            # remove the zero padding from output signal
-            if self.zpb == 0:
-                output = output[self.zpf :]
-            else:
-                output = output[self.zpf : -self.zpb]
+            # remove the delay due to the zero padding at the front of the frames,
+            # the padding at the back does not add samples to the output
+            output = output[self.zpf :]
 
         else:
             # TD processing
