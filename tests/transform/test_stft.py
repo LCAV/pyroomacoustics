@@ -890,6 +890,70 @@ class TestSTFT(TestCase):
             )
             self.assertTrue(error < tol)
 
+    def test_reset_before_analysis(self):
+        for channels in [1, D]:
+            stft = STFT(512, hop=256, channels=channels, transform=transform)
+            stft.reset()
+
+    def test_change_zero_padding(self):
+        window = pra.hann(512)
+        stft = STFT(
+            512,
+            hop=256,
+            analysis_window=window,
+            synthesis_window=window,
+            transform=transform,
+        )
+
+        for zf, zb in [(0, 512), (512, 512), (128, 384), (0, 0)]:
+            stft.zero_pad_front(zf)
+            stft.zero_pad_back(zb)
+
+            padded_window = np.concatenate((np.zeros(zf), window, np.zeros(zb)))
+            np.testing.assert_array_equal(stft.analysis_window, padded_window)
+            np.testing.assert_array_equal(stft.synthesis_window, padded_window)
+
+    def test_change_filter(self):
+        """Changing the filter is the same as creating a new object with it"""
+        filters = [h, np.random.randn(h_len, D)]
+        x_local = x[: 50 * 256]
+
+        def make_stft():
+            return STFT(
+                512,
+                hop=256,
+                analysis_window=pra.hann(512),
+                channels=D,
+                transform=transform,
+            )
+
+        def filter_signal(stft, h_local):
+            stft.set_filter(h_local, zb=h_len - 1)
+            stft.reset()
+            stft.analysis(x_local)
+            stft.process()
+            return stft.synthesis()
+
+        stft = make_stft()
+        for h_local in filters:
+            np.testing.assert_allclose(
+                filter_signal(stft, h_local), filter_signal(make_stft(), h_local)
+            )
+
+    def test_process_does_not_modify_input(self):
+        for num_frames in [1, 50]:
+            stft = STFT(512, channels=D, transform=transform)
+            X = np.random.randn(num_frames, 257, D) + 1j
+            X = X[0] if num_frames == 1 else X
+            X_original = X.copy()
+            H = np.random.randn(257, D)
+
+            stft.set_filter(H, freq=True)
+            Y = stft.process(X)
+
+            np.testing.assert_array_equal(X, X_original)
+            np.testing.assert_allclose(Y, H * X_original)
+
 
 if __name__ == "__main__":
     print()

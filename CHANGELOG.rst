@@ -51,6 +51,15 @@ Fixed
 - ``phase.griffin_lim`` no longer returns NaN when the spectrogram or the initial
   phase estimate contains zeros, for example for signals with digital silence.
   It also no longer modifies the ``ini`` array of the caller.
+- Fix changing the filter of an ``STFT`` object:
+
+  - ``STFT.set_filter``, ``zero_pad_front``, and ``zero_pad_back`` replace the
+    zero-padding of the analysis and synthesis windows. It was previously added
+    to the existing one, so that calling them a second time made ``analysis``
+    fail with a shape mismatch.
+  - ``STFT.reset`` no longer raises a ``TypeError`` when it is called before
+    ``analysis`` and ``num_frames`` is not set.
+  - ``STFT.process(X)`` no longer overwrites ``X`` with the filtered spectrum.
 - Fix ``real_sph_harm`` and ``RealSphericalHarmonicsDirectivity`` with
   ``condon_shortley_phase=True``: the harmonics with ``m != 0`` were too small by
   a factor of ``sqrt(2)``, and those with negative even ``m`` had the wrong sign.
